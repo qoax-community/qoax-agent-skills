@@ -125,7 +125,8 @@
     ],
     "licence": "/LICENSE",
     "patches": [
-      "0001-invocation-and-safety.patch"
+      "0001-invocation-and-safety.patch",
+      "0002-pr-wait-windows-and-no-checks.patch"
     ],
     "check": "report"
   },
