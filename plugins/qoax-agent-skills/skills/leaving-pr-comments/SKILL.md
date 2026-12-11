@@ -5,12 +5,12 @@ description: Use whenever leaving comments on GitHub.
 
 # Leaving PR Comments
 
-Qoax rule (only when the repository you write to is owned by
-qoax-community; the owner is in the PR or issue URL, or run
-`gh pr view <pr> --json url`): do not add the note below, a signature or
-another line that names a model, a harness or an agent. Post only the
-comment itself. All other rules in this skill still apply. In other
-repositories, add the note.
+Qoax rule (only when the pull request or issue you comment on is in a
+repository owned by qoax-community; the owner is in its URL): do not add the
+note below, a signature or another line that names a model, a harness or an
+agent. Post only the comment itself, and skip the rules about the note's
+format. The other rules in this skill still apply. In other repositories,
+add the note.
 
 Prefix every agent-authored comment left on the user's behalf with this GitHub
 note callout:

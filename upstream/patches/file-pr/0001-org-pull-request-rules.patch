@@ -1,12 +1,12 @@
 diff --git a/SKILL.md b/SKILL.md
-index 3227105..6a3063e 100644
+index 3227105..716b1e1 100644
 --- a/SKILL.md
 +++ b/SKILL.md
 @@ -21,6 +21,17 @@ GOOD
  
  > ✅ perf(server): cut websocket frame size by 70%+ with gzipping
  
-+Qoax rule (only when the repository you write to is owned by
++Qoax rule (only when the pull request's base repository is owned by
 +qoax-community): fill every section of the pull request template and keep
 +its headings. The `github-templates` skill tells how. If that skill is not
 +installed, read the template with

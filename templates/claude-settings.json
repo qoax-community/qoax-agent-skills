@@ -1,4 +1,7 @@
 {
+  "enabledPlugins": {
+    "qoax-agent-skills@qoax": false
+  },
   "skillOverrides": {
     "babysit-pr": "user-invocable-only",
     "council": "user-invocable-only",

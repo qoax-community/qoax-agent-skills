@@ -1,12 +1,12 @@
 diff --git a/SKILL.md b/SKILL.md
-index dd77915..965489e 100644
+index dd77915..e5fa535 100644
 --- a/SKILL.md
 +++ b/SKILL.md
 @@ -119,6 +119,10 @@ blurb:
  
  `Reviewed with sol-loop: <N> rounds with <model>. Sol verdict: approved`.
  
-+Qoax rule (only when the repository you write to is owned by
++Qoax rule (only when the pull request's base repository is owned by
 +qoax-community): add that line to the Validation section of the pull
 +request description instead, and add no model blurb.
 +

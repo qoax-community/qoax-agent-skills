@@ -21,7 +21,8 @@
 //   "Invocation (local change)" section. It has no
 //   `disable-model-invocation`, because T3 Code's Antigravity cannot run such
 //   a skill yet (pingdotgg/t3code#39355). Any other skill that Codex hides
-//   must set `disable-model-invocation: true`, so that Claude hides it too.
+//   must set `disable-model-invocation: true`, so that Claude hides it too,
+//   and the other way round.
 // - Each paragraph that starts with "Qoax rule" names its condition: "owned by
 //   qoax-community".
 // - A warning (no failure) for a SKILL.md over 24,000 bytes.
@@ -71,52 +72,81 @@ function body(text) {
 }
 
 // Parse the YAML subset that skill files use: a mapping of keys to scalars,
-// block scalars (| or >, with an optional - or +), or one level of nested
-// mapping. Throw on anything else, for example a plain scalar with ": " in it,
-// which full YAML parsers reject.
+// block scalars (| or >, with an optional - or +), flow collections (kept as
+// text), or one level of nested mapping or list. Throw on anything else, for
+// example a plain scalar with ": " in it or a duplicate key, which full YAML
+// parsers reject.
 function parseYaml(text) {
-  const scalar = (raw, where) => {
-    if (raw.startsWith('"')) {
-      if (!/^"(?:[^"\\]|\\.)*"$/.test(raw)) throw new Error(`${where}: bad double-quoted value`);
-      return JSON.parse(raw);
-    }
-    if (raw.startsWith("'")) {
-      if (!/^'(?:[^']|'')*'$/.test(raw)) throw new Error(`${where}: bad single-quoted value`);
-      return raw.slice(1, -1).replace(/''/g, "'");
-    }
-    if (/^[[\]{}&*!|>%@`]/.test(raw)) throw new Error(`${where}: quote a value that starts with ${raw[0]}`);
-    if (/: |:$| #/.test(raw)) throw new Error(`${where}: quote a value that has ": " or " #" in it`);
-    if (raw === "true" || raw === "false") return raw === "true";
-    if (raw === "null" || raw === "~") return null;
-    return raw;
+  const scalar = (input, where) => {
+    const raw = input.trim();
+    const double = raw.match(/^("(?:[^"\\]|\\.)*")\s*(?:#.*)?$/);
+    if (double) return JSON.parse(double[1]);
+    const single = raw.match(/^'((?:[^']|'')*)'\s*(?:#.*)?$/);
+    if (single) return single[1].replace(/''/g, "'");
+    if (/^["']/.test(raw)) throw new Error(`${where}: bad quoted value`);
+    const plain = raw.replace(/(^|\s+)#.*$/, "");
+    if (plain === "") return null;
+    if (/^[[{]/.test(plain)) return { flow: plain };
+    if (/^[\]}&*!|>%@`,]|^[-?](\s|$)/.test(plain)) throw new Error(`${where}: quote a value that starts with ${plain[0]}`);
+    if (/: |:$/.test(plain)) throw new Error(`${where}: quote a value that has ": " in it`);
+    if (/^(true|True|TRUE)$/.test(plain)) return true;
+    if (/^(false|False|FALSE)$/.test(plain)) return false;
+    if (/^(null|Null|NULL|~)$/.test(plain)) return null;
+    return plain;
   };
+  const indent = (line) => line.match(/^ */)[0].length;
+  const blank = (line) => /^\s*(#.*)?$/.test(line);
   const lines = text.split(/\r?\n/);
   const out = {};
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^\s*(#.*)?$/.test(line)) continue;
+    if (blank(line)) continue;
     if (line.includes("\t")) throw new Error(`line ${i + 1}: tab character`);
     const top = line.match(/^([\w-]+):(?: (.*))?$/);
     if (!top) throw new Error(`line ${i + 1}: expected "key: value"`);
     const [, key, rest = ""] = top;
     if (key in out) throw new Error(`line ${i + 1}: duplicate key ${key}`);
-    const value = /^["']/.test(rest.trim()) ? rest.trim() : rest.replace(/\s+#.*$/, "").trim();
-    if (/^[|>][-+]?$/.test(value)) {
+    const header = /^["']/.test(rest.trim()) ? rest.trim() : rest.replace(/(^|\s+)#.*$/, "").trim();
+    if (/^[|>][-+]?$/.test(header)) {
       const block = [];
-      while (i + 1 < lines.length && (/^\s*$/.test(lines[i + 1]) || /^ {2}/.test(lines[i + 1]))) block.push(lines[++i].slice(2));
-      out[key] = value.startsWith("|") ? block.join("\n") : block.join(" ").replace(/\s+/g, " ");
-      out[key] = out[key].trim();
-    } else if (value === "") {
-      const map = {};
-      while (i + 1 < lines.length && /^ {2}\S/.test(lines[i + 1])) {
-        i++;
-        const child = lines[i].match(/^ {2}([\w-]+): (.+)$/);
-        if (!child) throw new Error(`line ${i + 1}: expected "  key: value"`);
-        map[child[1]] = scalar(child[2].trim(), `line ${i + 1}`);
+      let first = null;
+      while (i + 1 < lines.length && (/^\s*$/.test(lines[i + 1]) || indent(lines[i + 1]) >= 2)) {
+        const next = lines[++i];
+        if (/\S/.test(next)) {
+          first ??= indent(next);
+          if (indent(next) < first) throw new Error(`line ${i + 1}: a block scalar line is indented less than its first line`);
+        }
+        block.push(next.slice(first ?? 0));
       }
-      out[key] = map;
+      const joined = header.startsWith("|") ? block.join("\n") : block.join(" ").replace(/\s+/g, " ");
+      out[key] = joined.trim();
+    } else if (header === "") {
+      // A nested mapping indented by two spaces, a list, or nothing (null).
+      const children = [];
+      while (i + 1 < lines.length && (blank(lines[i + 1]) || indent(lines[i + 1]) >= 2 || /^- /.test(lines[i + 1]))) {
+        i++;
+        if (!blank(lines[i])) children.push([i, lines[i]]);
+      }
+      if (children.length === 0) {
+        out[key] = null;
+      } else if (/^\s*- /.test(children[0][1])) {
+        out[key] = children.map(([n, child]) => {
+          const item = child.match(/^\s*- (.*)$/);
+          if (!item) throw new Error(`line ${n + 1}: expected "- value"`);
+          return scalar(item[1], `line ${n + 1}`);
+        });
+      } else {
+        const map = {};
+        for (const [n, child] of children) {
+          const pair = child.match(/^ {2}([\w-]+):(?: (.*))?$/);
+          if (!pair) throw new Error(`line ${n + 1}: expected "  key: value" (only one level of nesting)`);
+          if (pair[1] in map) throw new Error(`line ${n + 1}: duplicate key ${pair[1]}`);
+          map[pair[1]] = scalar(pair[2] ?? "", `line ${n + 1}`);
+        }
+        out[key] = map;
+      }
     } else {
-      out[key] = scalar(value, `line ${i + 1}`);
+      out[key] = scalar(rest, `line ${i + 1}`);
     }
   }
   return out;
@@ -182,7 +212,15 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
     let implicit = true;
     if (isFile(yamlPath)) {
       try {
-        const policy = parseYaml(readFileSync(yamlPath, "utf-8")).policy ?? {};
+        const data = parseYaml(readFileSync(yamlPath, "utf-8"));
+        // Codex reads these keys into structs. Another shape makes it drop the file.
+        for (const key of ["interface", "policy", "dependencies"]) {
+          const value = data[key];
+          if (value !== undefined && value !== null && (typeof value !== "object" || Array.isArray(value) || "flow" in value)) {
+            errors.push(`${rel(yamlPath)}: ${key} must be a mapping`);
+          }
+        }
+        const policy = data.policy ?? {};
         if ("allow_implicit_invocation" in policy && typeof policy.allow_implicit_invocation !== "boolean") {
           errors.push(`${rel(yamlPath)}: allow_implicit_invocation must be true or false`);
         }
@@ -192,6 +230,9 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
       }
     }
     const flagged = meta["disable-model-invocation"] === true;
+    if (flagged && implicit) {
+      errors.push(`${rel(dir)}: Claude hides it, but Codex can still start it. Add policy: allow_implicit_invocation: false to agents/openai.yaml`);
+    }
     if (userInvokedOnly.has(skill)) {
       if (implicit) errors.push(`${rel(dir)}: user-invoked only, so agents/openai.yaml needs policy: allow_implicit_invocation: false`);
       if (!/User-invoked only/.test(meta.description ?? "")) errors.push(`${rel(md)}: user-invoked only, so the description must say "User-invoked only"`);
