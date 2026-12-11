@@ -1,0 +1,12 @@
+{
+  "skillOverrides": {
+    "babysit-pr": "user-invocable-only",
+    "council": "user-invocable-only",
+    "file-pr": "user-invocable-only",
+    "full-send": "user-invocable-only",
+    "full-stop": "user-invocable-only",
+    "modernize": "user-invocable-only",
+    "sol-loop": "user-invocable-only",
+    "takeover": "user-invocable-only"
+  }
+}

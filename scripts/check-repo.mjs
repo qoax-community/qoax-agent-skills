@@ -12,6 +12,19 @@
 // - No skill folder contains a symbolic link. The skills CLI hash skips them.
 // - Each skill in upstream/sources.json has its folder in plugins/<plugin>/skills/
 //   and each patch file and transform it names. Its "check" is "report" or not set.
+// - The SKILL.md frontmatter and each agents/openai.yaml parse as the plain
+//   YAML subset that skills use. Codex drops an openai.yaml it cannot parse,
+//   and with it the invocation policy, without an error.
+// - Invocation: the skills in templates/claude-settings.json "skillOverrides"
+//   are user-invoked only. Each one has `allow_implicit_invocation: false` in
+//   agents/openai.yaml, "User-invoked only" in its description and an
+//   "Invocation (local change)" section. It has no
+//   `disable-model-invocation`, because T3 Code's Antigravity cannot run such
+//   a skill yet (pingdotgg/t3code#39355). Any other skill that Codex hides
+//   must set `disable-model-invocation: true`, so that Claude hides it too.
+// - Each paragraph that starts with "Qoax rule" names its condition: "owned by
+//   qoax-community".
+// - A warning (no failure) for a SKILL.md over 24,000 bytes.
 //
 // Exit status: 0 when all checks pass, 1 on an error.
 
@@ -50,6 +63,74 @@ function frontmatter(text) {
   return end === -1 ? null : lines.slice(1, end).join("\n");
 }
 
+// The text after the frontmatter.
+function body(text) {
+  const lines = text.split(/\r?\n/);
+  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  return end === -1 ? text : lines.slice(end + 1).join("\n");
+}
+
+// Parse the YAML subset that skill files use: a mapping of keys to scalars,
+// block scalars (| or >, with an optional - or +), or one level of nested
+// mapping. Throw on anything else, for example a plain scalar with ": " in it,
+// which full YAML parsers reject.
+function parseYaml(text) {
+  const scalar = (raw, where) => {
+    if (raw.startsWith('"')) {
+      if (!/^"(?:[^"\\]|\\.)*"$/.test(raw)) throw new Error(`${where}: bad double-quoted value`);
+      return JSON.parse(raw);
+    }
+    if (raw.startsWith("'")) {
+      if (!/^'(?:[^']|'')*'$/.test(raw)) throw new Error(`${where}: bad single-quoted value`);
+      return raw.slice(1, -1).replace(/''/g, "'");
+    }
+    if (/^[[\]{}&*!|>%@`]/.test(raw)) throw new Error(`${where}: quote a value that starts with ${raw[0]}`);
+    if (/: |:$| #/.test(raw)) throw new Error(`${where}: quote a value that has ": " or " #" in it`);
+    if (raw === "true" || raw === "false") return raw === "true";
+    if (raw === "null" || raw === "~") return null;
+    return raw;
+  };
+  const lines = text.split(/\r?\n/);
+  const out = {};
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*(#.*)?$/.test(line)) continue;
+    if (line.includes("\t")) throw new Error(`line ${i + 1}: tab character`);
+    const top = line.match(/^([\w-]+):(?: (.*))?$/);
+    if (!top) throw new Error(`line ${i + 1}: expected "key: value"`);
+    const [, key, rest = ""] = top;
+    if (key in out) throw new Error(`line ${i + 1}: duplicate key ${key}`);
+    const value = /^["']/.test(rest.trim()) ? rest.trim() : rest.replace(/\s+#.*$/, "").trim();
+    if (/^[|>][-+]?$/.test(value)) {
+      const block = [];
+      while (i + 1 < lines.length && (/^\s*$/.test(lines[i + 1]) || /^ {2}/.test(lines[i + 1]))) block.push(lines[++i].slice(2));
+      out[key] = value.startsWith("|") ? block.join("\n") : block.join(" ").replace(/\s+/g, " ");
+      out[key] = out[key].trim();
+    } else if (value === "") {
+      const map = {};
+      while (i + 1 < lines.length && /^ {2}\S/.test(lines[i + 1])) {
+        i++;
+        const child = lines[i].match(/^ {2}([\w-]+): (.+)$/);
+        if (!child) throw new Error(`line ${i + 1}: expected "  key: value"`);
+        map[child[1]] = scalar(child[2].trim(), `line ${i + 1}`);
+      }
+      out[key] = map;
+    } else {
+      out[key] = scalar(value, `line ${i + 1}`);
+    }
+  }
+  return out;
+}
+
+const claudeSettings = readJson(join(root, "templates", "claude-settings.json"));
+const userInvokedOnly = new Set(
+  Object.entries(claudeSettings.skillOverrides ?? {})
+    .filter(([, mode]) => mode === "user-invocable-only")
+    .map(([name]) => name),
+);
+const SIZE_WARNING = 24000;
+const warnings = [];
+
 function symlinks(dir) {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
@@ -81,13 +162,51 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
       continue;
     }
     if (!isFile(join(dir, "LICENSE"))) errors.push(`${rel(dir)}: no LICENSE`);
-    const front = frontmatter(readFileSync(md, "utf-8"));
+    const text = readFileSync(md, "utf-8");
+    const size = Buffer.byteLength(text);
+    if (size > SIZE_WARNING) warnings.push(`${rel(md)}: ${size} bytes; some harnesses cut a skill over ${SIZE_WARNING} bytes`);
+    const front = frontmatter(text);
+    let meta = {};
     if (front === null) {
       errors.push(`${rel(md)}: no frontmatter`);
     } else {
-      const match = front.match(/^name:\s*['"]?([\w.-]+)/m);
-      if (!match || match[1] !== skill) errors.push(`${rel(md)}: name must be ${skill}`);
-      if (!/^description:/m.test(front)) errors.push(`${rel(md)}: no description`);
+      try {
+        meta = parseYaml(front);
+        if (meta.name !== skill) errors.push(`${rel(md)}: name must be ${skill}`);
+        if (typeof meta.description !== "string" || meta.description === "") errors.push(`${rel(md)}: no description`);
+      } catch (error) {
+        errors.push(`${rel(md)}: frontmatter ${error.message}`);
+      }
+    }
+    const yamlPath = join(dir, "agents", "openai.yaml");
+    let implicit = true;
+    if (isFile(yamlPath)) {
+      try {
+        const policy = parseYaml(readFileSync(yamlPath, "utf-8")).policy ?? {};
+        if ("allow_implicit_invocation" in policy && typeof policy.allow_implicit_invocation !== "boolean") {
+          errors.push(`${rel(yamlPath)}: allow_implicit_invocation must be true or false`);
+        }
+        implicit = policy.allow_implicit_invocation !== false;
+      } catch (error) {
+        errors.push(`${rel(yamlPath)}: ${error.message}`);
+      }
+    }
+    const flagged = meta["disable-model-invocation"] === true;
+    if (userInvokedOnly.has(skill)) {
+      if (implicit) errors.push(`${rel(dir)}: user-invoked only, so agents/openai.yaml needs policy: allow_implicit_invocation: false`);
+      if (!/User-invoked only/.test(meta.description ?? "")) errors.push(`${rel(md)}: user-invoked only, so the description must say "User-invoked only"`);
+      if (!/^## Invocation \(local change\)$/m.test(body(text))) errors.push(`${rel(md)}: user-invoked only, so it needs an "## Invocation (local change)" section`);
+      if ("disable-model-invocation" in meta) {
+        errors.push(`${rel(md)}: remove disable-model-invocation until T3 Code can run such a skill (pingdotgg/t3code#39355); templates/claude-settings.json covers Claude`);
+      }
+    } else if (!implicit && !flagged) {
+      errors.push(`${rel(dir)}: Codex hides it, but Claude can still start it. Add it to templates/claude-settings.json or set disable-model-invocation: true`);
+    }
+    const paragraphs = body(text).split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " ").trim());
+    for (const paragraph of paragraphs.filter((p) => /^(- )?Qoax rule\b/.test(p))) {
+      if (!paragraph.includes("owned by qoax-community")) {
+        errors.push(`${rel(md)}: a "Qoax rule" paragraph must say "owned by qoax-community": ${paragraph.slice(0, 60)}`);
+      }
     }
     const links = symlinks(dir);
     if (links.length > 0) errors.push(`${rel(dir)}: symbolic links are not allowed: ${relative(dir, links[0])}`);
@@ -111,6 +230,11 @@ for (const [name, src] of Object.entries(sources)) {
   }
 }
 
+for (const name of userInvokedOnly) {
+  if (!skillOwner.has(name)) errors.push(`templates/claude-settings.json: no skill named ${name}`);
+}
+
+for (const warning of warnings) console.log(`warning: ${warning}`);
 if (errors.length > 0) {
   console.log(errors.join("\n"));
   process.exit(1);

@@ -5,18 +5,43 @@ description: Use whenever leaving comments on GitHub.
 
 # Leaving PR Comments
 
-Local change: do not add a note, a signature or another line that names a
-model, a harness or an agent to a comment that you post on the user's behalf.
-Post only the comment itself.
+Qoax rule (only when the repository you write to is owned by
+qoax-community; the owner is in the PR or issue URL, or run
+`gh pr view <pr> --json url`): do not add the note below, a signature or
+another line that names a model, a harness or an agent. Post only the
+comment itself. All other rules in this skill still apply. In other
+repositories, add the note.
+
+Prefix every agent-authored comment left on the user's behalf with this GitHub
+note callout:
+
+```md
+> [!NOTE]
+> 🤖 **<model> responding on behalf of <user>**
+
+Actual comment starts here.
+```
+
+Use the human-readable name of the model that wrote the comment, as reported by
+the harness, runtime info, or model catalog, and the user's name or GitHub
+login. Treat models reported by the harness as public by default; do not omit or
+replace a known model name because it is newer than your training cutoff or
+unfamiliar.
+
+Use the harness name alone only when the harness does not expose a model name.
+Do not guess or substitute another model's name.
 
 Before posting, check the entire comment, including quoted text and
 attachments, for secrets and private details.
 
-Do not add a horizontal rule, Setext underline, heading, or signature footer.
+Keep the attribution inside the note and the actual reply outside it. The
+context line must start with the robot emoji. Do not add a horizontal rule,
+Setext underline, heading, signature footer, or a second attribution.
 
-These rules apply to top-level PR comments, inline review comments, replies to
+Apply this format to top-level PR comments, inline review comments, replies to
 bots or reviewers, and written explanations used before resolving or
-dismissing feedback.
+dismissing feedback. Do not add it to PR descriptions, commit messages, or text
+the user explicitly asked to post verbatim without attribution.
 
 Write the comment itself in a direct style:
 
