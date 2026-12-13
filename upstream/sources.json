@@ -35,8 +35,8 @@
     "plugin": "qoax-agent-skills",
     "repo": "mattpocock/skills",
     "path": "skills/productivity/grilling",
-    "commit": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
-    "tree": "f551b6e0d219fdda0b6abf277f8f915b3127d1e9",
+    "commit": "26fa27ad68141638ee4bc87a99b37dbca79a13da",
+    "tree": "0c1baffd5df8c711b6cb2c68948d671fbfa745fb",
     "files": [
       "SKILL.md",
       "agents/openai.yaml"
