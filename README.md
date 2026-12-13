@@ -16,15 +16,15 @@ this repository.
 | `writing-code-comments` | `qoax-agent-skills` | `posthog/posthog`, `.agents/skills/writing-code-comments` | `f18803e` | MIT (Expat), PostHog Inc. |
 | `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `64a6d70` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `64a6d70` | Apache-2.0 and CC BY 4.0, Google Chrome |
-| `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `11e37a7` | MIT, Theo Browne |
-| `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `11e37a7` | MIT, Theo Browne |
-| `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `11e37a7` | MIT, Theo Browne |
-| `full-send` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-send` | `11e37a7` | MIT, Theo Browne |
-| `full-stop` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-stop` | `11e37a7` | MIT, Theo Browne |
-| `leaving-pr-comments` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/leaving-pr-comments` | `11e37a7` | MIT, Theo Browne |
-| `modernize` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/modernize` | `11e37a7` | MIT, Theo Browne |
-| `sol-loop` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/sol-loop` | `11e37a7` | MIT, Theo Browne |
-| `takeover` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/takeover` | `11e37a7` | MIT, Theo Browne |
+| `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `1b7c50e` | MIT, Theo Browne |
+| `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `1b7c50e` | MIT, Theo Browne |
+| `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `1b7c50e` | MIT, Theo Browne |
+| `full-send` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-send` | `1b7c50e` | MIT, Theo Browne |
+| `full-stop` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-stop` | `1b7c50e` | MIT, Theo Browne |
+| `leaving-pr-comments` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/leaving-pr-comments` | `1b7c50e` | MIT, Theo Browne |
+| `modernize` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/modernize` | `1b7c50e` | MIT, Theo Browne |
+| `sol-loop` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/sol-loop` | `1b7c50e` | MIT, Theo Browne |
+| `takeover` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/takeover` | `1b7c50e` | MIT, Theo Browne |
 | `github-templates` | `qoax-agent-skills` | this repository | | MIT, Qoax Community |
 
 `upstream/sources.json` records the upstream commit of each third-party
@@ -84,22 +84,37 @@ Local changes to third-party skills:
   `upstream/transforms/modern-web-guidance.mjs`.
 - `chrome-extensions`: the upstream files have no change. The same transform
   adds only `NOTICE`.
-- `file-pr`: the agent fills the pull request template of the repository and
-  adds no model, harness or AI attribution line to the description. Upstream
-  ends each description with `Created with <model> in <harness>.`, and the
-  `github-templates` skill does not allow that.
-- `sol-loop` and `council`: the agent puts the review record in the
-  Validation section of the pull request template, not above a model line.
-  The `council` table has a `####` heading, so it fits in that section. The
-  patches of the three skills are in `upstream/patches/<name>/`.
-- `leaving-pr-comments`: the agent adds no note, signature or other line that
-  names a model, a harness or an agent to a comment. Upstream starts each
-  comment with a note that names the model and the user. The patch is in
-  `upstream/patches/leaving-pr-comments/`.
 - `grill-me`, `grilling`, `writing-code-comments`, `modern-web-guidance`,
   `chrome-extensions` and the skills from `t3dotgg/tstack`: the upstream
   skill folders have no `LICENSE`. The `LICENSE` in each folder here is a
   copy of the file at the root of the upstream repository.
+- The skills from `t3dotgg/tstack`, except `leaving-pr-comments`, are user-invoked
+  only. Each has an "Invocation (local change)" section and
+  `allow_implicit_invocation: false` in `agents/openai.yaml`. When one of them
+  uses another, it reads that skill's `SKILL.md` as a file. The "Pull request
+  skills" section tells more.
+- `full-send`: it merges only when a rule on the base branch requires an
+  approving review and drops approvals older than the latest push. It never
+  approves a pull request itself. It does not merge past an automated review
+  that asks for a human review. It keeps an ask-first rule for computer use
+  and browser automation. `full-send`, `babysit-pr` and `modernize` do not
+  push to the default branch.
+- `babysit-pr`: when the user only asked to watch the pull request, it asks
+  before it pushes or posts. `scripts/pr-wait` also runs on Windows. With
+  `--until green`, it ends on a pull request that has no CI checks, and it
+  exits 1 when workflows wait for a maintainer's approval.
+- Qoax rules: in a pull request whose base repository is owned by
+  `qoax-community`, and in comments there, these changes apply. In other
+  repositories, the upstream text applies. Each such change starts with
+  "Qoax rule".
+  - `file-pr` fills the organisation's pull request template and adds no
+    `Created with <model> in <harness>.` line, which the `github-templates`
+    skill does not allow.
+  - `sol-loop` and `council` put their review record in the Validation
+    section of the template. The `council` table has a `####` heading.
+  - `leaving-pr-comments` adds no note that names a model, a harness or an
+    agent. Upstream starts each comment with such a note.
+- The patches for these skills are in `upstream/patches/<name>/`.
 
 ## Add the skills to a repository
 
@@ -227,9 +242,8 @@ Then do these steps, in addition to the steps above:
 
 ### Pull request skills
 
-Nine skills from `t3dotgg/tstack` are for pull request work. With the skills
-CLI, add them only to a repository that wants them. Some skills call others,
-so add all nine together:
+Nine skills from `t3dotgg/tstack` are for pull request work. Some skills use
+others, so add all nine together:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.7.3 add qoax-community/qoax-agent-skills \
@@ -237,24 +251,73 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 add qoax-community/qoax-agent-skills \
   modernize sol-loop takeover -a claude-code codex gemini-cli -y
 ```
 
+Then merge `templates/claude-settings.json` into the repository's
+`.claude/settings.json` and commit it. Its `skillOverrides` make eight of the
+skills user-invoked only in Claude Code. `skillOverrides` does not reach
+plugin skills, so the template also turns off the `qoax-agent-skills@qoax`
+plugin in the repository. The repository has its own copies of the skills.
+
+Eight skills are user-invoked only: `babysit-pr`, `council`, `file-pr`,
+`full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`. The agent
+does not start one because the words "full stop" or "council" are in a
+message. A person starts one by name:
+
+- Claude Code: `/file-pr`, or the T3 Code picker.
+- Codex: `$file-pr`, or the skill picker.
+- Other harnesses: the slash command, mention or picker that the harness
+  has. There, words such as "use the file-pr skill" also work.
+
+Claude Code and Codex hide these skills from the model, so a request in
+plain words does not start them there. Each harness stops the skills in a
+different way:
+
+| Harness | What makes the skill user-invoked only |
+| --- | --- |
+| Claude Code | `skillOverrides` in the committed `.claude/settings.json` |
+| Codex | `allow_implicit_invocation: false` in `agents/openai.yaml` |
+| Other harnesses, for example Cursor, Copilot and OpenCode | only the "Invocation (local change)" section in `SKILL.md` |
+
+The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
+Code, Antigravity cannot run a skill with that setting yet
+([pingdotgg/t3code#39355](https://github.com/pingdotgg/t3code/pull/39355)).
+`check-repo.mjs` keeps the three places the same. When one of these skills
+uses another, it reads the other `SKILL.md` as a file from the folder next to
+it, because a skill tool can refuse a user-invoked-only skill. A plain "open
+a PR" request then does not start `file-pr`. The `github-templates` skill
+still applies the organisation's template.
+
 Know these points before you add them:
 
 - The skills need an authenticated `gh`. `babysit-pr` runs
-  `scripts/pr-wait` with `python3`. The script reads the pull request with
-  `gh` and keeps its state in `~/.local/state/pr-wait/`.
+  `scripts/pr-wait` with Python 3: `python3 PATH`, or `py PATH` on Windows.
+  The script reads the pull request with `gh`. It keeps its state in
+  `~/.local/state/pr-wait/`, or in `%LOCALAPPDATA%\pr-wait\` on Windows. In
+  T3 Code, `babysit-pr` uses T3 Code's own watcher and does not run the
+  script.
 - `council` needs models of three providers, and `sol-loop` needs GPT Sol.
   T3 Code starts them. A harness that cannot start them reports a blocker.
   `full-send` and `full-stop` use `sol-loop`, so they stop there too.
-- `full-send` works only when a person says "full send". It then merges the
-  pull request when its merge gate passes: green checks, finished review
-  bots, a current branch and its own proof. It also uses test methods that a
-  project file says to ask about first, for example computer use.
-  `full-stop` does the same work, but it never merges.
-- `leaving-pr-comments` starts on each GitHub comment that an agent writes.
-  It checks the comment for secrets and private details, and keeps it short
-  and direct.
+- The user-invoked-only skills stop in a CI job, when the `CI` or
+  `GITHUB_ACTIONS` environment variable is set.
+- `full-send` merges the pull request only when its merge gate passes
+  (green checks, finished review bots, a current branch and its own proof)
+  and a ruleset on the base branch requires an approving review and drops
+  approvals older than the latest push. On GitHub Free, a private repository
+  cannot have a ruleset. There, `full-send` stops with the pull request
+  ready, as `full-stop` does. It uses test methods that
+  a project file says to ask about first, but not computer use or browser
+  automation unless the person allows them in their message. `full-stop` does
+  the same work, but it never merges.
+- `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
+  comment that an agent writes. It checks the comment for secrets and
+  private details, and keeps it short and direct. In repositories owned by
+  `qoax-community`, it adds no agent note. In other repositories, it adds the
+  upstream note that names the model and the person.
 - The Claude Code plugin `qoax-agent-skills@qoax` has the nine skills too. A
-  person who installs the plugin gets all of them.
+  person who installs the plugin gets all of them. `skillOverrides` does not
+  reach plugin skills, so outside a repository that turns the plugin off,
+  only the "Invocation (local change)" section stops the eight.
+- Nothing checks yet that a repository merged `templates/claude-settings.json`.
 
 ### Symbolic links
 
