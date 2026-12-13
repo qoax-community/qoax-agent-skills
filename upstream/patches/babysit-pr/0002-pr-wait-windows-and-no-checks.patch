@@ -1,7 +1,14 @@
 diff --git a/scripts/pr-wait b/scripts/pr-wait
-index 33d45e5..f43b65b 100755
+index 33d45e5..3de58d9 100755
 --- a/scripts/pr-wait
 +++ b/scripts/pr-wait
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""pr-wait: watch one GitHub pull request and print one line per real event.
++r"""pr-wait: watch one GitHub pull request and print one line per real event.
+ 
+   pr-wait <pr> [--repo owner/name] [--until green|ready|any-change] [--interval 20]
+ 
 @@ -10,7 +10,8 @@ Progress and errors that do not end the run go to stderr.
  
  --until
