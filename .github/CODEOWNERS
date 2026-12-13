@@ -1,0 +1,5 @@
+# Every file here ships to every Qoax repository or runs with the skills bot's
+# credentials, so a member of @qoax-community/qoax-lead-devs reviews each
+# change. The rulesets "Protect main" and "Two-person review" on the default
+# branch enforce it.
+* @qoax-community/qoax-lead-devs
