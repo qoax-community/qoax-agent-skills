@@ -14,8 +14,8 @@ this repository.
 | `grill-me` | `qoax-agent-skills` | `mattpocock/skills`, `skills/productivity/grill-me` | `4ae2317` | MIT, Matt Pocock |
 | `grilling` | `qoax-agent-skills` | `mattpocock/skills`, `skills/productivity/grilling` | `26fa27a` | MIT, Matt Pocock |
 | `writing-code-comments` | `qoax-agent-skills` | `posthog/posthog`, `.agents/skills/writing-code-comments` | `f18803e` | MIT (Expat), PostHog Inc. |
-| `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `64a6d70` | Apache-2.0 and CC BY 4.0, Google Chrome |
-| `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `64a6d70` | Apache-2.0 and CC BY 4.0, Google Chrome |
+| `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
+| `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `1b7c50e` | MIT, Theo Browne |
 | `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `1b7c50e` | MIT, Theo Browne |
 | `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `1b7c50e` | MIT, Theo Browne |
@@ -60,25 +60,25 @@ Local changes to third-party skills:
   `hooks/run-python.cjs` stays, because `SKILL.md` uses it to run the linter.
 - `modern-web-guidance`: the copy has only `SKILL.md`, not the guides. The
   CLI reads the guides from its npm package, not from the skill folder.
-- `modern-web-guidance`: `SKILL.md` pins the CLI to version 1.0.1. The
+- `modern-web-guidance`: `SKILL.md` pins the CLI to version 1.0.4. The
   `search`, `retrieve` and `legacy-scan` commands start with
-  `DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1`.
+  `DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.4`.
   The offline retry uses `--offline` in place of `--prefer-offline`. Where a
-  guide shows `@latest`, the agent uses `@1.0.1` and keeps
+  guide shows `@latest`, the agent uses `@1.0.4` and keeps
   `DISABLE_TELEMETRY=1`.
 - `modern-web-guidance`: without `DISABLE_TELEMETRY=1`, the CLI sends the
   search text, the guide ids and the agent name to Google. The npm integrity
-  of 1.0.1 is
-  `sha512-5ztUh5F1p2PewnSkA6EhsGUXqomaZY9qe6iWJCU4JbIQxHTky7s5lMJcPE4EbD1uhbQZIhl0HROH0+s6fIiGzg==`.
+  of 1.0.4 is
+  `sha512-OudeK9K1TMmHc9v7eEwX7oULGeEzwQXry2JKNeLdqcLuWrqHCx5zyt+vTFX35PPBXsN4ym/45JQ+HWgdFiWSPA==`.
   The skill does not pin this value. Compare it with `npm view` at each
   update.
 - `modern-web-guidance`: the agent always uses `npx`, not `pnpx`. It does not
   run the CLI commands `install`, `update`, `uninstall`, `set-baseline`,
   `set-allow-origin-trials` and `set-allow-volatile-features`. These commands
   install skills without a pin, or write `.mwgrc` into the repository.
-- `modern-web-guidance`: the transform removes Step 4, which adds a
-  `### Modern Web Guidance` section to each reply. The agent names a guide id
-  only where it explains a choice.
+- `modern-web-guidance`: the transform replaces the "Attribution" item of
+  Step 3, which tells the agent to mention Modern Web Guidance in each
+  summary. The agent names a guide id only where it explains a choice.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
@@ -615,8 +615,8 @@ Do not let the pin get older than 60 days. The age counts from the date at
 the start of the `--skill-version` value in `SKILL.md`. The pinned CLI has
 the same skill version and shows no warning. But an agent can run a newer
 CLI, for example the `@latest` form from a guide. After 60 days, that CLI
-tells the agent to make the user update the skill. For 1.0.1, the skill
-version starts with `2026_11_10`, so update before 2027-01-09.
+tells the agent to make the user update the skill. For 1.0.4, the skill
+version starts with `2026_12_03`, so update before 2027-02-01.
 
 The workflow runs each Monday and by hand:
 
