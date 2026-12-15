@@ -133,9 +133,11 @@ The script adds the five base skills and the nine pull request skills, the
 `templates/claude-settings.json` and a section "Agent skills" in
 `AGENTS.md`. It adds `!` lines for the new skills to a `.gitignore` that
 ignores `/.agents/skills/*`. When `.github/dependabot.yml` allows only the
-qoax-githooks action, the script allows this action too. A folder in
-`.agents/skills` with no lock entry is a skill of the repository, and the new
-workflow allows it. A repository that keeps its own copy of a skill names it
+qoax-githooks action, the script allows this action too and updates the
+comment of that entry. A folder in `.agents/skills` with no lock entry is a
+skill of the repository: the new workflow allows it, it gets a link in
+`.claude/skills` when it has none, and the new `AGENTS.md` section names it.
+A repository that keeps its own copy of a skill names it
 with `--skip NAME`. The script stops when it would replace such a copy, or when
 the skills on main of this repository differ from the latest release. It does
 not commit.

@@ -11,7 +11,9 @@
 #   with the action pinned to the commit of the release. A repository that has
 #   the workflow already keeps it, and bump-action-pin.mjs moves its pin.
 #   A folder in .agents/skills with no lock entry before the run is a skill of
-#   the repository. A new workflow names it in the input "allow".
+#   the repository. A new workflow names it in the input "allow". It gets a
+#   link in .claude/skills when it has none, and the new AGENTS.md section
+#   names it.
 # - .claude/settings.json gets templates/claude-settings.json, and the
 #   plugins of the added skills are turned off.
 # - .github/dependabot.yml: an allow list that names qoax-githooks gets this
@@ -241,6 +243,18 @@ if [ -f .github/dependabot.yml ] && ! grep -qF "$source" .github/dependabot.yml;
       }
     ' .github/dependabot.yml | sed 's/^\([[:space:]]*\)# Only this pin\./\1# Only these pins./' >"$work/dependabot"
     cat "$work/dependabot" >.github/dependabot.yml
+    # The comment of the qoax-githooks template names only that pin.
+    # shellcheck disable=SC2016
+    node -e '
+      const fs = require("fs");
+      const p = ".github/dependabot.yml";
+      const t = fs.readFileSync(p, "utf-8");
+      const re = /^([ \t]*)# Moves the qoax-githooks pin in \.github\/workflows\. When a release changes\n[ \t]*# the hook, the check of the bump fails until the copy at\n[ \t]*# \.githooks\/commit-msg changes in the same pull request\.\n/m;
+      fs.writeFileSync(p, t.replace(re, (m, i) =>
+        i + "# Moves the qoax-githooks and qoax-agent-skills pins in .github/workflows.\n" +
+        i + "# When a qoax-githooks release changes the hook, the check of the bump fails\n" +
+        i + "# until the copy at .githooks/commit-msg changes in the same pull request.\n"));
+    '
   elif grep -qE '^[[:space:]]*allow:' .github/dependabot.yml; then
     note ".github/dependabot.yml has an allow list without $source. Add it by hand, or Dependabot does not move the pin."
   fi
@@ -271,12 +285,23 @@ node -e '
   if (text !== old) fs.writeFileSync(path, text);
 ' "$here/templates/claude-settings.json" $plugins
 
+# 4b. A skill of the repository in .agents/skills gets a link in
+# .claude/skills when it has none, so that Claude Code loads it too.
+linked=
+for name in $own; do
+  if [ -e ".claude/skills/$name" ] || [ -L ".claude/skills/$name" ]; then continue; fi
+  mkdir -p .claude/skills
+  ln -s "../../.agents/skills/$name" ".claude/skills/$name"
+  linked="$linked $name"
+done
+
 # 5. AGENTS.md. A file that tells about the skills already, or that git
 # ignores, stays as it is.
 if git check-ignore -q --no-index AGENTS.md; then
   note "AGENTS.md is ignored by .gitignore, so the script does not write it."
 elif grep -qiE 'skills-lock\.json|\.agents/skills|^#+ .*skills' AGENTS.md 2>/dev/null; then
   note "AGENTS.md tells about the skills already. Add the pull request skills to it by hand."
+  [ -z "$own" ] || note "AGENTS.md may not name the skills of the repository ($own). Check it by hand."
 else
   if [ -s AGENTS.md ]; then
     [ -z "$(tail -c 1 AGENTS.md)" ] || echo >>AGENTS.md
@@ -291,13 +316,32 @@ else
 a symbolic link to each one. Do not edit a skill from
 [qoax-community/qoax-agent-skills](https://github.com/qoax-community/qoax-agent-skills)
 here. Change it in that repository.
+EOF
+  if [ -n "$own" ]; then
+    # shellcheck disable=SC2016,SC2086
+    names=$(printf '`%s`\n' $own | paste -sd ' ' - | sed 's/ /, /g')
+    case $own in
+      *" "*) these='These skills belong' has=have them=them ;;
+      *) these='This skill belongs' has=has them=it ;;
+    esac
+    printf '\n%s\n%s\n' "$these to this repository and $has no entry in" \
+      "\`skills-lock.json\`: $names. Edit $them here." >>AGENTS.md
+  fi
+  cat >>AGENTS.md <<'EOF'
 
 Eight pull request skills start only when a person names them: `babysit-pr`,
 `council`, `file-pr`, `full-send`, `full-stop`, `modernize`, `sol-loop` and
 `takeover`. In Claude Code, type `/file-pr`. In Codex, type `$file-pr`.
 
-Put `DISABLE_TELEMETRY=1` in front of each skills CLI command. Without it, the
-CLI sends usage data to skills.sh.
+To update the skills, change them in qoax-agent-skills first. Then run this
+command in the root of this repository, on a computer that has a `~/.claude`
+directory, and commit the changes in `.agents/skills` and `skills-lock.json`:
+
+```sh
+DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y
+```
+
+Without `DISABLE_TELEMETRY=1`, the skills CLI sends usage data to skills.sh.
 
 On Windows, turn on Developer Mode, then clone with
 `git clone -c core.symlinks=true URL`. Without symbolic links, Claude Code loads
@@ -346,6 +390,9 @@ while IFS= read -r path; do
       .agents/skills/"$name"/* | .claude/skills/"$name" | .claude/skills/"$name"/*) ok=true ;;
     esac
   done
+  for name in $linked; do
+    [ "$path" = ".claude/skills/$name" ] && ok=true
+  done
   [ "$ok" = true ] || echo "$path" >>"$work/unexpected"
 done <"$work/changed"
 if [ -s "$work/unexpected" ]; then
@@ -373,6 +420,7 @@ if [ "$web" = true ] && ! grep -qF '**Browser Support:**' AGENTS.md 2>/dev/null;
 fi
 echo "Release: $tag ($commit)"
 [ -z "$own" ] || echo "Skills of the repository (allowed): $own"
+[ -z "$linked" ] || echo "Linked in .claude/skills:$linked"
 [ -z "${skip:-}" ] || echo "Skipped:${skip}"
 echo "Changed:"
 sed 's/^/  /' "$work/changed"
