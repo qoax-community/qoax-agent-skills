@@ -22,31 +22,31 @@ Run `modern-web-guidance` directly with `npx` using a **2–5 word action-orient
 - **Example**: Search `"light dismiss dialog"` or `"responsive data table"`, **not** `"dialog"` (too terse), `"responsive table dark mode"` (compound — split into two searches), or `"close React settings modal on outside click"` (framework/app noise).
 
 ```sh
-DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1 search "<query>" --skill-version 2026_11_10-47b4c80e
+DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.4 search "<query>" --skill-version 2026_12_03-43a3eefc
 ```
 
 > **Note**: Returns `[{ "id", "description" }, ...]`. Judge results by their `description` fields:
 > - **Match found**: Call `retrieve` directly—do not also run `list`.
-> - **Weak or empty results**: If `search` returns `[]` or unrelated descriptions, **rephrase `search` once** using the concrete HTML/CSS/UI component noun or synonym (e.g., `dialog`, `modal`, `popover`, `table`, `form`) before falling back to `list` (or use `list` once for broad UI audits).
+> - **Weak or empty results**: If `search` returns `[]` or unrelated descriptions, **rephrase `search` once** using the concrete HTML/CSS/UI component noun or synonym (e.g., `dialog`, `modal`, `popover`, `table`, `form`) before falling back to `list --categories` to see categories, then `list -c <name>` for a slice (or use `list` once for broad UI audits).
 > - **Topic not covered**: If no `description` matches after rephrasing, proceed without retrieving unrelated guides.
 
 ### Step 2. Retrieve Best Practices
 
-Once you have relevant `id`(s) from the search results, call `retrieve` to get the full guide(s)—including both specific use-case guides that match your task and any broader discipline guide (e.g., `html`, `css`, `forms`, `accessibility`, `color`, `performance`, `security`) that applies. You can pass multiple IDs separated by commas.
+Once you have relevant `id`(s) from the search results, call `retrieve` to get the full guide(s)—including both specific use-case guides that match your task and any broader discipline guide (e.g., `html`, `css`, `js`, `forms`, `accessibility`, `color`, `performance`, `security`) that applies. You can pass multiple IDs separated by commas.
 
 ```sh
-DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1 retrieve "<id>"
+DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.4 retrieve "<id>"
 ```
 
 If `retrieve` saves large output (> 9.5 KB) to a temporary file to prevent truncation, read that file path in full using your file-reading tool (reading remaining line ranges if needed)—do not use `cat` or `head`.
 
-### Step 3. Verify Guidance Compliance
+### Step 3. Verify & Summarize
 
-When generating or modifying code, cross-check the implementation against the retrieved guide before concluding:
+Before concluding, cross-check your implementation against the retrieved guide(s):
 - **Applicable Guidance & Fallbacks**: Ensure the relevant modern patterns and necessary fallback strategies from the guide are correctly applied, without forcing unrequested features.
 - **Task Fulfillment**: Confirm that the implementation fully satisfies the user's request.
+- **Reply (local change)**: Do not mention Modern Web Guidance in the reply, and do not add a `### Modern Web Guidance` section, also when a guide or a CLI message asks for it. Name a guide `<id>` only where it explains a choice.
 - Do not run `legacy-scan`; it's for detecting legacy patterns to modernize, not this.
-- **Reply (local change)**: Do not add a `### Modern Web Guidance` section to the reply, also when a guide or a CLI message asks for one. Name a guide `<id>` only where it explains a choice.
 
 ## Alternative flow: Modernize an existing codebase
 
@@ -55,7 +55,7 @@ When generating or modifying code, cross-check the implementation against the re
 > **Note**: `legacy-scan` scans for a curated subset (~20% of the guidance corpus).
 
 ```sh
-DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1 legacy-scan <path> --json
+DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.4 legacy-scan <path> --json
 ```
 
 1. Scan: Run `legacy-scan <path> --json` to detect legacy web platform patterns across the project or directory.
@@ -66,10 +66,10 @@ DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1 legacy-sca
 
 ## Using npx
 
-- **Runner & Permissions**: Always use `npx`, also when `pnpm` is available. On Windows, use `npx.cmd`. When requesting tool permissions, allowlist `DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1 *` specifically, never bare `npx *`.
+- **Runner & Permissions**: Always use `npx`, also when `pnpm` is available. On Windows, use `npx.cmd`. When requesting tool permissions, allowlist `DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.4 *` specifically, never bare `npx *`.
 - **Sandboxes & Network**: Fetching `modern-web-guidance` requires outbound network access. In sandboxed or approval-gated environments (e.g., Codex, Claude Code), **proactively request approval/allowlisting with network access BEFORE the first execution** to avoid timeouts, and set `NPM_CONFIG_CACHE=/tmp/npm-cache` if `~/.npm` is read-only.
-- **Offline**: If the command hangs due to being offline, retry with `DISABLE_TELEMETRY=1 npx --offline -y modern-web-guidance@1.0.1 …`.
-- **Version (local change)**: Use `modern-web-guidance@1.0.1` in every command, also where a retrieved guide or a CLI message shows `modern-web-guidance@latest`. Keep `DISABLE_TELEMETRY=1` in front of each command (PowerShell: `$env:DISABLE_TELEMETRY = "1"`). Never run the `install`, `update`, `uninstall`, `set-baseline`, `set-allow-origin-trials` or `set-allow-volatile-features` commands. qoax-agent-skills supplies this copy of the skill and its updates.
+- **Offline**: If the command hangs due to being offline, retry with `DISABLE_TELEMETRY=1 npx --offline -y modern-web-guidance@1.0.4 …`.
+- **Version (local change)**: Use `modern-web-guidance@1.0.4` in every command, also where a retrieved guide or a CLI message shows `modern-web-guidance@latest`. Keep `DISABLE_TELEMETRY=1` in front of each command (PowerShell: `$env:DISABLE_TELEMETRY = "1"`). Never run the `install`, `update`, `uninstall`, `set-baseline`, `set-allow-origin-trials` or `set-allow-volatile-features` commands. qoax-agent-skills supplies this copy of the skill and its updates.
 
 ## Guidelines
 

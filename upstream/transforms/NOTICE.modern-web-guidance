@@ -49,9 +49,10 @@ Qoax Community changed SKILL.md:
   where a guide shows @latest. The item also tells the agent to keep
   telemetry off. It forbids the CLI commands that install, update or remove
   skills, or write .mwgrc.
-- Qoax Community removed Step 4 "Disclose Skill Usage". A "Reply (local
-  change)" item tells the agent to name a guide id only where it explains a
-  choice.
+- Qoax Community replaced the "Attribution" item of Step 3, which tells the
+  agent to mention Modern Web Guidance in its summary. A "Reply (local
+  change)" item tells the agent not to mention the skill in the reply, and
+  to name a guide id only where it explains a choice.
 - A line after the frontmatter says that Qoax Community changed the file.
 
 Qoax Community also added this NOTICE file and the LICENSE file. The script
