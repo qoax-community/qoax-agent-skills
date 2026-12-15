@@ -75,7 +75,7 @@ if [ ! -f "$cli" ] || ! cmp -s "$lock" "$cli_dir/package-lock.json"; then
 fi
 
 git_dir=$(git rev-parse --git-common-dir)
-state() { cat "$git_dir/config"; ls -la "$(git rev-parse --git-path hooks)" 2>/dev/null; }
+state() { cat "$git_dir/config"; ls -lA "$(git rev-parse --git-path hooks)" 2>/dev/null; }
 before=$(state | cksum)
 echo "Updating from $source:" $names
 # shellcheck disable=SC2086

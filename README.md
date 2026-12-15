@@ -118,8 +118,38 @@ Local changes to third-party skills:
 
 ## Add the skills to a repository
 
-Run this command in the root of the repository, on a computer that has a
-`~/.claude` directory. Select only the skills that the repository needs:
+`scripts/adopt-repo.sh` does most steps of this section and of
+"Pull request skills" in one command. In a clean clone of the repository,
+with a clone of this repository next to it:
+
+```sh
+sh ../qoax-agent-skills/scripts/adopt-repo.sh            # base and pull request skills
+sh ../qoax-agent-skills/scripts/adopt-repo.sh --web      # also modern-web-guidance
+sh ../qoax-agent-skills/scripts/adopt-repo.sh --extension  # also chrome-extensions
+```
+
+The script adds the five base skills and the nine pull request skills, the
+`.gitattributes` line, the workflow pinned to the latest release,
+`templates/claude-settings.json` and a section "Agent skills" in
+`AGENTS.md`. It adds `!` lines for the new skills to a `.gitignore` that
+ignores `/.agents/skills/*`. When `.github/dependabot.yml` allows only the
+qoax-githooks action, the script allows this action too and updates the
+comment of that entry. A folder in `.agents/skills` with no lock entry is a
+skill of the repository: the new workflow allows it, it gets a link in
+`.claude/skills` when it has none, and the new `AGENTS.md` section names it.
+A repository that keeps its own copy of a skill names it
+with `--skip NAME`. The script stops when it would replace such a copy, or when
+the skills on main of this repository differ from the latest release. It does
+not commit.
+
+Lines that start with `NOTE:` name steps for a person: an `AGENTS.md` that
+tells about the skills already, a missing `**Browser Support:**` line (see
+"Web repositories") or a Dependabot allow list that the script cannot change.
+The script does not install the skills bot (step 5).
+
+To do the steps by hand, run this command in the root of the repository, on
+a computer that has a `~/.claude` directory. Select only the skills that the
+repository needs:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.7.3 add qoax-community/qoax-agent-skills \
