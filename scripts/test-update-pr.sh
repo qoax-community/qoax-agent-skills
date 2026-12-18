@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test the skills bot without GitHub: build-skills.sh, apply-update.mjs,
 # check-staged-update.mjs, publish-update.sh, update-pr.sh,
-# update-consumers.sh and app-token.mjs.
+# update-consumers.sh, app-token.mjs, check-staged-paths.mjs and the release
+# rules of bump-mwg.mjs.
 #
 # A scratch "source" repository has the skills of this checkout and release
 # tags. A git insteadOf rule sends https://github.com/<source>.git to it, and
@@ -582,6 +583,20 @@ git reset -q --hard "$base" && git clean -fdq
 git switch -q main
 ok "a workflow marked binary is checked byte for byte"
 
+# 23. check-staged-paths.mjs, which the modern-web-guidance bump uses.
+base=$(git rev-parse HEAD)
+paths() { node "$here/scripts/check-staged-paths.mjs" --root . --base "$base" --allow-dir .agents/skills/grill-me/ --allow-file skills-lock.json >"$work/run.log" 2>&1; }
+printf 'x\n' >>.agents/skills/grill-me/SKILL.md && git add -A
+paths || { show; fail "check-staged-paths refused an allowed change"; }
+git reset -q --hard && git mv docs/notes.md .agents/skills/grill-me/notes.md
+if paths; then fail "check-staged-paths took a rename into an allowed folder"; fi
+git reset -q --hard && ln -s ../../../docs/notes.md .agents/skills/grill-me/link && git add -A
+if paths; then fail "check-staged-paths took a symbolic link"; fi
+git reset -q --hard && git clean -fdq && git update-index --chmod=+x .agents/skills/grill-me/SKILL.md
+if paths; then fail "check-staged-paths took a mode change"; fi
+git reset -q --hard
+ok "check-staged-paths.mjs refuses a rename from outside, a symbolic link and a mode change"
+
 # 24. bump-action-pin.mjs: --latest, and no write through a symbolic link.
 latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --latest)
 [[ $latest == "to=v1.2.0"$'\n'"commit=$commit_c" ]] || fail "bump-action-pin --latest printed: $latest"
@@ -591,5 +606,28 @@ ln -s ../../outside.yml "$work/pin/.github/workflows/linked.yml"
 node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >/dev/null
 grep -q "# v1.0.0" "$work/pin/outside.yml" || fail "bump-action-pin wrote through a symbolic link"
 ok "bump-action-pin.mjs --latest names the release, and it does not follow a symbolic link"
+
+# 25. The release rules of bump-mwg.mjs.
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node --input-type=module -e '
+  import { pickVersion } from "'"$here"'/scripts/lib/release-age.mjs";
+  const day = 86400000, now = Date.parse("2026-12-18T12:00:00Z");
+  const at = (days) => new Date(now - days * day).toISOString();
+  const times = { "1.0.0": at(60), "1.0.1": at(40), "1.0.2": at(20), "1.0.3": at(14.5), "1.0.4": at(13.9) };
+  const tags = new Set(Object.keys(times));
+  const throws = (args, part) => {
+    try { pickVersion({ times, tags, now, ...args }); } catch (e) { if (e.message.includes(part)) return; throw e; }
+    throw new Error(`no error for ${JSON.stringify(args)}`);
+  };
+  if (pickVersion({ times, tags, now, current: "1.0.1" }).version !== "1.0.3") throw new Error("auto pick is not 1.0.3");
+  if (!pickVersion({ times, tags, now, current: "1.0.3" }).skip) throw new Error("a 13.9-day release was picked");
+  throws({ current: "1.0.2", requested: "1.0.1" }, "forward only");
+  throws({ current: "1.0.2", requested: "1.0.4" }, "less than the cooldown of 14 days");
+  throws({ current: "1.0.1", requested: "1.0.3", cooldown: 7 }, "14 days or more");
+  if (pickVersion({ times, tags, now, current: "1.0.1", requested: "1.0.3" }).version !== "1.0.3") throw new Error("a 14.5-day release was refused");
+  if (!pickVersion({ times, tags, now, current: "1.0.3", requested: "1.0.3" }).skip) throw new Error("the pinned version is not a skip");
+' || fail "the release rules of bump-mwg.mjs"
+if node "$here/scripts/bump-mwg.mjs" --cooldown 7 >/dev/null 2>&1; then fail "bump-mwg.mjs took a cooldown of 7 days"; fi
+ok "bump-mwg.mjs: 14 days at least, forward only, also for a named version"
 
 echo "$pass checks passed."

@@ -5,9 +5,12 @@
 // provenance attestation and the files in the tarball.
 //
 // 1. Pick the release: the highest vX.Y.Z tag upstream whose npm version is
-//    at least --cooldown days old (default 7). npm lets a publisher unpublish
-//    a version in its first 72 hours. With no --force, skip the bump while the
-//    pinned version is less than --min-interval days old (default 28).
+//    at least --cooldown days old (default and minimum 14, the org rule).
+//    npm lets a publisher unpublish a version in its first 72 hours. The
+//    bump goes forward only: never to a version older than the pin, also
+//    with --version. With no --force, skip the bump while the pinned version
+//    is less than --min-interval days old (default 28). lib/release-age.mjs
+//    has these rules.
 // 2. Gates. Each must pass:
 //    - npm view: no dependencies of any kind and no scripts
 //    - the tarball has the sha512 that npm gives as dist.integrity
@@ -21,13 +24,18 @@
 // 3. Write the release, the commit and the npm data to upstream/sources.json,
 //    run sync-upstream.mjs pull for both skills (the transform makes the local
 //    changes), and change the version values in README.md.
-// 4. Write the files that publish-pr.sh reads to --out: title, message and
-//    body.md, with a static report of what changed in the npm package. Also
-//    version, the new npm version.
+// 4. Print a static report of what changed in the npm package. With --out,
+//    write the new npm version to DIR/version. The publish job reads only
+//    that value. It writes the pull request text itself.
 //
 // Usage: node bump-mwg.mjs [--version X.Y.Z] [--cooldown DAYS] [--min-interval DAYS]
 //          [--force] [--check-only] [--out DIR]
+//        node bump-mwg.mjs --apply-only --version X.Y.Z
 // --check-only runs the gates for the release and changes nothing.
+// --apply-only checks the release rules again and makes the change of step 3,
+//   with no gate, no report and no npm command. It reads the npm registry
+//   with fetch. The publish job, which has the App key, runs it after the
+//   prepare job ran the gates.
 // Exit status: 0 when done or when there is nothing to bump (then --out has
 // no files), 1 when a gate fails or on an error, 2 on bad usage.
 
@@ -37,6 +45,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MIN_AGE_DAYS, compareVersions as compare, pickVersion } from "./lib/release-age.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = "modern-web-guidance";
@@ -46,7 +55,7 @@ const workflow = ".github/workflows/publish.yml";
 const day = 24 * 60 * 60 * 1000;
 
 const args = process.argv.slice(2);
-const opt = { cooldown: 7, minInterval: 28, force: false, checkOnly: false, version: null, out: null };
+const opt = { cooldown: MIN_AGE_DAYS, minInterval: 28, force: false, checkOnly: false, applyOnly: false, version: null, out: null };
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--version") opt.version = args[++i];
@@ -54,25 +63,21 @@ for (let i = 0; i < args.length; i++) {
   else if (arg === "--min-interval") opt.minInterval = Number(args[++i]);
   else if (arg === "--force") opt.force = true;
   else if (arg === "--check-only") opt.checkOnly = true;
+  else if (arg === "--apply-only") opt.applyOnly = true;
   else if (arg === "--out") opt.out = args[++i];
   else {
     console.error(`bump-mwg: unknown argument: ${arg}`);
     process.exit(2);
   }
 }
-if (!(opt.cooldown >= 3) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version))) {
-  console.error("bump-mwg: --cooldown must be 3 days or more, --version must be X.Y.Z");
+if (!(opt.cooldown >= MIN_AGE_DAYS) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version)) ||
+  (opt.applyOnly && (!opt.version || opt.checkOnly || opt.out || opt.force))) {
+  console.error(`bump-mwg: --cooldown must be ${MIN_AGE_DAYS} days or more (org rule), --version must be X.Y.Z, and --apply-only needs --version and no --check-only, --out or --force`);
   process.exit(2);
 }
 
 const run = (cmd, cmdArgs, options = {}) =>
   execFileSync(cmd, cmdArgs, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], ...options });
-const npmJson = (...npmArgs) => JSON.parse(run("npm", [...npmArgs, "--json"]) || "null");
-const parse = (v) => v.split(".").map(Number);
-const compare = (a, b) => {
-  const [x, y] = [parse(a), parse(b)];
-  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
-};
 const work = mkdtempSync(join(tmpdir(), "bump-mwg-"));
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
@@ -82,8 +87,10 @@ const mwg = sources[pkg];
 const ext = sources["chrome-extensions"];
 const current = mwg.npm.version;
 
-// 1. The release.
-const times = npmJson("view", pkg, "time");
+// 1. The release. The registry document has the publish times and the
+// metadata of each version, as `npm view` gives them.
+const registry = await (await fetch(`https://registry.npmjs.org/${pkg}`, { headers: { Accept: "application/json" } })).json();
+const times = registry.time ?? {};
 const tags = new Map();
 for (const line of run("git", ["ls-remote", "--tags", `https://github.com/${repo}.git`, "refs/tags/v*"]).split("\n")) {
   const [sha, ref] = line.split("\t");
@@ -91,27 +98,61 @@ for (const line of run("git", ["ls-remote", "--tags", `https://github.com/${repo
   if (match && (match[2] || !tags.has(match[1]))) tags.set(match[1], sha);
 }
 const now = Date.now();
-const age = (version) => (now - Date.parse(times[version])) / day;
-let version = opt.version;
-if (!version) {
-  const ready = Object.keys(times)
-    .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && compare(v, current) > 0 && tags.has(v) && age(v) >= opt.cooldown)
-    .sort(compare);
-  version = ready.pop();
-  if (!version) {
-    console.log(`No release of ${pkg} after ${current} is ${opt.cooldown} days old and has a tag.`);
-    process.exit(0);
-  }
-  if (!opt.force && age(current) < opt.minInterval) {
-    console.log(`${version} is ready, but the pin ${current} is ${Math.floor(age(current))} days old. The bump waits until ${opt.minInterval} days. Use --force to bump now.`);
-    process.exit(0);
-  }
+const pick = pickVersion({ times, tags, current, requested: opt.version, cooldown: opt.cooldown, minInterval: opt.minInterval, force: opt.force, now });
+if (pick.skip) {
+  console.log(`${pkg}: ${pick.skip}`);
+  process.exit(0);
 }
-if (!times[version]) throw new Error(`npm has no ${pkg}@${version}`);
-if (!tags.has(version)) throw new Error(`${repo} has no tag v${version}`);
-if (age(version) < opt.cooldown) throw new Error(`${pkg}@${version} is ${age(version).toFixed(1)} days old, less than the cooldown of ${opt.cooldown} days`);
+const version = pick.version;
 const commit = tags.get(version);
 console.log(`Release: ${pkg}@${version}, v${version} = ${commit}, published ${times[version]}`);
+
+async function upstreamSkillVersion() {
+  const url = `https://raw.githubusercontent.com/${repo}/${commit}/skills/modern-web-guidance/SKILL.md`;
+  return /--skill-version (\S+)/.exec(await (await fetch(url)).text())?.[1];
+}
+// Only the trees: a blob-free fetch of the commit lists every path.
+function upstreamPaths() {
+  const tree = join(work, "tree");
+  run("git", ["init", "-q", tree]);
+  run("git", ["-C", tree, "fetch", "-q", "--depth", "1", "--filter=blob:none", `https://github.com/${repo}.git`, commit]);
+  return run("git", ["-C", tree, "ls-tree", "-r", "--name-only", commit]).split("\n").filter(Boolean);
+}
+
+// 3. The change. The integrity is the npm value: the gate compared it with
+// the tarball, and --apply-only reads it from the registry.
+function applyChange(integrity, wanted, paths) {
+  const old = { version: current, commit: mwg.commit, integrity: mwg.npm.integrity, skillVersion: /--skill-version (\S+)/.exec(readFileSync(join(root, "plugins", pkg, "skills", pkg, "SKILL.md"), "utf-8"))?.[1] };
+  // README values. Each must be found, so a reworded README fails here.
+  const readmePath = join(root, "README.md");
+  let readme = readFileSync(readmePath, "utf-8");
+  const skillDate = (value) => /^(\d{4})_(\d\d)_(\d\d)/.exec(value ?? "");
+  const [, y, m, d] = skillDate(wanted) ?? [];
+  const until = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)) + 60 * day).toISOString().slice(0, 10);
+  const replacements = [
+    [new RegExp(`(\\| \`(?:modern-web-guidance|chrome-extensions)\` \\|.*\\| )\`${old.commit.slice(0, 7)}\``, "g"), `$1\`${commit.slice(0, 7)}\``, "the commit in the skills table"],
+    [new RegExp(old.integrity.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), "g"), integrity, "the npm integrity"],
+    [new RegExp(`(For\\s+)${old.version.replaceAll(".", "\\.")}(,\\s+the\\s+skill\\s+version\\s+starts\\s+with\\s+)\`\\d{4}_\\d\\d_\\d\\d\`(,\\s+so\\s+update\\s+before\\s+)\\d{4}-\\d\\d-\\d\\d`, "g"), `$1${version}$2\`${y}_${m}_${d}\`$3${until}`, "the 60-day sentence"],
+    [new RegExp(`(?<=modern-web-guidance@|version\\s+|\`@|integrity\\s+of\\s+)${old.version.replaceAll(".", "\\.")}\\b`, "g"), version, "the pinned version"],
+  ];
+  for (const [pattern, value, what] of replacements) {
+    if (!pattern.test(readme)) throw new Error(`README.md: cannot find ${what}. Change it by hand and fix bump-mwg.mjs.`);
+    pattern.lastIndex = 0;
+    readme = readme.replace(pattern, value);
+  }
+  const extPrefix = "skills/chrome-extensions/";
+  const extFiles = paths.filter((p) => p.startsWith(extPrefix)).map((p) => p.slice(extPrefix.length)).sort();
+  const extAdded = extFiles.filter((f) => !ext.files.includes(f));
+  const extRemoved = ext.files.filter((f) => !extFiles.includes(f));
+  sources[pkg] = { ...mwg, release: `v${version}`, npm: { ...mwg.npm, version, integrity, published: times[version] } };
+  sources["chrome-extensions"] = { ...ext, release: `v${version}`, files: extFiles };
+  writeFileSync(sourcesPath, `${JSON.stringify(sources, null, 2)}\n`);
+  writeFileSync(readmePath, readme);
+  for (const name of [pkg, "chrome-extensions"]) {
+    execFileSync("node", [join(root, "scripts", "sync-upstream.mjs"), "pull", name, commit], { stdio: ["ignore", "ignore", "inherit"] });
+  }
+  return { old, extAdded, extRemoved };
+}
 
 // 2. Gates.
 const gates = [];
@@ -120,7 +161,16 @@ const gate = (name, ok, detail) => {
   console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${detail}`);
 };
 
-const meta = npmJson("view", `${pkg}@${version}`);
+const meta = registry.versions?.[version] ?? {};
+if (opt.applyOnly) {
+  const integrity = meta.dist?.integrity;
+  if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? "")) throw new Error(`npm gives no sha512 integrity for ${version}`);
+  const wanted = await upstreamSkillVersion();
+  if (!wanted) throw new Error("the upstream SKILL.md has no --skill-version");
+  applyChange(integrity, wanted, upstreamPaths());
+  console.log(`Applied ${pkg} ${current} to ${version}.`);
+  process.exit(0);
+}
 const deps = ["dependencies", "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies"]
   .filter((key) => meta[key] && Object.keys(meta[key]).length > 0);
 gate("no dependencies", deps.length === 0, deps.length ? `has ${deps.join(", ")}` : "none");
@@ -175,17 +225,11 @@ if (slsa) {
 }
 gate("provenance", provenanceOk, provenance);
 
-const rawUrl = (path) => `https://raw.githubusercontent.com/${repo}/${commit}/${path}`;
-const upstreamSkill = await (await fetch(rawUrl("skills/modern-web-guidance/SKILL.md"))).text();
-const wanted = /--skill-version (\S+)/.exec(upstreamSkill)?.[1];
+const wanted = await upstreamSkillVersion();
 const shipped = readFileSync(join(next.files, "skills", "modern-web-guidance", "skill-version.txt"), "utf-8").trim();
 gate("skill version", Boolean(wanted) && wanted === shipped, `SKILL.md ${wanted}, tarball ${shipped}`);
 
-// Only the trees: a blob-free fetch of the commit lists every path.
-const tree = join(work, "tree");
-run("git", ["init", "-q", tree]);
-run("git", ["-C", tree, "fetch", "-q", "--depth", "1", "--filter=blob:none", `https://github.com/${repo}.git`, commit]);
-const paths = run("git", ["-C", tree, "ls-tree", "-r", "--name-only", commit]).split("\n").filter(Boolean);
+const paths = upstreamPaths();
 const notices = paths.filter((p) => /^(skills\/(modern-web-guidance|chrome-extensions)\/)?NOTICE[^/]*$/i.test(p));
 gate("no upstream NOTICE", notices.length === 0, notices.length ? notices.join(", ") : "none");
 
@@ -197,38 +241,9 @@ if (failed.length > 0) {
 }
 if (opt.checkOnly) process.exit(0);
 
-// 3. The change.
-const old = { version: current, commit: mwg.commit, integrity: mwg.npm.integrity, skillVersion: /--skill-version (\S+)/.exec(readFileSync(join(root, "plugins", pkg, "skills", pkg, "SKILL.md"), "utf-8"))?.[1] };
-// README values. Each must be found, so a reworded README fails here.
-const readmePath = join(root, "README.md");
-let readme = readFileSync(readmePath, "utf-8");
-const skillDate = (value) => /^(\d{4})_(\d\d)_(\d\d)/.exec(value ?? "");
-const [, y, m, d] = skillDate(wanted) ?? [];
-const until = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)) + 60 * day).toISOString().slice(0, 10);
-const replacements = [
-  [new RegExp(`(\\| \`(?:modern-web-guidance|chrome-extensions)\` \\|.*\\| )\`${old.commit.slice(0, 7)}\``, "g"), `$1\`${commit.slice(0, 7)}\``, "the commit in the skills table"],
-  [new RegExp(old.integrity.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), "g"), integrity, "the npm integrity"],
-  [new RegExp(`(For\\s+)${old.version.replaceAll(".", "\\.")}(,\\s+the\\s+skill\\s+version\\s+starts\\s+with\\s+)\`\\d{4}_\\d\\d_\\d\\d\`(,\\s+so\\s+update\\s+before\\s+)\\d{4}-\\d\\d-\\d\\d`, "g"), `$1${version}$2\`${y}_${m}_${d}\`$3${until}`, "the 60-day sentence"],
-  [new RegExp(`(?<=modern-web-guidance@|version\\s+|\`@|integrity\\s+of\\s+)${old.version.replaceAll(".", "\\.")}\\b`, "g"), version, "the pinned version"],
-];
-for (const [pattern, value, what] of replacements) {
-  if (!pattern.test(readme)) throw new Error(`README.md: cannot find ${what}. Change it by hand and fix bump-mwg.mjs.`);
-  pattern.lastIndex = 0;
-  readme = readme.replace(pattern, value);
-}
-const extPrefix = "skills/chrome-extensions/";
-const extFiles = paths.filter((p) => p.startsWith(extPrefix)).map((p) => p.slice(extPrefix.length)).sort();
-const extAdded = extFiles.filter((f) => !ext.files.includes(f));
-const extRemoved = ext.files.filter((f) => !extFiles.includes(f));
-sources[pkg] = { ...mwg, release: `v${version}`, npm: { ...mwg.npm, version, integrity, published: times[version] } };
-sources["chrome-extensions"] = { ...ext, release: `v${version}`, files: extFiles };
-writeFileSync(sourcesPath, `${JSON.stringify(sources, null, 2)}\n`);
-writeFileSync(readmePath, readme);
-for (const name of [pkg, "chrome-extensions"]) {
-  execFileSync("node", [join(root, "scripts", "sync-upstream.mjs"), "pull", name, commit], { stdio: ["ignore", "ignore", "inherit"] });
-}
+const { old, extAdded, extRemoved } = applyChange(integrity, wanted, paths);
 
-// 4. The report and the texts.
+// 4. The report.
 const previous = pack(old.version, join(work, "old"));
 function list(dir) {
   const out = new Map();
@@ -276,55 +291,11 @@ const report = [
   ...(grew.length ? grew.map(([p, x, y2]) => `| \`${p}\` | ${x} | ${y2} |`) : ["| no change in any pattern | | |"]),
 ].join("\n");
 
+// The gate table and the report go to the log and the job summary of the
+// prepare job. They are public data of the npm package.
+console.log(`\n${gateTable}\n\nThe skill version is \`${wanted}\`. chrome-extensions files: ${extAdded.length} added${extAdded.length ? ` (${extAdded.join(", ")})` : ""}, ${extRemoved.length} removed${extRemoved.length ? ` (${extRemoved.join(", ")})` : ""}.\n`);
 if (opt.out) {
   mkdirSync(opt.out, { recursive: true });
-  const title = `chore: update modern-web-guidance to v${version}`;
-  writeFileSync(join(opt.out, "title"), `${title}\n`);
   writeFileSync(join(opt.out, "version"), `${version}\n`);
-  writeFileSync(
-    join(opt.out, "message"),
-    [
-      title,
-      "",
-      `Update the modern-web-guidance and chrome-extensions skills from`,
-      `${repo} v${old.version} to v${version} (${commit.slice(0, 12)}).`,
-      `The npm package passed the static gates of scripts/bump-mwg.mjs.`,
-      extAdded.length || extRemoved.length ? `\nchrome-extensions files: ${extAdded.length} added, ${extRemoved.length} removed.` : "",
-    ].join("\n").trim() + "\n",
-  );
-  writeFileSync(
-    join(opt.out, "body.md"),
-    `### Description
-Update \`modern-web-guidance\` and \`chrome-extensions\` from [v${old.version}](https://github.com/${repo}/releases/tag/v${old.version}) to [v${version}](https://github.com/${repo}/releases/tag/v${version}) (\`${commit.slice(0, 12)}\`, [diff](https://github.com/${repo}/compare/${old.commit.slice(0, 12)}...${commit.slice(0, 12)})). npm published ${version} on ${times[version].slice(0, 10)}, ${Math.floor(age(version))} days ago. The skill version is \`${wanted}\`, so the 60-day limit is ${until}.
-
-The transform \`upstream/transforms/modern-web-guidance.mjs\` made the local changes. chrome-extensions files: ${extAdded.length} added${extAdded.length ? ` (${extAdded.map((f) => `\`${f}\``).join(", ")})` : ""}, ${extRemoved.length} removed${extRemoved.length ? ` (${extRemoved.map((f) => `\`${f}\``).join(", ")})` : ""}.
-
-Read the SKILL.md diff and the package report below before you merge. After the merge, the tag workflow makes the next patch release, and the release starts the update pull requests in the consumers.
-
-### Referenced Issue
-None.
-
-### Type of Change
-- [ ] Bug fix
-- [ ] New feature / Infrastructure addition
-- [ ] Documentation update
-
-None of these: this is a dependency update.
-
-### Breaking Changes
-- [x] **No**, this change is fully backwards-compatible and safe to deploy independently.
-- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).
-
-### Validation
-Static gates on the npm package. The bot did not run the package.
-
-${gateTable}
-
-The workflow then ran \`check-repo.mjs\`, \`sync-upstream.mjs verify\` and \`self-test.sh\`, and CI runs them again on this pull request.
-
-### Additional Context / Visuals
-${report}
-`,
-  );
 }
 console.log(report);
