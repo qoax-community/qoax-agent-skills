@@ -467,7 +467,8 @@ run until a person approves it. `GITHUB_TOKEN` also cannot change a workflow
 file, so it cannot move the pin.
 
 The workflow has two jobs, so that no job has both the skills CLI and a token
-that can write:
+that can write. "Prepare" still loads the App key to make its read token. "Set
+up the bot" tells what that means.
 
 1. "Prepare" clones each consumer with an App token that can only read. Then
    it revokes the token and runs `scripts/update-pr.sh --prepare`. The result
@@ -484,7 +485,8 @@ commit that nobody reviewed thus cannot run a changed copy with the App key.
 
 ### Set up the bot
 
-Do these steps one time. Steps 1 to 3 need an owner of qoax-community.
+Do these steps one time. Steps 1 to 3 need an owner of qoax-community. The
+installation on angel-penchev needs that account too.
 
 1. In the qoax-community organisation settings, make a GitHub App:
    - Name: `qoax-skills-bot`. Homepage URL: this repository.
@@ -498,19 +500,60 @@ Do these steps one time. Steps 1 to 3 need an owner of qoax-community.
 3. Install the App on qoax-community and on angel-penchev. Select only the
    consumer repositories, and qoax-agent-skills for the modern-web-guidance
    bump.
-4. In this repository, make the environment `skills-bot`:
+4. In this repository, the environment `skills-bot` must have:
    - Deployment branches and tags: "Selected branches and tags", with the
      branch `main` only.
    - Environment secret `SKILLS_BOT_PRIVATE_KEY`: the private key.
    - Environment variable `SKILLS_BOT_CLIENT_ID`: the Client ID.
-5. Add a ruleset for `main` that requires a pull request. The environment
-   trusts each workflow file on `main`. Without the ruleset, each person with
-   write access can push a changed workflow to `main` and use the key.
-6. Run "Update consumers" by hand with "dry-run" on. The log shows each pull
-   request that the bot would open. Then run it again with "dry-run" off.
+5. Keep a ruleset for `main` that requires a pull request. The ruleset
+   "Protect main" does this. The environment trusts each workflow file on
+   `main`. Without the ruleset, each person with write access can push a
+   changed workflow to `main` and use the key. "Protect main" requires no
+   approval, so a person with write access can still merge a change of their
+   own. When a second person can review, turn on "Two-person review".
+6. Run "Update consumers" by hand with "dry-run" on, first with one
+   repository in "repository". The log shows each pull request that the bot
+   would open. Then run it again with "dry-run" off.
 
-GitHub Free does not give organisation secrets to private repositories. Thus
-the key is in this repository only, not in each consumer.
+The key stays in the environment of this repository only. The organisation
+uses GitHub Team, so an organisation secret can also reach private
+repositories. But an organisation secret goes to each repository that its
+policy selects, and to each workflow and branch there. The environment gives
+the key only to a job that names `skills-bot` and runs from `main`.
+
+GitHub Team does not change what the environment can do: this repository is
+public, and environments, environment secrets, required reviewers and wait
+timers are available for public repositories on each plan. You can add
+required reviewers to `skills-bot`, with "Prevent self-review". Then a job
+gets the key only after a reviewer approves it, and each run waits two times:
+once for "Prepare" and once for "Publish".
+
+For the private consumers, GitHub Team adds branch protection and rulesets.
+The App can write to the files and the workflows of each consumer. Give each
+consumer a ruleset for its default branch that requires a pull request with
+one approval and blocks force pushes. Then a person who steals the key
+cannot change `main` without a review. A pull request rule with no approval
+does not stop the App, because the App can merge its own pull request.
+Organisation rulesets need GitHub Enterprise, so add the ruleset in each
+repository.
+
+"Prepare" loads the private key to make its read token, and the skills CLI
+runs later in the same job. A GitHub-hosted runner gives each job
+passwordless `sudo`, so a process of the job can read the memory of the
+runner, and the key in it. The revoke of the read token does not stop that.
+Thus the skills CLI must come only from the reviewed
+`scripts/skills-cli/package-lock.json`.
+
+This repository is public, so the logs and the job summaries of "Update
+consumers" are public too. They name each consumer, also a private one. The
+patches in the artifacts of the run hold a few lines of each changed workflow
+file.
+
+"Release after a bump" pushes the release tag with `GITHUB_TOKEN`. The ruleset
+"Only admins create release tags" lets only organisation admins make a `v*`
+tag, so that push fails. Until the ruleset lets the workflow through, an
+admin makes the tag by hand after the merge, as "Releases" tells. The tag of
+a person starts "Release", and "Release" starts "Update consumers".
 
 To add a consumer, install the App on it. To stop the bot in one
 repository, remove the repository from the installation. The matrix of the
