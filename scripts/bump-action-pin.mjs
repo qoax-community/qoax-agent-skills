@@ -4,11 +4,17 @@
 // The skills update pull request does it too, so one pull request moves the
 // skills and the action together.
 //
-// A pin line is `uses: OWNER/REPO@<40 hex> # vX.Y.Z` at the start of a line
-// (lib/pin.mjs). The script changes a pin when its commit is not the commit
-// of the release, and the release in its comment is lower or missing. Text
-// after the release in the comment stays. Pins by tag name or by branch, and
-// pins in comments or in run: blocks, stay as they are.
+// A pin line holds the `uses:` key of a step or a job, with
+// `OWNER/REPO@<40 hex> # vX.Y.Z` as its value (lib/pin.mjs). lib/pin.mjs
+// reads the YAML block structure, so a `uses:` text inside a `run: |` block,
+// another block scalar, a quoted or a plain scalar, or a comment is not a pin
+// line and stays as it is. The script changes a pin when its commit is not
+// the commit of the release, and the release in its comment is lower or
+// missing. Only the value and the label change: the script then reads the
+// structure of the new text again, and stops when any other line changed or
+// the set of pin lines is not the same. Text after the release in the
+// comment stays. Pins by tag name or by branch stay. A file whose YAML the
+// reader does not know stays as it is, with a warning.
 //
 // Usage: node bump-action-pin.mjs [--root DIR] --source OWNER/REPO --tag vX.Y.Z --commit SHA
 //        node bump-action-pin.mjs --source OWNER/REPO --source-dir DIR --latest
@@ -28,7 +34,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compareVersions as compare, pinLineRe, pinnedLine, version } from "./lib/pin.mjs";
+import { compareVersions as compare, parsePin, pinnedLine, usesLines, version } from "./lib/pin.mjs";
 
 const args = process.argv.slice(2);
 let root = process.cwd();
@@ -89,7 +95,6 @@ if (!version(tag) || !/^[0-9a-f]{40}$/.test(commit)) {
   process.exit(2);
 }
 
-const pin = pinLineRe(source);
 const workflows = join(root, ".github", "workflows");
 let files = [];
 try {
@@ -112,23 +117,35 @@ const changed = [];
 for (const name of files) {
   const path = join(workflows, name);
   const text = readFileSync(path, "latin1");
-  const next = text
-    .split("\n")
-    .map((line) => {
-      const match = pin.exec(line);
-      if (!match || match[2] === commit) return line;
-      const label = match[4];
-      const old = version(label);
+  let pins;
+  try {
+    pins = usesLines(text);
+  } catch (error) {
+    console.error(`bump-action-pin: .github/workflows/${name}: cannot read the YAML structure (${error.message}). Its pins stay.`);
+    continue;
+  }
+  const lines = text.split("\n");
+  const next = lines
+    .map((line, i) => {
+      const pin = pins.has(i) ? parsePin(line, source) : null;
+      if (!pin || pin.commit === commit) return line;
+      const old = version(pin.label);
       if (old && compare(old, version(tag)) >= 0) return line;
-      const shown = old ? label : match[2].slice(0, 12);
+      const shown = old ? pin.label : pin.commit.slice(0, 12);
       if (!from || (old && version(from) && compare(old, version(from)) < 0)) from = shown;
-      return pinnedLine(match, commit, tag);
+      return pinnedLine(pin, commit, tag);
     })
     .join("\n");
-  if (next !== text) {
-    writeFileSync(path, next, "latin1");
-    changed.push(`.github/workflows/${name}`);
+  if (next === text) continue;
+  // The bytes: only pin lines changed, and the new text has the same pin lines.
+  const after = next.split("\n");
+  const same = (a, b) => a.size === b.size && [...a].every((i) => b.has(i));
+  if (after.length !== lines.length || lines.some((line, i) => line !== after[i] && !pins.has(i)) || !same(pins, usesLines(next))) {
+    console.error(`bump-action-pin: .github/workflows/${name}: the change is not only the pin. Nothing written.`);
+    process.exit(1);
   }
+  writeFileSync(path, next, "latin1");
+  changed.push(`.github/workflows/${name}`);
 }
 if (changed.length > 0) {
   console.log(`from=${from}`);

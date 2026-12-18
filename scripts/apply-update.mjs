@@ -31,7 +31,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NAME_RE, SOURCE_RE, expectedLock, listFolder } from "./lib/skills.mjs";
+import { NAME_RE, SOURCE_RE, expectedLock, listFolder, readBuild } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const opt = {};
@@ -65,7 +65,9 @@ function realDirOrAbsent(path) {
 }
 
 try {
-  const build = JSON.parse(readFileSync(join(opt.build, "build.json"), "utf-8"));
+  // build.json and the skill folders are data of a job that ran third-party
+  // code: read without following links (lib/skills.mjs).
+  const { dir: buildDir, build } = readBuild(opt.build);
   if (build.source !== opt.source) die(`the build is of ${build.source}, not of ${opt.source}`);
   const commit = execFileSync("git", ["-C", opt.sourceDir, "rev-parse", "HEAD"], { encoding: "utf-8" }).trim();
   if (build.commit !== commit) die(`the build is of commit ${build.commit}, but the source checkout is at ${commit}`);
@@ -84,7 +86,7 @@ try {
     const entry = build.lock?.[name];
     if (!entry || entry.source !== opt.source || entry.sourceType !== "github") die(`the build has no lock entry for ${name}`);
     if (entry.skillPath !== skill.skillPath) die(`the build has ${name} at ${entry.skillPath}, the source at ${skill.skillPath}`);
-    const built = listFolder(join(opt.build, "skills", name));
+    const built = listFolder(join(buildDir, "skills", name));
     const paths = [...skill.files.keys()];
     if (built.size !== paths.length || paths.some((path) => !built.has(path))) {
       die(`the build of ${name} has other files than the source`);

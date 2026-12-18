@@ -15,7 +15,13 @@
 #    check runs, local and against SOURCE_DIR.
 # 3. The script writes the commit messages, the title and the body itself,
 #    from the checked lock diff, the release tag and the source commit. It
-#    reads no text from the build.
+#    reads no text from the build. The body says only what this run did:
+#    where the skills CLI ran (--same-job when it ran in this job, as in
+#    update-pr.sh), which checks ran, and a removed skill as a breaking
+#    change.
+# When no skill of SOURCE in the lock is left in the source, the script
+# changes nothing and gives the outcome "manual": a person moves the
+# repository to the new skills by hand.
 # 4. lib/bot-pr.sh pushes the branch with --force-with-lease and opens or
 #    edits the pull request, only when the branch and the pull request are
 #    the bot's own. When a person closed the last pull request of the bot
@@ -23,9 +29,9 @@
 #
 # Usage: bash publish-update.sh --repo OWNER/NAME --source OWNER/REPO
 #          --source-dir DIR --build DIR [--branch NAME] [--bump-pin]
-#          [--dry-run] [--outcome FILE]
+#          [--same-job] [--dry-run] [--outcome FILE]
 # --outcome writes one word: opened, updated, current, closed, none, held,
-# declined.
+# declined, manual.
 # A failure exits 1 and writes nothing.
 # Environment: see lib/bot-pr.sh. CHECKS_NEED_APPROVAL=true adds a line to
 # the body for a pull request that GITHUB_TOKEN opens.
@@ -38,6 +44,7 @@ export bot_name_of_script=publish-update
 repo='' source='' source_dir='' build='' outcome_file=''
 branch=agent-skills/update
 bump_pin=false
+same_job=false
 dry_run=false
 while (($#)); do
   case $1 in
@@ -47,6 +54,7 @@ while (($#)); do
     --build) build=$2; shift 2 ;;
     --branch) branch=$2; shift 2 ;;
     --bump-pin) bump_pin=true; shift ;;
+    --same-job) same_job=true; shift ;;
     --dry-run) dry_run=true; shift ;;
     --outcome) outcome_file=$2; shift 2 ;;
     *) echo "publish-update: unknown argument: $1" >&2; exit 2 ;;
@@ -90,14 +98,22 @@ if [[ $bump_pin == true ]]; then
   pin_args=(--tag "$pin_tag" --commit "$pin_commit")
 fi
 
+write_outcome() { [[ -z $outcome_file ]] || echo "$1" >"$outcome_file"; }
 bot_state
 summary=$(node "$here/scripts/apply-update.mjs" --root . --source "$source" --source-dir "$source_dir" --build "$build" "${pin_args[@]}") ||
   die "the update could not be applied"
+# The source removed each skill of this repository. An update would remove
+# them all, and no lock check could run. A person moves the repository to the
+# new skills.
+if [[ $(jq '.names | length' <<<"$summary") == 0 ]]; then
+  echo "The source no longer has any skill of this repository. Move it to the new skills by hand; the bot changes nothing."
+  write_outcome manual
+  exit 0
+fi
 git add -A || die "git add failed"
 node "$here/scripts/check-staged-update.mjs" --root . --base "$bot_base_sha" --source "$source" --source-dir "$source_dir" "${pin_args[@]}" ||
   die "the staged update is not the expected update"
 
-write_outcome() { [[ -z $outcome_file ]] || echo "$1" >"$outcome_file"; }
 if git diff --cached --quiet; then
   if [[ -n $bot_held ]]; then bot_outcome=none; else bot_close_stale; fi
   echo "No update."
@@ -131,7 +147,8 @@ node -e '
     if (b === undefined ? a === undefined : a?.computedHash === b.computedHash) continue;
     console.log(`${name} ${hash(a)} ${b === undefined ? "removed" : hash(b)}`);
   }
-' "$(git show "$bot_base_sha:skills-lock.json")" "$(git show :skills-lock.json)" >"$work/table" || die "cannot compare the locks"
+ ' "$(git show "$bot_base_sha:skills-lock.json")" "$(git show :skills-lock.json)" >"$work/table" || die "cannot compare the locks"
+awk '$3 == "removed" { print $1 }' "$work/table" >"$work/removed"
 
 # The key of this update: the lock entries of the source and the pin. A
 # person declines an update when they close its pull request without a merge.
@@ -194,11 +211,28 @@ fi
   echo "None of these: this is a dependency update."
   echo
   echo "### Breaking Changes"
-  echo "- [x] **No**, this change is fully backwards-compatible and safe to deploy independently."
-  echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+  if [[ -s $work/removed ]]; then
+    echo "- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently."
+    echo "- [x] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+    echo
+    removed_list=$(awk '{ printf "%s`%s`", (NR > 1 ? ", " : ""), $0 }' "$work/removed")
+    echo "The update removes these skills, because \`$source\` no longer has them: $removed_list. Agents in this repository can no longer use them. Remove each mention of them, for example in \`AGENTS.md\`."
+  else
+    echo "- [x] **No**, this change is fully backwards-compatible and safe to deploy independently."
+    echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+  fi
   echo
   echo "### Validation"
-  echo "The skills CLI ran in a job with no secret, on the public files of \`$source\` at \`$short\`. The job with the App key compared each skill folder with its own checkout of that commit, byte for byte, wrote the lock entries itself and checked the staged tree: only the skills of \`$source\`, their links, \`skills-lock.json\` and the pin lines changed. The lock check passed, local and against the source. The checks of this repository run on this pull request."
+  if [[ $same_job == true ]]; then
+    echo "- The skills CLI ran in the job that opened this pull request, in a subshell without the token, on the files of \`$source\` at \`$short\`."
+    echo "- Then the same job compared each skill folder with its checkout of that commit, byte for byte, wrote the lock entries itself and checked the staged tree."
+  else
+    echo "- The skills CLI ran in a job with no secret, on the public files of \`$source\` at \`$short\`."
+    echo "- The job with the App key compared each skill folder with its own checkout of that commit, byte for byte, wrote the lock entries itself and checked the staged tree."
+  fi
+  echo "- The staged tree changes only $( ((${#pin_files[@]})) && echo "the skills of \`$source\`, their links, \`skills-lock.json\` and the pin lines of the action" || echo "the skills of \`$source\`, their links and \`skills-lock.json\`")."
+  echo "- The lock check passed, local and against the source."
+  echo "- The checks of this repository run on this pull request."
   if [[ ${CHECKS_NEED_APPROVAL:-false} == true ]]; then
     echo
     echo "GITHUB_TOKEN opened this pull request, so its workflow runs wait for approval. Select **Approve workflows to run** in the merge box."

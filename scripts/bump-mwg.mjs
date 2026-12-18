@@ -25,18 +25,26 @@
 //    run sync-upstream.mjs pull for both skills (the transform makes the local
 //    changes), and change the version values in README.md.
 // 4. Print a static report of what changed in the npm package. With --out,
-//    write the new npm version to DIR/version. The publish job reads only
-//    that value. It writes the pull request text itself.
+//    write three files to DIR: version (the new npm version), commit (the
+//    upstream commit of its tag) and integrity (the sha512 that the gates
+//    checked). The publish job reads only these values. It writes the pull
+//    request text itself.
 //
-// Usage: node bump-mwg.mjs [--version X.Y.Z] [--cooldown DAYS] [--min-interval DAYS]
-//          [--force] [--check-only] [--out DIR]
-//        node bump-mwg.mjs --apply-only --version X.Y.Z
+// Usage: node bump-mwg.mjs [--root DIR] [--version X.Y.Z] [--cooldown DAYS]
+//          [--min-interval DAYS] [--force] [--check-only] [--out DIR]
+//        node bump-mwg.mjs [--root DIR] --apply-only --version X.Y.Z
+//          --commit SHA --integrity sha512-...
+// --root is the clone of this repository to change (default: the
+//   repository of the script). The bot runs a pinned copy of the scripts on
+//   a clone of main.
 // --check-only runs the gates for the release and changes nothing.
 // --apply-only checks the release rules again and the gates that need only
 //   the registry metadata (no dependencies, no scripts), and makes the change
 //   of step 3, with no other gate, no report and no npm command. It reads
-//   the npm registry with fetch. The publish job, which has the App key,
-//   runs it after the prepare job ran the gates.
+//   the npm registry with fetch. The tag of the version must still name
+//   --commit, and npm must still give --integrity: the values that the
+//   prepare job checked. The publish job, which has the App key, runs it
+//   after the prepare job ran the gates.
 // Exit status: 0 when done or when there is nothing to bump (then --out has
 // no files), 1 when a gate fails or on an error, 2 on bad usage.
 
@@ -46,9 +54,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MIN_AGE_DAYS, compareVersions as compare, metadataProblems, pickVersion } from "./lib/release-age.mjs";
+import { MIN_AGE_DAYS, compareVersions as compare, metadataProblems, pickVersion, preparedProblems } from "./lib/release-age.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const codeRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = "modern-web-guidance";
 const repo = "GoogleChrome/modern-web-guidance";
 const srcRepo = "https://github.com/GoogleChrome/modern-web-guidance-src";
@@ -56,10 +64,13 @@ const workflow = ".github/workflows/publish.yml";
 const day = 24 * 60 * 60 * 1000;
 
 const args = process.argv.slice(2);
-const opt = { cooldown: MIN_AGE_DAYS, minInterval: 28, force: false, checkOnly: false, applyOnly: false, version: null, out: null };
+const opt = { root: codeRoot, cooldown: MIN_AGE_DAYS, minInterval: 28, force: false, checkOnly: false, applyOnly: false, version: null, commit: null, integrity: null, out: null };
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
-  if (arg === "--version") opt.version = args[++i];
+  if (arg === "--root") opt.root = args[++i];
+  else if (arg === "--version") opt.version = args[++i];
+  else if (arg === "--commit") opt.commit = args[++i];
+  else if (arg === "--integrity") opt.integrity = args[++i];
   else if (arg === "--cooldown") opt.cooldown = Number(args[++i]);
   else if (arg === "--min-interval") opt.minInterval = Number(args[++i]);
   else if (arg === "--force") opt.force = true;
@@ -72,13 +83,16 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 if (!(opt.cooldown >= MIN_AGE_DAYS) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version)) ||
+  !opt.root || Boolean(opt.applyOnly) !== Boolean(opt.commit) || Boolean(opt.applyOnly) !== Boolean(opt.integrity) ||
+  (opt.commit && !/^[0-9a-f]{40}$/.test(opt.commit)) || (opt.integrity && !/^sha512-[A-Za-z0-9+/]+=*$/.test(opt.integrity)) ||
   (opt.applyOnly && (!opt.version || opt.checkOnly || opt.out || opt.force))) {
-  console.error(`bump-mwg: --cooldown must be ${MIN_AGE_DAYS} days or more (org rule), --version must be X.Y.Z, and --apply-only needs --version and no --check-only, --out or --force`);
+  console.error(`bump-mwg: --cooldown must be ${MIN_AGE_DAYS} days or more (org rule), --version must be X.Y.Z, and --apply-only needs --version, --commit SHA and --integrity sha512-..., and no --check-only, --out or --force`);
   process.exit(2);
 }
 
 const run = (cmd, cmdArgs, options = {}) =>
   execFileSync(cmd, cmdArgs, { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], ...options });
+const root = opt.root;
 const work = mkdtempSync(join(tmpdir(), "bump-mwg-"));
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
@@ -150,7 +164,7 @@ function applyChange(integrity, wanted, paths) {
   writeFileSync(sourcesPath, `${JSON.stringify(sources, null, 2)}\n`);
   writeFileSync(readmePath, readme);
   for (const name of [pkg, "chrome-extensions"]) {
-    execFileSync("node", [join(root, "scripts", "sync-upstream.mjs"), "pull", name, commit], { stdio: ["ignore", "ignore", "inherit"] });
+    execFileSync(process.execPath, [join(codeRoot, "scripts", "sync-upstream.mjs"), "--root", root, "pull", name, commit], { stdio: ["ignore", "ignore", "inherit"] });
   }
   return { old, extAdded, extRemoved };
 }
@@ -168,6 +182,9 @@ if (opt.applyOnly) {
   if (problems.length) throw new Error(`the npm metadata of ${version} ${problems.join(" and ")}`);
   const integrity = meta.dist?.integrity;
   if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? "")) throw new Error(`npm gives no sha512 integrity for ${version}`);
+  // The values that the gates of the prepare job checked must not have changed.
+  const changed = preparedProblems({ version, tagCommit: commit, integrity, preparedCommit: opt.commit, preparedIntegrity: opt.integrity });
+  if (changed.length) throw new Error(changed.join(", and "));
   const wanted = await upstreamSkillVersion();
   if (!wanted) throw new Error("the upstream SKILL.md has no --skill-version");
   applyChange(integrity, wanted, upstreamPaths());
@@ -300,5 +317,7 @@ console.log(`\n${gateTable}\n\nThe skill version is \`${wanted}\`. chrome-extens
 if (opt.out) {
   mkdirSync(opt.out, { recursive: true });
   writeFileSync(join(opt.out, "version"), `${version}\n`);
+  writeFileSync(join(opt.out, "commit"), `${commit}\n`);
+  writeFileSync(join(opt.out, "integrity"), `${integrity}\n`);
 }
 console.log(report);
