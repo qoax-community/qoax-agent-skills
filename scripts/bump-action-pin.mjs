@@ -9,14 +9,21 @@
 // comment is lower or missing. Pins by tag name or by branch stay as they are.
 //
 // Usage: node bump-action-pin.mjs [--root DIR] --source OWNER/REPO [--tag vX.Y.Z --commit SHA]
+//        node bump-action-pin.mjs --source OWNER/REPO --latest
 // Without --tag, the script reads the tags of https://github.com/OWNER/REPO.git
 // and takes the highest vX.Y.Z tag that is not a pre-release.
 // Output, only when a pin changed: lines from=vA.B.C, to=vX.Y.Z, commit=SHA
 // and one file=PATH line for each changed file.
+// --latest changes no file. It prints the lines to=vX.Y.Z and commit=SHA of
+// the latest release. The skills bot reads the release once with it, then
+// gives the same --tag and --commit to the change and to the check.
+// The script changes only regular files in a real .github/workflows folder,
+// so that a write never follows a symbolic link out of the repository. It
+// reads and writes the bytes as latin1, so other bytes stay the same.
 // Exit status: 0 when done, 1 on an error, 2 on bad usage.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -24,18 +31,20 @@ let root = process.cwd();
 let source = null;
 let tag = null;
 let commit = null;
+let latestOnly = false;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--root") root = args[++i];
   else if (arg === "--source") source = args[++i];
   else if (arg === "--tag") tag = args[++i];
   else if (arg === "--commit") commit = args[++i];
+  else if (arg === "--latest") latestOnly = true;
   else {
     console.error(`bump-action-pin: unknown argument: ${arg}`);
     process.exit(2);
   }
 }
-if (!source || !/^[\w.-]+\/[\w.-]+$/.test(source) || Boolean(tag) !== Boolean(commit)) {
+if (!source || !/^[\w.-]+\/[\w.-]+$/.test(source) || Boolean(tag) !== Boolean(commit) || (latestOnly && tag)) {
   console.error("bump-action-pin: give --source OWNER/REPO, and --tag with --commit or neither");
   process.exit(2);
 }
@@ -79,14 +88,28 @@ if (!version(tag) || !/^[0-9a-f]{40}$/.test(commit)) {
   console.error(`bump-action-pin: bad release ${tag} ${commit}`);
   process.exit(2);
 }
+if (latestOnly) {
+  console.log(`to=${tag}`);
+  console.log(`commit=${commit}`);
+  process.exit(0);
+}
 
 const escaped = source.replace(/[.\\]/g, "\\$&");
 const pin = new RegExp(`(uses:\\s*["']?${escaped})@([0-9a-f]{40})(["']?)([ \\t]*#[ \\t]*(\\S+))?`, "g");
 const workflows = join(root, ".github", "workflows");
 let files = [];
 try {
-  files = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name)).sort();
-} catch {
+  for (const dir of [join(root, ".github"), workflows]) {
+    if (!lstatSync(dir).isDirectory()) {
+      console.error(`bump-action-pin: ${dir} is not a folder`);
+      process.exit(1);
+    }
+  }
+  files = readdirSync(workflows)
+    .filter((name) => /\.ya?ml$/.test(name) && lstatSync(join(workflows, name)).isFile())
+    .sort();
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
   process.exit(0);
 }
 
@@ -94,7 +117,7 @@ let from = null;
 const changed = [];
 for (const name of files) {
   const path = join(workflows, name);
-  const text = readFileSync(path, "utf-8");
+  const text = readFileSync(path, "latin1");
   const next = text.replace(pin, (whole, head, sha, quote, _comment, label) => {
     if (sha === commit) return whole;
     const old = version(label);
@@ -104,7 +127,7 @@ for (const name of files) {
     return `${head}@${commit}${quote} # ${tag}`;
   });
   if (next !== text) {
-    writeFileSync(path, next);
+    writeFileSync(path, next, "latin1");
     changed.push(`.github/workflows/${name}`);
   }
 }
