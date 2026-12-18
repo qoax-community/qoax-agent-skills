@@ -77,6 +77,7 @@ fi
 git_dir=$(git rev-parse --git-common-dir)
 state() { cat "$git_dir/config"; ls -lA "$(git rev-parse --git-path hooks)" 2>/dev/null; }
 before=$(state | cksum)
+# shellcheck disable=SC2086 # One word for each name.
 echo "Updating from $source:" $names
 # shellcheck disable=SC2086
 env -u GITHUB_TOKEN -u GH_TOKEN -u XDG_CONFIG_HOME -u CODEX_HOME -u CLAUDE_CONFIG_DIR \
@@ -89,7 +90,15 @@ env -u GITHUB_TOKEN -u GH_TOKEN -u XDG_CONFIG_HOME -u CODEX_HOME -u CLAUDE_CONFI
 grep -E 'Updated|up to date|Failed|✗' "$work/update.log" || true
 
 if [ "$bump_pin" = true ]; then
-  node "$here/scripts/bump-action-pin.mjs" --root . --source "$source" >"$work/pin" ||
+  # The latest release: the highest vX.Y.Z tag of a commit on main. A clone
+  # with no file content is enough to read the tags and the history.
+  GIT_TERMINAL_PROMPT=0 git clone -q --bare --filter=blob:none "https://github.com/$source.git" "$work/source.git" ||
+    die "cannot clone $source"
+  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$work/source.git" --latest) ||
+    die "cannot read the latest release of $source"
+  tag=$(echo "$latest" | sed -n 's/^to=//p')
+  commit=$(echo "$latest" | sed -n 's/^commit=//p')
+  node "$here/scripts/bump-action-pin.mjs" --root . --source "$source" --tag "$tag" --commit "$commit" >"$work/pin" ||
     die "cannot move the pin of the $source action"
   cat "$work/pin"
 fi
@@ -118,6 +127,7 @@ fi
 
 # The lock entries of other sources must stay the same.
 git show HEAD:skills-lock.json >"$work/lock-before.json"
+# shellcheck disable=SC2016,SC2086 # JavaScript, and one argument for each name.
 node -e '
   const [before, after, ...names] = process.argv.slice(1);
   const read = (p) => JSON.parse(require("fs").readFileSync(p, "utf-8")).skills ?? {};

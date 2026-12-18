@@ -266,6 +266,10 @@ for (const [name, src] of Object.entries(sources)) {
     const file = join(root, "upstream", "patches", name, patch);
     if (!isFile(file)) errors.push(`upstream/sources.json: ${name} lists a missing patch ${rel(file)}`);
   }
+  // "Release after a bump" prints a shell command with this value.
+  if ("release" in src && !/^v\d+\.\d+\.\d+$/.test(String(src.release))) {
+    errors.push(`upstream/sources.json: ${name} has "release": ${JSON.stringify(src.release)}. It must be vX.Y.Z.`);
+  }
   if ("check" in src && src.check !== "report") {
     errors.push(`upstream/sources.json: ${name} has "check": ${JSON.stringify(src.check)}. Use "report" or remove it.`);
   }

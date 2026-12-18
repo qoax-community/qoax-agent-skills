@@ -4,89 +4,111 @@
 // The skills update pull request does it too, so one pull request moves the
 // skills and the action together.
 //
-// A pin is `uses: OWNER/REPO@<40 hex> # vX.Y.Z`. The script changes a pin when
-// its commit is not the commit of the latest release, and the release in its
-// comment is lower or missing. Pins by tag name or by branch stay as they are.
+// A pin line holds the `uses:` key of a step or a job, with
+// `OWNER/REPO@<40 hex> # vX.Y.Z` as its value (lib/pin.mjs). lib/pin.mjs
+// reads the YAML block structure, so a `uses:` text inside a `run: |` block,
+// another block scalar, a quoted or a plain scalar, or a comment is not a pin
+// line and stays as it is. The script changes a pin when its commit is not
+// the commit of the release, and the release in its comment is lower or
+// missing. Only the value and the label change: the script then reads the
+// structure of the new text again, and stops when any other line changed or
+// the set of pin lines is not the same. Text after the release in the
+// comment stays. Pins by tag name or by branch stay. A file whose YAML the
+// reader does not know stays as it is, with a warning.
 //
-// Usage: node bump-action-pin.mjs [--root DIR] --source OWNER/REPO [--tag vX.Y.Z --commit SHA]
-// Without --tag, the script reads the tags of https://github.com/OWNER/REPO.git
-// and takes the highest vX.Y.Z tag that is not a pre-release.
+// Usage: node bump-action-pin.mjs [--root DIR] --source OWNER/REPO --tag vX.Y.Z --commit SHA
+//        node bump-action-pin.mjs --source OWNER/REPO --source-dir DIR --latest
 // Output, only when a pin changed: lines from=vA.B.C, to=vX.Y.Z, commit=SHA
 // and one file=PATH line for each changed file.
+// --latest changes no file. It prints the lines to=vX.Y.Z and commit=SHA of
+// the latest release: the highest vX.Y.Z tag in DIR, a full clone of the
+// source, whose tag names a commit that is in the history of HEAD of DIR. A
+// tag on another branch, a pre-release tag or a tag of a tree does not count.
+// The skills bot reads the release once with it, then gives the same --tag
+// and --commit to the change and to the check.
+// The script changes only regular files in a real .github/workflows folder,
+// so that a write never follows a symbolic link out of the repository. It
+// reads and writes the bytes as latin1, so other bytes stay the same.
 // Exit status: 0 when done, 1 on an error, 2 on bad usage.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { compareVersions as compare, parsePin, pinnedLine, usesLines, version } from "./lib/pin.mjs";
 
 const args = process.argv.slice(2);
 let root = process.cwd();
 let source = null;
+let sourceDir = null;
 let tag = null;
 let commit = null;
+let latestOnly = false;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--root") root = args[++i];
   else if (arg === "--source") source = args[++i];
+  else if (arg === "--source-dir") sourceDir = args[++i];
   else if (arg === "--tag") tag = args[++i];
   else if (arg === "--commit") commit = args[++i];
+  else if (arg === "--latest") latestOnly = true;
   else {
     console.error(`bump-action-pin: unknown argument: ${arg}`);
     process.exit(2);
   }
 }
-if (!source || !/^[\w.-]+\/[\w.-]+$/.test(source) || Boolean(tag) !== Boolean(commit)) {
-  console.error("bump-action-pin: give --source OWNER/REPO, and --tag with --commit or neither");
+if (!source || !/^[\w.-]+\/[\w.-]+$/.test(source) || Boolean(tag) !== Boolean(commit) || latestOnly === Boolean(tag) || latestOnly !== Boolean(sourceDir)) {
+  console.error("bump-action-pin: give --source OWNER/REPO, and --tag with --commit, or --source-dir with --latest");
   process.exit(2);
 }
 
-const version = (name) => {
-  const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(name ?? "");
-  return match ? match.slice(1).map(Number) : null;
-};
-const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-
-if (!tag) {
-  let out;
-  try {
-    out = execFileSync("git", ["ls-remote", "--tags", `https://github.com/${source}.git`, "refs/tags/v*"], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
-  } catch (error) {
-    console.error(`bump-action-pin: cannot read the tags of ${source}: ${String(error.stderr || error.message).trim()}`);
+if (latestOnly) {
+  const git = (...gitArgs) =>
+    execFileSync("git", ["-C", sourceDir, ...gitArgs], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const ok = (...gitArgs) => {
+    try {
+      return git(...gitArgs);
+    } catch {
+      return null;
+    }
+  };
+  if (ok("rev-parse", "--is-shallow-repository") !== "false") {
+    console.error(`bump-action-pin: ${sourceDir} must be a full clone of ${source}, with its history and tags`);
     process.exit(1);
   }
-  // An annotated tag has a second line, NAME^{}, with the commit.
-  const commits = new Map();
-  for (const line of out.split("\n")) {
-    const [sha, ref] = line.split("\t");
-    if (!ref) continue;
-    const name = ref.replace(/^refs\/tags\//, "").replace(/\^\{\}$/, "");
-    if (!version(name)) continue;
-    if (ref.endsWith("^{}") || !commits.has(name)) commits.set(name, sha);
+  let best = null;
+  for (const name of git("for-each-ref", "--format=%(refname:strip=2)", "refs/tags/v*").split("\n")) {
+    if (!version(name) || (best && compare(version(name), version(best.tag)) <= 0)) continue;
+    const sha = ok("rev-parse", "--verify", "--quiet", `refs/tags/${name}^{commit}`);
+    if (!sha || ok("merge-base", "--is-ancestor", sha, "HEAD") === null) continue;
+    best = { tag: name, commit: sha };
   }
-  const latest = [...commits.keys()].sort((a, b) => compare(version(a), version(b))).pop();
-  if (!latest) {
-    console.error(`bump-action-pin: ${source} has no vX.Y.Z tag`);
+  if (!best) {
+    console.error(`bump-action-pin: ${sourceDir} has no vX.Y.Z tag of a commit in the history of HEAD`);
     process.exit(1);
   }
-  tag = latest;
-  commit = commits.get(latest);
+  console.log(`to=${best.tag}`);
+  console.log(`commit=${best.commit}`);
+  process.exit(0);
 }
 if (!version(tag) || !/^[0-9a-f]{40}$/.test(commit)) {
   console.error(`bump-action-pin: bad release ${tag} ${commit}`);
   process.exit(2);
 }
 
-const escaped = source.replace(/[.\\]/g, "\\$&");
-const pin = new RegExp(`(uses:\\s*["']?${escaped})@([0-9a-f]{40})(["']?)([ \\t]*#[ \\t]*(\\S+))?`, "g");
 const workflows = join(root, ".github", "workflows");
 let files = [];
 try {
-  files = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name)).sort();
-} catch {
+  for (const dir of [join(root, ".github"), workflows]) {
+    if (!lstatSync(dir).isDirectory()) {
+      console.error(`bump-action-pin: ${dir} is not a folder`);
+      process.exit(1);
+    }
+  }
+  files = readdirSync(workflows)
+    .filter((name) => /\.ya?ml$/.test(name) && lstatSync(join(workflows, name)).isFile())
+    .sort();
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
   process.exit(0);
 }
 
@@ -94,19 +116,36 @@ let from = null;
 const changed = [];
 for (const name of files) {
   const path = join(workflows, name);
-  const text = readFileSync(path, "utf-8");
-  const next = text.replace(pin, (whole, head, sha, quote, _comment, label) => {
-    if (sha === commit) return whole;
-    const old = version(label);
-    if (old && compare(old, version(tag)) >= 0) return whole;
-    const shown = old ? label : sha.slice(0, 12);
-    if (!from || (old && version(from) && compare(old, version(from)) < 0)) from = shown;
-    return `${head}@${commit}${quote} # ${tag}`;
-  });
-  if (next !== text) {
-    writeFileSync(path, next);
-    changed.push(`.github/workflows/${name}`);
+  const text = readFileSync(path, "latin1");
+  let pins;
+  try {
+    pins = usesLines(text);
+  } catch (error) {
+    console.error(`bump-action-pin: .github/workflows/${name}: cannot read the YAML structure (${error.message}). Its pins stay.`);
+    continue;
   }
+  const lines = text.split("\n");
+  const next = lines
+    .map((line, i) => {
+      const pin = pins.has(i) ? parsePin(line, source) : null;
+      if (!pin || pin.commit === commit) return line;
+      const old = version(pin.label);
+      if (old && compare(old, version(tag)) >= 0) return line;
+      const shown = old ? pin.label : pin.commit.slice(0, 12);
+      if (!from || (old && version(from) && compare(old, version(from)) < 0)) from = shown;
+      return pinnedLine(pin, commit, tag);
+    })
+    .join("\n");
+  if (next === text) continue;
+  // The bytes: only pin lines changed, and the new text has the same pin lines.
+  const after = next.split("\n");
+  const same = (a, b) => a.size === b.size && [...a].every((i) => b.has(i));
+  if (after.length !== lines.length || lines.some((line, i) => line !== after[i] && !pins.has(i)) || !same(pins, usesLines(next))) {
+    console.error(`bump-action-pin: .github/workflows/${name}: the change is not only the pin. Nothing written.`);
+    process.exit(1);
+  }
+  writeFileSync(path, next, "latin1");
+  changed.push(`.github/workflows/${name}`);
 }
 if (changed.length > 0) {
   console.log(`from=${from}`);

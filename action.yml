@@ -22,7 +22,8 @@ inputs:
   update:
     description: >-
       Update the skills of the source to its main branch, and open or refresh one pull
-      request on the branch agent-skills/update. Do not combine it with upstream.
+      request on the branch agent-skills/update. Do not combine it with upstream. The
+      skills CLI runs in the same job as the token, so give a token for this repository only.
     default: "false"
   bump-pin:
     description: >-
@@ -34,6 +35,11 @@ inputs:
       With update, the token for the push and the pull request. A pull request from
       GITHUB_TOKEN starts no workflow run until a person approves it.
     default: ${{ github.token }}
+  bot-login:
+    description: >-
+      With update, the user login of the token, SLUG[bot]. The bot changes the branch only
+      while its last push came from this login. Set it when the token is the token of an App.
+    default: github-actions[bot]
 runs:
   using: composite
   steps:
@@ -82,11 +88,16 @@ runs:
         SOURCE: ${{ inputs.source }}
         UPSTREAM: ${{ inputs.upstream }}
         BUMP_PIN: ${{ inputs.bump-pin }}
+        BOT_LOGIN: ${{ inputs.bot-login }}
         CHECKS_NEED_APPROVAL: ${{ inputs.token == github.token }}
       run: |
         if [ "$UPSTREAM" = "true" ] || [ -z "$SOURCE" ]; then
           echo "::error::The update needs a source repository and does not work with upstream."
           exit 1
+        fi
+        if [ "$BOT_LOGIN" != "github-actions[bot]" ]; then
+          BOT_USER_ID=$(gh api "users/${BOT_LOGIN%"[bot]"}%5Bbot%5D" --jq .id)
+          export BOT_USER_ID
         fi
         args=(--repo "$GITHUB_REPOSITORY" --source "$SOURCE")
         [ "$BUMP_PIN" = "true" ] && args+=(--bump-pin)
