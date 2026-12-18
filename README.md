@@ -447,46 +447,111 @@ each successful run of the "Release" workflow, each Monday, and by hand.
 
 In each consumer, the pull request does two things:
 
-- It updates the skills from this repository to the main branch, with
-  `scripts/update-skills.sh`. It does not change the skills of other sources.
+- It updates the skills from this repository to the commit of the run, the
+  head of `main`. It does not change the skills of other sources.
 - It moves the pin of this action in `.github/workflows` to the latest
   release. This is the bump that Dependabot opens as its own pull request,
   so the bot closes that Dependabot pull request.
 
 The branch is `agent-skills/update`. Each run makes it again from the default
 branch, with one `ci:` commit for the pin and one `chore:` commit for the
-skills. The App is the author. When nothing changed and the pull request is
-still open, the bot closes it. When a person pushes a commit to the branch,
-or amends a commit of the bot, the bot does not change the branch while the
-pull request is open. After a close without a merge, the bot makes the
-branch again.
+skills. The App is the author. When nothing changed and the pull request of
+the bot is still open, the bot closes it. It does not delete the branch.
+
+The bot changes the branch and the pull request only when both are its own:
+
+- the open pull request on the branch has the App as author, and
+- the tip of the branch is the last push of the App. The bot asks the
+  repository activity API who pushed the tip. A person who pushes a commit
+  with the name and the email of the bot is still a person there.
+
+Else the bot leaves the branch and the pull request alone, and the run
+reports the consumer as "held". To give the branch back to the bot, close
+the pull request and delete the branch. The bot pushes with
+`--force-with-lease`, so it does not overwrite a push that came after it read
+the branch.
 
 The App token makes the pull request, so the checks of the consumer run as
 they do for a person. A pull request from `GITHUB_TOKEN` starts no workflow
 run until a person approves it. `GITHUB_TOKEN` also cannot change a workflow
 file, so it cannot move the pin.
 
-The workflow has two jobs, so that no job has both the skills CLI and a token
-that can write:
+### The two jobs
 
-1. "Prepare" clones each consumer with an App token that can only read. Then
-   it revokes the token and runs `scripts/update-pr.sh --prepare`. The result
-   for each consumer is a patch and the texts of the pull request.
-2. "Publish" gets an App token that can write. `scripts/publish-pr.sh`
-   applies each patch to a new clone and checks each path again. Only the
-   skills of this repository, their links, `skills-lock.json` and the pin
-   lines may change. Then it pushes the branch and opens the pull request.
+The skills CLI is third-party code. It never runs in a job that can read the
+App key:
+
+1. "Build the skills" has no environment, no secret and a `GITHUB_TOKEN`
+   that can only read. `scripts/build-skills.sh` runs the pinned skills CLI
+   on the files of this repository at the commit of the run. That input is
+   public. The CLI installs each skill into a scratch repository. The
+   artifact has the skill folders and their lock entries, so it holds only
+   public content. The job reads no consumer.
+2. "Open the pull requests" has the environment `skills-bot`. It is the only
+   job with the key, and it runs no third-party code.
+   `scripts/update-consumers.sh` lists the repositories of the installations
+   and, for each consumer, runs `scripts/publish-update.sh`:
+   - It makes a token for that one repository with
+     `scripts/app-token.mjs`: read-only in a dry run, and contents, pull
+     requests and workflows write in a real run. Each token is revoked after
+     use.
+   - `scripts/apply-update.mjs` compares each skill folder of the artifact
+     with its own checkout of this repository, byte for byte, and copies it
+     into `.agents/skills/NAME` with the file modes of the source. It writes
+     `skillPath` and `computedHash` of each lock entry itself, and keeps the
+     link `.claude/skills/NAME`. A skill that differs from the checkout
+     stops the update of that consumer, also when its lock entry in the
+     artifact has a matching hash.
+   - `scripts/bump-action-pin.mjs` reads the latest release tag and its
+     commit from this repository, and moves the pin.
+   - `scripts/check-staged-update.mjs` reads the staged tree with
+     `git diff --cached --no-renames --name-status -z`. Each path must be a
+     file of an updated skill, its link, `skills-lock.json`, or a workflow
+     file whose only change is the pin line. It compares each changed
+     workflow file byte for byte with a copy that it makes again from the
+     base. It refuses symbolic links and submodules in a skill, other file
+     modes, and any other path. When git fails, the check fails. Then the
+     lock check runs, local and against the checkout of this repository.
+   - The script writes the commit messages, the title and the body itself,
+     from the lock diff, the release tag and the source commit. It reads no
+     text from the artifact.
 
 The token goes to git only in the environment of each git command, not into
 `.git/config` and not onto the command line. The workflow starts on
-`workflow_run`, so GitHub always runs the workflow file of `main`. A tag on a
-commit that nobody reviewed thus cannot run a changed copy with the App key.
+`workflow_run`, so GitHub always runs the workflow file of `main`. Both jobs
+also check that the "Release" run was for this repository, from a push or a
+manual run, and passed.
+
+This repository is public, so the logs, the job summaries and the artifacts
+of its runs are public. The artifact holds only skills of this repository.
+The log and the summary give counts and an outcome for each consumer by
+number: opened, updated, current, closed, none, held or failed. They do not
+name a consumer or show its files. To see the details, run the scripts from
+a private repository with `--log-names`, or on a computer.
 
 ### Set up the bot
 
-Do these steps one time. Steps 1 to 3 need an owner of qoax-community.
+Do the steps in this order. The protections come before the key. Steps 1 to
+4 need an owner of qoax-community. The installation on angel-penchev needs
+that account too.
 
-1. In the qoax-community organisation settings, make a GitHub App:
+1. Protect `main` of this repository. The environment trusts each workflow
+   file on `main`, so a person who can change `main` without a review can
+   use the key. The ruleset "Protect main" requires a pull request. It
+   requires no approval, so a person with write access can still merge a
+   change of their own. When a second person can review, turn on the
+   ruleset "Two-person review".
+2. Protect the default branch of each consumer. The App can write to the
+   files and the workflows of each consumer. A ruleset that requires a pull
+   request with one approval, and blocks force pushes and deletions, stops a
+   person who steals the key from changing the default branch without a
+   review. A pull request rule with no approval does not stop the App,
+   because the App can merge its own pull request. Do not give the App a
+   bypass. GitHub Team has organisation rulesets (GitHub Docs: "Creating
+   rulesets for repositories in your organization"), so one organisation
+   ruleset can cover the consumers of qoax-community. The two consumers of
+   angel-penchev need a ruleset in each repository.
+3. Make the GitHub App in the qoax-community organisation settings:
    - Name: `qoax-skills-bot`. Homepage URL: this repository.
    - Webhook: off.
    - Repository permissions: Contents, Pull requests and Workflows, each
@@ -494,28 +559,132 @@ Do these steps one time. Steps 1 to 3 need an owner of qoax-community.
    - Where the App can be installed: "Any account". The personal account
      angel-penchev has consumers too, and a private App can only go on the
      account that owns it.
-2. Make a private key for the App. Write down the Client ID.
-3. Install the App on qoax-community and on angel-penchev. Select only the
+4. Install the App on qoax-community and on angel-penchev. Select only the
    consumer repositories, and qoax-agent-skills for the modern-web-guidance
-   bump.
-4. In this repository, make the environment `skills-bot`:
+   bump. The scripts refuse an installation on "All repositories". The
+   selection is the list of consumers.
+5. Make sure that the environment `skills-bot` of this repository has:
    - Deployment branches and tags: "Selected branches and tags", with the
      branch `main` only.
-   - Environment secret `SKILLS_BOT_PRIVATE_KEY`: the private key.
-   - Environment variable `SKILLS_BOT_CLIENT_ID`: the Client ID.
-5. Add a ruleset for `main` that requires a pull request. The environment
-   trusts each workflow file on `main`. Without the ruleset, each person with
-   write access can push a changed workflow to `main` and use the key.
-6. Run "Update consumers" by hand with "dry-run" on. The log shows each pull
-   request that the bot would open. Then run it again with "dry-run" off.
+   - Required reviewers, with "Prevent self-review" on, and no bypass for
+     administrators, when a second person can review. This repository is
+     public, so GitHub Team allows required reviewers here. On GitHub Team,
+     required reviewers work only for public repositories. A private
+     repository needs GitHub Enterprise for them.
+6. Delete the old runs of "Update consumers" and "Bump modern-web-guidance".
+   A re-run uses the workflow file of the old run. In the old file, the job
+   with the key also ran the skills CLI:
 
-GitHub Free does not give organisation secrets to private repositories. Thus
-the key is in this repository only, not in each consumer.
+   ```sh
+   for wf in update-consumers.yml bump-modern-web-guidance.yml; do
+     gh run list -R qoax-community/qoax-agent-skills --workflow "$wf" -L 200 --json databaseId --jq '.[].databaseId' |
+       xargs -n1 gh run delete -R qoax-community/qoax-agent-skills
+   done
+   ```
+
+7. Make a private key for the App. Add it and the Client ID to the
+   environment, then delete the key file:
+
+   ```sh
+   gh secret set SKILLS_BOT_PRIVATE_KEY --env skills-bot -R qoax-community/qoax-agent-skills < key.pem
+   gh variable set SKILLS_BOT_CLIENT_ID --env skills-bot -R qoax-community/qoax-agent-skills --body CLIENT_ID
+   ```
+
+8. Run "Update consumers" by hand with "dry-run" on, first with one public
+   repository in "repository". A dry run uses read-only tokens, pushes
+   nothing and opens no pull request. The summary gives the outcomes. Then
+   run it again with "dry-run" off.
+
+The key stays in the environment of this repository only. The organisation
+uses GitHub Team, so an organisation secret could also reach private
+repositories. But an organisation secret goes to each repository that its
+policy selects, and to each workflow and branch there. The environment gives
+the key only to a job that names `skills-bot` and runs from `main`.
 
 To add a consumer, install the App on it. To stop the bot in one
-repository, remove the repository from the installation. The matrix of the
-workflow lists the owners. When a consumer has a new owner, add the owner
-there and install the App on it.
+repository, remove the repository from the installation. The workflow lists
+the owners in the step "Open or refresh each pull request". When a consumer
+has a new owner, add the owner there and install the App on it.
+
+### Rotate the key
+
+Rotate the key at once when it can be known to someone else, and else once a
+year:
+
+1. In the settings of the App, select "Generate a private key". GitHub keeps
+   the old key, so the bot works during the change.
+2. Set the new key in the environment, as step 7 of "Set up the bot" tells.
+3. Run "Update consumers" with "dry-run" on. It must pass.
+4. In the settings of the App, delete the old key. Delete the key file.
+5. When the key was known to someone else, also read the audit log of the
+   organisation and the pull requests and pushes of `qoax-skills-bot[bot]`
+   since the leak.
+
+### Run the bot from a private repository
+
+The logs of a private repository are not public. The scripts work unchanged
+from another repository that checks out this repository at a release tag.
+Put the key, the Client ID and the environment in that repository. On GitHub
+Team, its environment cannot have required reviewers, so protect its default
+branch with a ruleset and give few people write access. Then turn off the
+workflow here, or remove its environment.
+
+```yaml
+name: Update consumers
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions: {}
+env:
+  SOURCE: qoax-community/qoax-agent-skills
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.main.outputs.commit }}
+    steps:
+      - id: main
+        run: echo "commit=$(git ls-remote "https://github.com/$SOURCE.git" refs/heads/main | cut -f1)" >>"$GITHUB_OUTPUT"
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@<commit> # vX.Y.Z
+        with: { repository: qoax-community/qoax-agent-skills, ref: vX.Y.Z, path: bot, persist-credentials: false }
+      - uses: actions/checkout@<commit> # vX.Y.Z
+        with: { repository: qoax-community/qoax-agent-skills, ref: "${{ needs.resolve.outputs.commit }}", path: src, persist-credentials: false }
+      - run: bash bot/scripts/build-skills.sh --source "$SOURCE" --source-dir src --out "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@<commit> # vX.Y.Z
+        with: { name: skills, path: "${{ runner.temp }}/build", include-hidden-files: true, retention-days: 1 }
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    environment: skills-bot
+    permissions:
+      contents: read
+    steps:
+      # The same two checkouts as in build.
+      - uses: actions/download-artifact@<commit> # vX.Y.Z
+        with: { name: skills, path: "${{ runner.temp }}/build" }
+      - env:
+          SKILLS_BOT_CLIENT_ID: ${{ vars.SKILLS_BOT_CLIENT_ID }}
+          SKILLS_BOT_PRIVATE_KEY: ${{ secrets.SKILLS_BOT_PRIVATE_KEY }}
+        run: >-
+          bash bot/scripts/update-consumers.sh --owner qoax-community --owner angel-penchev
+          --source "$SOURCE" --source-dir src --build "$RUNNER_TEMP/build" --log-names
+```
+
+The `resolve` job runs no third-party code, so both later jobs use the same
+commit of the source. `update-consumers.sh` stops when the build is of
+another commit than the checkout `src`. Move the tag `vX.Y.Z` of the scripts
+only after you read the change.
+
+To run the bot on a computer, give the same arguments, with
+`SKILLS_BOT_CLIENT_ID` and `SKILLS_BOT_PRIVATE_KEY` in the environment, and
+`--dry-run` first.
 
 ### Without the App
 
@@ -548,9 +717,12 @@ Then:
 3. Keep the Dependabot bump of this action. Leave `bump-pin` off, because
    `GITHUB_TOKEN` cannot change a workflow file.
 
-In this mode, the skills CLI runs in the same job as the token. The script
-removes the token from the environment of the CLI, but a process of the same
-job can still read it. The token can write only to this one repository.
+In this mode, `scripts/update-pr.sh` clones the main branch of this
+repository, runs `build-skills.sh` in a subshell without the token, and then
+runs `publish-update.sh` with the same checks as the central bot. But the
+skills CLI runs in the same job as the token, and a process of the same job
+can read it. The token can write only to this one repository. With the token
+of an App, set the `bot-login` input to `SLUG[bot]`.
 
 ## Skills from other sources
 
@@ -602,7 +774,8 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   `sh scripts/self-test.sh` and `bash scripts/test-update-pr.sh`. The
   self-test installs every skill with the skills CLI and compares the
   hashes. The update test runs the bot on a scratch repository with a fake
-  `gh`. It needs bash 4 or later and `jq`.
+  `gh` and a fake App API, and tries the attacks that the checks must stop.
+  It needs bash 4 or later and `jq`.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
@@ -621,8 +794,10 @@ version starts with `2026_11_10`, so update before 2027-01-09.
 The workflow runs each Monday and by hand:
 
 1. `scripts/bump-mwg.mjs` takes the newest release that npm published at
-   least 7 days before. npm lets a publisher unpublish a version in its
-   first 72 hours.
+   least 14 days before. This is the rule of the organisation, and the
+   script refuses a shorter cooldown. npm lets a publisher unpublish a
+   version in its first 72 hours. The script never goes to a version older
+   than the pin, also when a person names the version.
 2. The script examines the npm package of the release. It does not run the
    package. Each gate must pass:
    - The package has no dependencies and no scripts.
@@ -640,19 +815,30 @@ The workflow runs each Monday and by hand:
    upstream text, the job fails. Then change the transform by hand.
 4. The script changes the commit, the version, the integrity and the dates
    in this README. Then the job runs `check-repo.mjs`,
-   `sync-upstream.mjs verify` and `self-test.sh`.
-5. The bot opens the pull request on the branch
-   `upstream/modern-web-guidance`. The body has the gate results and a report
-   of the npm package change: the files, the size, new hosts in the code, and
-   calls such as `child_process` and `fetch`.
+   `sync-upstream.mjs verify` and `self-test.sh`. The job summary has the
+   gate results and a report of the npm package change: the files, the
+   size, new hosts in the code, and calls such as `child_process` and
+   `fetch`. Steps 1 to 4 run in the "Prepare the bump" job, which has no
+   key. It gives only the version to the next job.
+5. The "Open the pull request" job has the key and runs no npm command.
+   `scripts/publish-mwg.sh` makes the change again with
+   `bump-mwg.mjs --apply-only`, which checks the age and the version again
+   and reads the npm registry with `fetch`. It runs `check-repo.mjs` and
+   `sync-upstream.mjs verify`, checks that only the two plugins,
+   `upstream/sources.json` and this README changed, and writes the texts
+   itself. Then the bot opens the pull request on the branch
+   `upstream/modern-web-guidance`. The body links the prepare job.
 6. A person reads the `SKILL.md` diff and the report, and merges.
-7. After the merge, "Release after a bump" tags the next patch release and
-   starts "Release". The release starts "Update consumers", which opens an
+7. After the merge, "Release after a bump" names the next patch release. It
+   does not make the tag: its job summary gives the commands, and an
+   organisation admin runs them, as "Releases" tells. The tag starts
+   "Release", and the release starts "Update consumers", which opens an
    update pull request in each web repository.
 
 The workflow uses the `skills-bot` environment and the App, as "Set up the
 bot" tells. To bump to one version, run the workflow by hand and give the
-version. "force" bumps also when the pin is less than 28 days old.
+version. The version must be newer than the pin and at least 14 days old.
+"force" bumps also when the pin is less than 28 days old.
 
 To bump on a computer, run this command in a clean clone. Then commit and
 open a pull request:
@@ -690,15 +876,27 @@ older than 72 hours.
 
 A release is an annotated tag `vX.Y.Z` on `main`. Make a release after each
 merge that changes `plugins/`, `action.yml` or
-`scripts/check-skills-lock.mjs`:
+`scripts/check-skills-lock.mjs`. The ruleset "Only admins create release
+tags" lets only organisation admins make a `v*` tag. No workflow makes a
+tag: GitHub Actions cannot be a bypass actor of the ruleset, and a bypass
+for the App would let the App key make release tags. An organisation admin
+runs:
 
 ```sh
-git tag -a vX.Y.Z -m vX.Y.Z
-git push origin vX.Y.Z
+git fetch origin
+git tag -a vX.Y.Z -m vX.Y.Z COMMIT
+git push origin refs/tags/vX.Y.Z
 ```
 
-The release workflow then makes the GitHub release, with notes from the
-merged pull requests.
+After a modern-web-guidance bump, the job summary of "Release after a bump"
+gives these commands with the next tag and the commit. The tag push starts
+the release workflow, which makes the GitHub release, with notes from the
+merged pull requests. The release then starts "Update consumers". If the
+release workflow does not start, run it by hand:
+
+```sh
+gh workflow run release.yml -R qoax-community/qoax-agent-skills --ref main -f tag=vX.Y.Z
+```
 
 Consumers pin the action by the commit of the tag, not by the tag name. Do not
 move or delete a tag after you push it. The skills CLI does not read the tags.
