@@ -5,10 +5,12 @@
 # publish-update.sh and publish-mwg.sh source this file. Each function fails
 # closed: when git or gh fails, it stops the script.
 #
-# The bot owns one branch in each repository. It changes the branch, or the
-# open pull request on it, only when both are its own:
+# The checkout must be on the default branch of the repository, as GitHub
+# names it. The bot owns one branch in each repository. It changes the
+# branch, or the open pull request on it, only when both are its own:
 # - the open pull request (from this repository, not a fork) has the App as
-#   author. gh shows an App as app/SLUG. A person cannot have that login.
+#   author, and its base is the default branch. gh shows an App as
+#   app/SLUG. A person cannot have that login.
 # - the tip of the branch is the last push of the App. The repository
 #   activity API names the actor of each push, so a person who pushes a
 #   commit with the name and email of the bot is still a person.
@@ -21,6 +23,9 @@
 # of the same update and no merge, and the branch of the bot is still there,
 # a person declined that update, and the bot does not open it again
 # (bot_declined). A person who deletes the branch gets the update again.
+# When the bot closes its own pull request because the default branch has
+# the change, it first adds a second marker to the body (bot_closed_marker),
+# so that this close is not a decline.
 #
 # Environment:
 #   GH_TOKEN        Token for git and gh, for this one repository.
@@ -29,6 +34,7 @@
 #   BOT_USER_ID     User ID of BOT_LOGIN, for the default BOT_EMAIL.
 
 bot_die() { echo "${bot_name_of_script:-bot}: $*" >&2; exit 1; }
+bot_closed_marker='<!-- skills-bot: closed by the bot -->'
 
 # bot_init REPO BRANCH DRY_RUN: checks the clone and sets the globals.
 bot_init() {
@@ -69,9 +75,11 @@ bot_gh_change() {
 # Sets bot_pr, bot_remote_sha and bot_held (empty, or why the bot leaves the
 # branch).
 bot_state() {
-  local prs count out last
+  local prs count out last default
   bot_held=
-  prs=$(gh pr list --repo "$bot_repo" --head "$bot_branch" --state open --json number,isCrossRepository,author \
+  default=$(gh api "repos/$bot_repo" --jq .default_branch) || bot_die "cannot read the default branch"
+  [[ -n $default && $default == "$bot_base" ]] || bot_die "the checkout is not on the default branch of the repository"
+  prs=$(gh pr list --repo "$bot_repo" --head "$bot_branch" --state open --json number,isCrossRepository,author,baseRefName \
     --jq '[.[] | select(.isCrossRepository | not)]') || bot_die "cannot list the pull requests"
   count=$(jq length <<<"$prs") || bot_die "cannot read the pull requests"
   bot_pr=$(jq -r '.[0].number // empty' <<<"$prs")
@@ -80,8 +88,11 @@ bot_state() {
   elif [[ -n $bot_pr ]]; then
     local author
     author=$(jq -r '.[0].author.login // empty' <<<"$prs")
-    [[ $author == "app/$bot_slug" || $author == "$bot_login" ]] ||
+    if [[ $author != "app/$bot_slug" && $author != "$bot_login" ]]; then
       bot_held="the open pull request #$bot_pr on the branch is not from the bot"
+    elif [[ $(jq -r '.[0].baseRefName // empty' <<<"$prs") != "$bot_base" ]]; then
+      bot_held="the open pull request #$bot_pr on the branch has another base than the default branch"
+    fi
   fi
   # ls-remote matches the end of a ref name, so keep only the exact ref.
   out=$(bot_git ls-remote --refs origin "refs/heads/$bot_branch") || bot_die "cannot read the branch"
@@ -111,14 +122,15 @@ bot_marker() { echo "<!-- skills-bot: $bot_branch $1 -->"; }
 
 # bot_declined KEY: true when no pull request of the bot is open, the branch
 # is there and its tip is the last push of the bot, and the newest closed
-# pull request of the bot on the branch has no merge and the marker of KEY.
+# pull request of the bot on the branch has no merge, the marker of KEY and
+# not the marker of a close by the bot.
 bot_declined() {
   local body
   [[ -z $bot_pr && -z $bot_held && -n $bot_remote_sha ]] || return 1
   body=$(gh pr list --repo "$bot_repo" --head "$bot_branch" --state closed --json number,isCrossRepository,author,mergedAt,body \
     --jq "[.[] | select((.isCrossRepository | not) and (.author.login == \"app/$bot_slug\" or .author.login == \"$bot_login\"))][0] // {} | select(.mergedAt == null) | .body // \"\"") ||
     bot_die "cannot list the closed pull requests"
-  [[ $body == *"$(bot_marker "$1")"* ]]
+  [[ $body == *"$(bot_marker "$1")"* && $body != *"$bot_closed_marker"* ]]
 }
 
 # Pushes HEAD to the branch, unless the branch has the same tree on the same
@@ -164,6 +176,12 @@ bot_pull_request() {
 # change. The branch stays.
 bot_close_stale() {
   if [[ -n $bot_pr && -z $bot_held ]]; then
+    local body file
+    body=$(gh pr view "$bot_pr" --repo "$bot_repo" --json body --jq '.body // ""') || bot_die "cannot read the pull request"
+    file=$(mktemp)
+    printf '%s\n\n%s\n' "$body" "$bot_closed_marker" >"$file"
+    bot_gh_change pr edit "$bot_pr" --repo "$bot_repo" --body-file "$file" || { rm -f "$file"; bot_die "cannot mark the pull request"; }
+    rm -f "$file"
     bot_gh_change pr close "$bot_pr" --repo "$bot_repo" \
       --comment "The default branch already has the change of this pull request. The bot closed it and left the branch." ||
       bot_die "cannot close the pull request"

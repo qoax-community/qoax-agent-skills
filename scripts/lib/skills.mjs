@@ -4,11 +4,34 @@
 // build artifact for these values: they read the source checkout.
 
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 export const SOURCE_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+// Read DIR/build.json of the build job as data. The script resolves DIR
+// once, then opens build.json with O_NOFOLLOW and needs a regular file, and
+// needs DIR/skills to be a real folder, so that no read follows a link that
+// the artifact holds. It parses the file with JSON.parse (never require()),
+// and checks the fields that the bot reads. Returns {dir, build}, where dir is
+// the resolved folder to read the skills from.
+export function readBuild(buildDir) {
+  const dir = realpathSync(buildDir);
+  const fd = openSync(join(dir, "build.json"), constants.O_RDONLY | constants.O_NOFOLLOW);
+  let build;
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("build.json is not a regular file");
+    build = JSON.parse(readFileSync(fd, "utf-8"));
+  } finally {
+    closeSync(fd);
+  }
+  if (!build || typeof build !== "object" || Array.isArray(build)) throw new Error("build.json is not an object");
+  if (!SOURCE_RE.test(build.source ?? "") || !/^[0-9a-f]{40}$/.test(build.commit ?? "")) throw new Error("build.json has no valid source and commit");
+  if (!build.lock || typeof build.lock !== "object" || Array.isArray(build.lock)) throw new Error("build.json has no lock entries");
+  if (!lstatSync(join(dir, "skills")).isDirectory()) throw new Error("the skills of the build are not a folder");
+  return { dir, build };
+}
 
 // Map of relative path -> { abs, exec } for each file in a skill folder.
 // Only folders and regular files may be in it. A symbolic link, a socket or

@@ -15,11 +15,10 @@
 #   contents, pull_requests and workflows write.
 # It revokes each token after use.
 #
-# The log and the job summary of a public repository are public. So the
-# script prints only counts and the outcome of each consumer by number, not
-# the names of the repositories or their files. The output of each consumer
-# goes to the log only with --log-names: use it in a private repository or on
-# a computer.
+# The bot runs this script in qoax-community/qoax-agent-skills-bot, a private
+# repository, with --log-names. Without --log-names, the script prints only
+# counts and the outcome of each consumer by number, not the names of the
+# repositories or their files, for a log that other people can read.
 #
 # Usage: bash update-consumers.sh --owner OWNER... --source OWNER/REPO
 #          --source-dir DIR --build DIR [--only OWNER/NAME] [--dry-run]
@@ -27,7 +26,9 @@
 # --source-dir is the checkout of SOURCE that the build used, a full clone
 #   with tags: the pin bump reads the latest release from it. The script
 #   stops when the build is of another commit.
-# --only must name exactly one consumer.
+# --only must name exactly one consumer: a repository of the installations
+# with a skills-lock.json that is valid JSON and has a skill from SOURCE.
+# Else the run fails.
 # Environment: SKILLS_BOT_CLIENT_ID and SKILLS_BOT_PRIVATE_KEY (see
 # app-token.mjs).
 set -euo pipefail
@@ -62,12 +63,17 @@ app_token() { SKILLS_BOT_PRIVATE_KEY=$app_key node "$here/scripts/app-token.mjs"
 revoke() { GH_TOKEN=$1 node "$here/scripts/app-token.mjs" revoke >/dev/null 2>&1 || echo "update-consumers: a token revoke failed" >&2; }
 mask() { [[ ${GITHUB_ACTIONS:-} == true ]] && echo "::add-mask::$1"; return 0; }
 
-source_dir=$(cd "$source_dir" && pwd)
-build=$(cd "$build" && pwd)
+source_dir=$(cd "$source_dir" && pwd -P)
+build=$(cd "$build" && pwd -P)
 commit=$(git -C "$source_dir" rev-parse HEAD) || die "cannot read the commit of the source checkout"
+# build.json is data of a job that ran third-party code: lib/skills.mjs reads
+# it with O_NOFOLLOW and JSON.parse.
 # shellcheck disable=SC2016 # JavaScript, not shell.
-built=$(node -e 'const b = require(process.argv[1]); console.log(`${b.source} ${b.commit}`)' "$build/build.json") ||
-  die "cannot read build.json"
+built=$(node -e '
+  import(process.argv[1])
+    .then(({ readBuild }) => { const { build } = readBuild(process.argv[2]); console.log(`${build.source} ${build.commit}`); })
+    .catch((error) => { console.error(error.message); process.exit(1); });
+' "$here/scripts/lib/skills.mjs" "$build") || die "cannot read build.json"
 [[ $built == "$source $commit" ]] || die "the build is not of $source at the commit of the source checkout"
 
 work=$(mktemp -d)
@@ -122,22 +128,34 @@ while IFS= read -r repo; do
   mask "$token"
   if ! lock=$(GH_TOKEN=$token gh api "repos/$repo/contents/skills-lock.json" -H "Accept: application/vnd.github.raw" 2>&1); then
     revoke "$token"
-    [[ $lock == *"HTTP 404"* ]] && continue
+    if [[ $lock == *"HTTP 404"* && -z $only ]]; then continue; fi
     count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
     note "$repo" "failed (cannot read skills-lock.json)" "?"
     continue
   fi
-  if ! node -e '
-    const lock = JSON.parse(process.argv[1]);
-    process.exit(Object.values(lock.skills ?? {}).some((e) => e?.source === process.argv[2]) ? 0 : 1);
-  ' "$lock" "$source" 2>/dev/null; then
+  # 0: a skill from SOURCE, 1: none, 2: not valid JSON.
+  status=0
+  node -e '
+    let lock;
+    try { lock = JSON.parse(process.argv[1]); } catch { process.exit(2); }
+    if (!lock || typeof lock !== "object" || !lock.skills || typeof lock.skills !== "object") process.exit(2);
+    process.exit(Object.values(lock.skills).some((e) => e?.source === process.argv[2]) ? 0 : 1);
+  ' "$lock" "$source" 2>/dev/null || status=$?
+  if ((status != 0)); then
     revoke "$token"
+    # Without --only, a repository without a valid lock with a skill from
+    # SOURCE is no consumer. With --only, the named repository must be one.
+    if [[ -z $only ]]; then continue; fi
+    count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
+    note "$repo" "failed (skills-lock.json is not valid or has no skill from the source)" "?"
     continue
   fi
   consumers=$((consumers + 1))
   revoke "$token"
-  token=$(app_token token --owner "$owner" --repo "$name" "${access[@]}") || token=
   log=$work/log-$consumers
+  : >"$log"
+  token=$(app_token token --owner "$owner" --repo "$name" "${access[@]}" 2>>"$log") || token=
+  [[ -n $token ]] || echo "update-consumers: cannot make the token for the update" >>"$log"
   outcome=failed
   if [[ -n $token ]]; then
     mask "$token"
@@ -150,7 +168,7 @@ while IFS= read -r repo; do
       (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
         --source-dir "$source_dir" --build "$build" --bump-pin --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
-      [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined)$ ]] || outcome=failed
+      [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual)$ ]] || outcome=failed
     fi
     rm -rf "$clone" "$work/outcome"
     revoke "$token"
@@ -168,10 +186,14 @@ done <"$work/repos"
   echo
   echo "| Outcome | Count |"
   echo "| --- | --- |"
-  for key in opened updated current closed none held declined failed; do
+  for key in opened updated current closed none held declined manual failed; do
     echo "| $key | ${count[$key]:-0} |"
   done
 } | tee -a "$summary"
+if [[ -n $only ]] && ((consumers != 1)); then
+  failed=$((failed + 1))
+  echo "update-consumers: --only must name a consumer, a repository with a skill from $source in skills-lock.json" >&2
+fi
 if ((failed)); then
   [[ $log_names == true ]] || echo "update-consumers: $failed consumer(s) failed. Run again with --log-names in a private place to see why." >&2
   exit 1

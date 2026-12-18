@@ -17,6 +17,18 @@
 // the folder. A transform finds its anchors in the text and fails when one is
 // missing, so it survives upstream edits that break a diff patch.
 //
+// The build reads the upstream files from the git objects, not from the
+// checkout. The skill folder and each folder above it must be folders in the
+// upstream tree, and each listed file and the licence must be a regular file
+// (mode 100644 or 100755). A symbolic link or a submodule, also as a folder
+// on the way, stops the build, so that no file outside the fetched commit is
+// read.
+//
+// With --root DIR first, the script reads and writes upstream/sources.json,
+// upstream/patches and plugins/ of DIR, and takes the transforms from its own
+// repository. The modern-web-guidance bump of the bot runs a pinned copy of
+// the scripts on a clone of main this way.
+//
 // Exit status of check: 0 when nothing changed, 3 when an upstream changed, 1 on error.
 // check only reports a change of a source with "check": "report". That change
 // does not give exit status 3. Use it for an upstream that releases more often
@@ -41,14 +53,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const codeRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const argv = process.argv.slice(2);
+const repoRoot = argv[0] === "--root" && argv[1] ? argv.splice(0, 2)[1] : codeRoot;
 const sourcesPath = join(repoRoot, "upstream", "sources.json");
 const sources = JSON.parse(readFileSync(sourcesPath, "utf-8"));
 const base = process.env.UPSTREAM_GIT_BASE ?? "https://github.com/";
 const transforms = {};
 for (const src of Object.values(sources)) {
   if (src.transform && !transforms[src.transform]) {
-    transforms[src.transform] = (await import(join(repoRoot, "upstream", "transforms", `${src.transform}.mjs`))).default;
+    transforms[src.transform] = (await import(join(codeRoot, "upstream", "transforms", `${src.transform}.mjs`))).default;
   }
 }
 
@@ -95,6 +109,36 @@ const isExecutable = (path) => (statSync(path).mode & 0o111) !== 0;
 const licencePathOf = (src) =>
   src.licence.startsWith("/") ? src.licence.slice(1) : `${src.path}/${src.licence}`;
 
+// "mode type oid\tpath" entries of git ls-tree -z, as a Map path -> {mode, oid}.
+function lsTree(dir, ...args) {
+  const out = execFileSync("git", ["ls-tree", "-z", ...args], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }).toString("utf-8");
+  const map = new Map();
+  for (const line of out.split("\0").filter(Boolean)) {
+    const tab = line.indexOf("\t");
+    const [mode, , oid] = line.slice(0, tab).split(" ");
+    map.set(line.slice(tab + 1), { mode, oid });
+  }
+  return map;
+}
+
+// The entry of path in FETCH_HEAD. ls-tree reads a path only through folders
+// of the tree, so a symbolic link on the way gives no entry.
+function entryAt(dir, path) {
+  const entry = lsTree(dir, "FETCH_HEAD", "--", path).get(path);
+  if (!entry) throw new Error(`upstream has no ${path}, or a folder on the way is a symbolic link or a submodule`);
+  return entry;
+}
+
+const regular = (entry) => entry.mode === "100644" || entry.mode === "100755";
+
+// Write the blob of a regular file of the tree to `to`, with its mode.
+function writeBlob(dir, entry, to, label) {
+  if (!regular(entry)) throw new Error(`${label} is not a regular file in upstream (mode ${entry.mode})`);
+  mkdirSync(dirname(to), { recursive: true });
+  writeFileSync(to, execFileSync("git", ["cat-file", "blob", entry.oid], { cwd: dir, maxBuffer: 256 * 1024 * 1024 }));
+  chmodSync(to, entry.mode === "100755" ? 0o755 : 0o644);
+}
+
 // Fetch src at ref and make the skill folder in <dir>/out/<name>: the listed
 // files, the licence as LICENSE, then the local patches. The caller removes dir.
 function build(name, src, ref) {
@@ -102,15 +146,18 @@ function build(name, src, ref) {
   const dir = fetchAt(src, ref, [`/${src.path}/`, `/${licencePath}`]);
   try {
     const commit = git(dir, "rev-parse", "FETCH_HEAD");
-    const tree = git(dir, "rev-parse", `FETCH_HEAD:${src.path}`);
-    const from = join(dir, src.path);
+    const folder = entryAt(dir, src.path);
+    if (folder.mode !== "040000") throw new Error(`${src.path} is not a folder in upstream (mode ${folder.mode})`);
+    const tree = folder.oid;
     const out = join(dir, "out", name);
-    const upstreamFiles = listFiles(from);
+    const prefix = `${src.path}/`;
+    const entries = new Map([...lsTree(dir, "-r", "FETCH_HEAD", "--", prefix)].map(([path, e]) => [path.slice(prefix.length), e]));
+    const upstreamFiles = [...entries.keys()];
     const dropped = upstreamFiles.filter((f) => !src.files.includes(f));
-    const missing = src.files.filter((f) => !upstreamFiles.includes(f));
+    const missing = src.files.filter((f) => !entries.has(f));
     if (missing.length > 0) throw new Error(`upstream no longer has: ${missing.join(", ")}`);
-    for (const file of src.files) copyFile(join(from, file), join(out, file));
-    copyFile(join(dir, licencePath), join(out, "LICENSE"));
+    for (const file of src.files) writeBlob(dir, entries.get(file), join(out, file), `${src.path}/${file}`);
+    writeBlob(dir, entryAt(dir, licencePath), join(out, "LICENSE"), licencePath);
     for (const patch of src.patches ?? []) {
       git(dir, "apply", `--directory=out/${name}`, join(repoRoot, "upstream", "patches", name, patch));
     }
@@ -194,13 +241,13 @@ function verify() {
   process.exit(failed > 0 ? 1 : 0);
 }
 
-const [command, ...rest] = process.argv.slice(2);
+const [command, ...rest] = argv;
 try {
   if (command === "check") check();
   else if (command === "verify") verify();
   else if (command === "pull" && rest[0]) pull(rest[0], rest[1]);
   else {
-    console.error("usage: sync-upstream.mjs check | verify | pull NAME [SHA]");
+    console.error("usage: sync-upstream.mjs [--root DIR] check | verify | pull NAME [SHA]");
     process.exit(2);
   }
 } catch (error) {

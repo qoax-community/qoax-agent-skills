@@ -2,8 +2,8 @@
 # Update the skills of one repository and open or refresh one pull request,
 # in one job. The action runs it with `update: "true"` and GITHUB_TOKEN, and
 # a person can run it for a test. Run it in a clone of the repository, on its
-# default branch. The central workflow does not use it: there the two halves
-# run in two jobs, and only the second has the App key.
+# default branch. The bot of qoax-agent-skills-bot does not use it: there
+# the two halves run in two jobs, and only the second has the App key.
 #
 # 1. The source checkout: --source-dir, or a new clone of the main branch of
 #    SOURCE. --bump-pin reads the latest release from its tags and history,
@@ -50,4 +50,4 @@ fi
   bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$source_dir" --out "$work/build" >&2
 )
 bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" --source-dir "$source_dir" \
-  --build "$work/build" "${publish_args[@]}"
+  --build "$work/build" --same-job "${publish_args[@]}"

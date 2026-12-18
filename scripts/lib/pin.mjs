@@ -1,11 +1,21 @@
-// The pin line of an action, shared by bump-action-pin.mjs (the change) and
-// check-staged-update.mjs (the check), so that both read a line the same way.
+// The pin lines of an action, shared by bump-action-pin.mjs (the change) and
+// check-staged-update.mjs (the check), so that both read a file the same way.
 //
-// A pin line starts with `uses:` (after the indent and an optional `- `):
+// A pin line is a line that holds the `uses:` key of a step (a mapping in a
+// `steps:` list) or of a job (jobs.<id>.uses), with the value on the same
+// line:
 //   uses: OWNER/REPO@<40 hex> # vX.Y.Z and more text
-// A pin in a comment, in a run: block or after other text is not a pin line,
-// and stays as it is. OWNER/REPO matches without regard to case, as GitHub
-// reads it. The text after the version label stays.
+// usesLines() finds those keys with a small reader of the YAML block
+// structure. It knows block scalars (`run: |`, `script: >-`), quoted
+// scalars that go over more than one line, plain scalars that go on in more
+// indented lines, comments, and lists at the same indent as their key. A
+// line inside any scalar is never a pin line, also when its text starts
+// with `uses:`. For YAML that the reader does not know (a tab in the indent,
+// a flow collection over more than one line, an explicit key, more than one
+// document) it throws, and the caller leaves that file as it is.
+// OWNER/REPO matches without regard to case, as GitHub reads it. The text
+// after the version label stays. With no `#` comment, only blanks may follow
+// the commit.
 
 export const version = (name) => {
   const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(name ?? "");
@@ -13,16 +23,182 @@ export const version = (name) => {
 };
 export const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
-// Groups: 1 the head up to the repository, 2 the commit, 3 the closing
-// quote, 4 the label after #, 5 the rest of the line (with a \r, if any).
-export function pinLineRe(source) {
+const KEY_RE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#\-?:,[\]{}&*!|>%@`][^#]*?|-[^\s#][^#]*?)[ ]*:(?=[ ]|$)/;
+const PROPS_RE = /^(?:[&!][^\s]*[ ]+)*(?:[&!][^\s]*)?[ ]*/;
+
+// The index of the closing quote of a scalar that starts at text[from], or -1
+// when the scalar goes on in the next line.
+function closingQuote(text, from, quote) {
+  for (let i = from; i < text.length; i++) {
+    if (quote === '"' && text[i] === "\\") i++;
+    else if (text[i] === quote) {
+      if (quote === "'" && text[i + 1] === "'") i++;
+      else return i;
+    }
+  }
+  return -1;
+}
+
+const onlyComment = (text) => /^[ ]*(#.*)?$/.test(text);
+
+// Returns a Set with the 0-based index of each line that holds the `uses:`
+// key of a step or a job. Lines end with \n; a \r before it is ignored.
+export function usesLines(text) {
+  const lines = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  const found = new Set();
+  const stack = []; // {col, type: "map"|"seq", path, key, open}
+  let block = null; // a block scalar: lines with more indent than col, or blank, are its text
+  let quote = null; // a quoted scalar that goes on: '"' or "'"
+  let plain = null; // a plain scalar: lines with more indent than col go on with it
+  let documents = 0;
+  const fail = (i, why) => {
+    throw new Error(`line ${i + 1}: ${why}`);
+  };
+
+  // The value after a key or a "- " at column col, from text. Returns true
+  // when the value is empty, so that a child node follows.
+  const value = (i, text, col) => {
+    let v = text.replace(PROPS_RE, "");
+    if (v === "" || v.startsWith("#")) return true;
+    if (/^[|>]/.test(v)) {
+      if (!/^[|>][1-9+-]{0,2}[ ]*(#.*)?$/.test(v)) fail(i, "a bad block scalar header");
+      block = { col };
+    } else if (v[0] === '"' || v[0] === "'") {
+      const end = closingQuote(v, 1, v[0]);
+      if (end < 0) quote = v[0];
+      else if (!onlyComment(v.slice(end + 1))) fail(i, "text after a quoted scalar");
+    } else if (v[0] === "[" || v[0] === "{") {
+      let depth = 0;
+      for (let j = 0; j < v.length; j++) {
+        const c = v[j];
+        if (c === '"' || c === "'") {
+          j = closingQuote(v, j + 1, c);
+          if (j < 0) fail(i, "a flow collection over more than one line");
+        } else if (c === "[" || c === "{") depth++;
+        else if (c === "]" || c === "}") depth--;
+        else if (c === "#" && v[j - 1] === " ") break;
+      }
+      if (depth !== 0) fail(i, "a flow collection over more than one line");
+    } else {
+      plain = { col };
+    }
+    return false;
+  };
+
+  // A node at column col with text t, inside the container top (or none).
+  const node = (i, col, t, top) => {
+    if (/^-([ ]|$)/.test(t)) {
+      let seq;
+      if (top && top.col === col && top.type === "seq") seq = top;
+      else if (top && top.col === col && top.type === "map" && top.open) {
+        seq = { col, type: "seq", path: [...top.path, top.key], open: false };
+        top.open = false;
+        stack.push(seq);
+      } else if (!top || top.col < col) {
+        if (top && !top.open) fail(i, "a list where a value is already set");
+        seq = { col, type: "seq", path: top ? [...top.path, top.type === "map" ? top.key : "-"] : [], open: false };
+        if (top) top.open = false;
+        stack.push(seq);
+      } else fail(i, "a list entry in a mapping");
+      const after = t.slice(1).replace(/^[ ]+/, "");
+      const inner = col + (t.length - after.length);
+      seq.open = false;
+      if (after === "" || after.startsWith("#")) {
+        seq.open = true;
+        return;
+      }
+      if (/^-([ ]|$)/.test(after) || KEY_RE.test(after)) {
+        seq.open = true;
+        return node(i, inner, after, seq);
+      }
+      value(i, after, col);
+      return;
+    }
+    const key = KEY_RE.exec(t);
+    if (!key) {
+      if (/^[?]([ ]|$)/.test(t)) fail(i, "an explicit key");
+      if (/^[&!]/.test(t)) fail(i, "a property on a key");
+      fail(i, "a line that is not a key or a list entry");
+    }
+    let map;
+    if (top && top.col === col && top.type === "map") map = top;
+    else if (!top || top.col < col) {
+      if (top && !top.open) fail(i, "a mapping where a value is already set");
+      map = { col, type: "map", path: top ? [...top.path, top.type === "map" ? top.key : "-"] : [], open: false };
+      if (top) top.open = false;
+      stack.push(map);
+    } else fail(i, "a key at the indent of a list");
+    let name = key[1];
+    if (name[0] === '"') name = JSON.parse(name);
+    else if (name[0] === "'") name = name.slice(1, -1).replaceAll("''", "'");
+    map.key = name;
+    const rest = t.slice(key[0].length);
+    map.open = value(i, rest, col);
+    const p = map.path;
+    const isStep = p.length >= 2 && p[p.length - 1] === "-" && p[p.length - 2] === "steps";
+    const isJob = p.length === 2 && p[0] === "jobs";
+    if (name === "uses" && key[1] === "uses" && !map.open && (isStep || isJob)) found.add(i);
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (quote) {
+      const end = closingQuote(line, 0, quote);
+      if (end < 0) continue;
+      quote = null;
+      if (!onlyComment(line.slice(end + 1))) fail(i, "text after a quoted scalar");
+      continue;
+    }
+    const indent = /^[ ]*/.exec(line)[0].length;
+    const body = line.slice(indent);
+    if (block) {
+      if (body === "" || indent > block.col) continue;
+      block = null;
+    }
+    if (body === "" || body.startsWith("#")) continue;
+    if (body[0] === "\t") fail(i, "a tab in the indent");
+    if (plain) {
+      if (indent > plain.col) continue;
+      plain = null;
+    }
+    if (indent === 0 && /^(---|\.\.\.)([ ]|$)/.test(body)) {
+      if (body.startsWith("---") && ++documents > 1) fail(i, "more than one document");
+      if (stack.length) fail(i, "a document marker after the content");
+      const after = body.slice(3).trimStart();
+      if (after !== "" && !after.startsWith("#")) fail(i, "content after a document marker");
+      continue;
+    }
+    // Close each container that is more indented than this line. A list at
+    // the indent of its key closes before the next key of that mapping.
+    while (stack.length && stack[stack.length - 1].col > indent) stack.pop();
+    let top = stack[stack.length - 1];
+    if (top && top.col === indent && top.type === "seq" && !/^-([ ]|$)/.test(body)) {
+      stack.pop();
+      top = stack[stack.length - 1];
+    }
+    node(i, indent, body, top);
+  }
+  if (quote) fail(lines.length - 1, "a quoted scalar that does not end");
+  return found;
+}
+
+// The parts of a pin line of SOURCE: head (up to the repository), commit,
+// quote (the closing quote or ""), label (after #, or undefined) and rest
+// (the text after the label). null when the line is not a pin of SOURCE.
+export function parsePin(line, source) {
   const repo = [...source]
     .map((c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c.replace(/[.\\-]/g, "\\$&")))
     .join("");
-  return new RegExp(`^(\\s*(?:-\\s+)?uses:\\s*["']?${repo})@([0-9a-f]{40})(["']?)(?:[ \\t]*#[ \\t]*(\\S+))?([^\\n]*)$`);
+  const re = new RegExp(`^([ ]*(?:-[ ]+)?uses:[ ]*["']?${repo})@([0-9a-f]{40})(["']?)(?:[ \\t]*#[ \\t]*(\\S+)([^\\n]*)|([ \\t\\r]*))$`);
+  const match = re.exec(line);
+  if (!match) return null;
+  return { head: match[1], commit: match[2], quote: match[3], label: match[4], rest: match[4] === undefined ? match[6] : match[5] };
 }
 
-// The line of a pinLineRe match with the pin at COMMIT # TAG.
-export function pinnedLine(match, commit, tag) {
-  return `${match[1]}@${commit}${match[3]} # ${tag}${match[5]}`;
+// The line of a parsePin result with the pin at COMMIT # TAG. A \r at the
+// end stays at the end.
+export function pinnedLine(pin, commit, tag) {
+  const cr = pin.rest.endsWith("\r") ? "\r" : "";
+  const rest = pin.label === undefined ? "" : pin.rest.slice(0, pin.rest.length - cr.length);
+  return `${pin.head}@${commit}${pin.quote} # ${tag}${rest}${cr}`;
 }

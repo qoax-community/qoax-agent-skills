@@ -60,3 +60,18 @@ export function metadataProblems(meta) {
   if (scripts.length) problems.push(`has the scripts ${scripts.join(", ")}`);
   return problems;
 }
+
+// The publish job gets the version, the upstream commit of its tag and the
+// npm integrity from the prepare job, which ran the gates. It reads the tag
+// and the registry again; each value must be the one that the gates checked.
+// Returns a list of problems.
+export function preparedProblems({ version, tagCommit, integrity, preparedCommit, preparedIntegrity }) {
+  const problems = [];
+  if (!/^[0-9a-f]{40}$/.test(preparedCommit ?? "") || tagCommit !== preparedCommit) {
+    problems.push(`the tag v${version} names ${tagCommit} now, but the prepare job checked ${preparedCommit}`);
+  }
+  if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(preparedIntegrity ?? "") || integrity !== preparedIntegrity) {
+    problems.push(`npm gives the integrity ${integrity} for ${version} now, but the prepare job checked ${preparedIntegrity}`);
+  }
+  return problems;
+}

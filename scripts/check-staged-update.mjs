@@ -37,7 +37,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pinLineRe, pinnedLine } from "./lib/pin.mjs";
+import { parsePin, pinnedLine, usesLines } from "./lib/pin.mjs";
 import { SOURCE_RE, expectedLock } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -116,17 +116,23 @@ function expectedWorkflows(base) {
   return out;
 }
 
-// Each changed line must be a pin line of the source (lib/pin.mjs) in the
-// base, and the same line with the pin at the commit of the tag.
+// Each changed line must be a pin line of the source in the base: the
+// `uses:` key of a step or a job, as lib/pin.mjs reads the YAML structure,
+// and the same line with the pin at the commit of the tag.
 function onlyPinLines(before, after, path) {
   const a = before.toString("latin1").split("\n");
   const b = after.toString("latin1").split("\n");
   if (a.length !== b.length) return bad(`${path}: the pin change must not add or remove lines`);
-  const pin = pinLineRe(opt.source);
+  let pins;
+  try {
+    pins = usesLines(before.toString("latin1"));
+  } catch (error) {
+    return bad(`${path}: cannot read the YAML structure of the base (${error.message})`);
+  }
   for (let i = 0; i < a.length; i++) {
     if (a[i] === b[i]) continue;
-    const match = pin.exec(a[i]);
-    if (!match || b[i] !== pinnedLine(match, opt.commit, opt.tag)) bad(`${path}: line ${i + 1} changes more than the pin`);
+    const pin = pins.has(i) ? parsePin(a[i], opt.source) : null;
+    if (!pin || b[i] !== pinnedLine(pin, opt.commit, opt.tag)) bad(`${path}: line ${i + 1} changes more than the pin`);
   }
 }
 
@@ -180,7 +186,8 @@ try {
       // A former folder in place of the link.
     } else if (workflows.has(path)) {
       const want = workflows.get(path);
-      if (status !== "M" || entry.mode !== base.get(path).mode) bad(`${path}: unexpected status ${status} or mode ${entry.mode}`);
+      if (!entry) bad(`${path}: is deleted, but the pin change only changes lines in it`);
+      else if (status !== "M" || entry.mode !== base.get(path).mode) bad(`${path}: unexpected status ${status} or mode ${entry.mode}`);
       else if (!blob(entry.oid).equals(want)) bad(`${path}: is not the expected pin change`);
       else onlyPinLines(blob(base.get(path).oid), want, path);
     } else {
@@ -270,4 +277,4 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`check-staged-update: ${problem}`);
   process.exit(1);
 }
-console.log("The staged tree is the expected update.");
+console.log(expectedNames > 0 ? "The staged tree is the expected update. The lock check passed, local and against the source." : "The staged tree is the expected update. No lock entry of the source is left, so the lock check did not run.");

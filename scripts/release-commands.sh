@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Name the next patch release after a modern-web-guidance bump, and print the
 # commands that make it. "Release after a bump" runs this script. It pushes
-# no tag: an organisation admin runs the printed commands by hand.
+# no tag: an organisation admin runs the printed commands by hand. With
+# OPEN_ISSUE=true, it also opens an issue "Make the release vX.Y.Z" with the
+# commands, unless an open issue has that title, so that the tag is not
+# forgotten.
 #
 # A person copies the commands into a shell, so each value in them must be
 # safe there. The releases come from upstream/sources.json on main, which a
@@ -10,8 +13,9 @@
 #
 # Usage: bash release-commands.sh BEFORE
 # Run it in a full clone, with tags, at the pushed commit. BEFORE is the
-# commit before the push. Environment: GITHUB_REPOSITORY (OWNER/NAME) and
-# GITHUB_STEP_SUMMARY (a file for the job summary, optional).
+# commit before the push. Environment: GITHUB_REPOSITORY (OWNER/NAME),
+# GITHUB_STEP_SUMMARY (a file for the job summary, optional), OPEN_ISSUE and
+# GH_TOKEN (a token that can write issues, for OPEN_ISSUE=true).
 # Exit status: 0 when done or when there is nothing to release, 1 on an
 # error.
 set -euo pipefail
@@ -21,6 +25,8 @@ summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 semver='^v[0-9]+\.[0-9]+\.[0-9]+$'
 [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::GITHUB_REPOSITORY is not OWNER/NAME."; exit 1; }
 
+work_body=$(mktemp)
+trap 'rm -f "$work_body"' EXIT
 release() { git show "$1:upstream/sources.json" | jq -r '."modern-web-guidance".release // empty'; }
 if ! git cat-file -e "$before^{commit}" 2>/dev/null; then
   echo "No earlier commit to compare with."
@@ -41,10 +47,13 @@ if ! [[ $old =~ $semver && $new =~ $semver ]]; then
   echo "::error::The modern-web-guidance release in upstream/sources.json is not vX.Y.Z."
   exit 1
 fi
-if [[ -n $(git tag --points-at HEAD 'v*.*.*') ]]; then
-  echo "HEAD already has a release tag."
-  exit 0
-fi
+# A pre-release tag on HEAD, such as v1.3.0-rc.1, is not a release.
+while IFS= read -r name; do
+  if [[ $name =~ $semver ]]; then
+    echo "HEAD already has the release tag $name."
+    exit 0
+  fi
+done < <(git tag --points-at HEAD)
 # The highest vX.Y.Z tag. A pre-release tag such as v1.3.0-rc.1 does not count.
 latest=
 while IFS= read -r name; do
@@ -70,11 +79,27 @@ echo "::notice title=Make the release $tag by hand::An organisation admin runs: 
   echo "$tag_cmd"
   echo '```'
   echo
-  echo "The tag push starts \"Release\", and the release starts \"Update consumers\". If \"Release\" does not start, run:"
+  echo "The tag push starts \"Release\". If \"Release\" does not start, run:"
   echo
   echo '```sh'
   echo "$release_cmd"
   echo '```'
-} >>"$summary"
+  echo
+  echo "The skills bot in qoax-community/qoax-agent-skills-bot looks for a new release tag every six hours and then opens the update pull requests in the consumers. To start it at once, run its \"Update consumers\" workflow."
+} >"$work_body"
+cat "$work_body" >>"$summary"
 echo "Next release: $tag. The job summary has the commands."
 echo "$tag_cmd"
+if [[ ${OPEN_ISSUE:-false} == true ]]; then
+  title="Make the release $tag"
+  open=$(gh issue list --repo "$repo" --state open --search "\"$title\" in:title" --json title --jq "[.[] | select(.title == \"$title\")] | length") ||
+    { echo "::error::Cannot list the issues."; exit 1; }
+  if [[ $open != 0 ]]; then
+    echo "An open issue \"$title\" is there."
+  else
+    printf '\n%s\n' "Close this issue when the release is there." >>"$work_body"
+    gh issue create --repo "$repo" --title "$title" --body-file "$work_body" >/dev/null ||
+      { echo "::error::Cannot open the issue \"$title\"."; exit 1; }
+    echo "Opened the issue \"$title\"."
+  fi
+fi
