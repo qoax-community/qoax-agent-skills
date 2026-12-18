@@ -4,16 +4,26 @@
 # skills-lock.json has a skill from this repository. The pull request also
 # moves the pin of this action to the latest release.
 #
-# Two jobs, so that no job has both the skills CLI and a token that can write:
-# - prepare: an App token that can only read clones the consumers, then the
-#   script revokes it. Then the skills CLI updates each clone, and the job
-#   keeps one patch for each consumer.
-# - publish: an App token that can write. publish-pr.sh applies each patch to
-#   a new clone, checks each path, then pushes and opens the pull request.
+# Two jobs, so that the third-party skills CLI never runs in a job that can
+# read the App key:
+# - build: no environment, no secret, a read-only GITHUB_TOKEN. The skills
+#   CLI installs each skill of this repository at the commit of the run, a
+#   public input. The artifact has the skill folders and their lock entries.
+#   It holds only public content.
+# - publish: the environment skills-bot, the only job with the key. It runs
+#   no third-party code. For each consumer it makes a token for that one
+#   repository, clones it, compares each skill folder of the build with its
+#   own checkout of this repository, writes the lock entries and the pin
+#   change itself, checks the staged tree, and writes the commit messages and
+#   the pull request text itself.
 #
-# workflow_run always runs the workflow file of the default branch. A tag on
-# a commit that nobody reviewed thus cannot run its own copy of this file
-# with the App key. The README section "Update pull requests" gives the setup.
+# This repository is public, so its logs and job summaries are public. The
+# publish job prints only counts. The README section "Update pull requests"
+# tells how to run the same scripts from a private repository.
+#
+# workflow_run always runs the workflow file of the default branch. The guard
+# also checks that the Release run was for this repository, from a push or a
+# manual run, and passed.
 name: Update consumers
 
 on:
@@ -25,30 +35,34 @@ on:
   workflow_dispatch:
     inputs:
       repository:
-        description: Update only this repository, as OWNER/NAME. Leave it empty for all.
+        description: Update only this repository, as OWNER/NAME. It must be exactly one consumer. The input shows in the run, so use it only for a public repository.
         default: ""
       dry-run:
-        description: Make the commits, but push nothing and open no pull request.
+        description: Use read-only tokens, push nothing and open no pull request.
         type: boolean
         default: false
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: update-consumers
   cancel-in-progress: false
 
+env:
+  SOURCE: qoax-community/qoax-agent-skills
+
 jobs:
-  prepare:
-    name: Prepare the updates of ${{ matrix.owner }}
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+  build:
+    name: Build the skills
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
     runs-on: ubuntu-latest
-    environment: skills-bot
-    strategy:
-      fail-fast: false
-      matrix:
-        owner: [qoax-community, angel-penchev]
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -56,44 +70,32 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - id: token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - name: Install the skills with the pinned skills CLI
+        run: bash scripts/build-skills.sh --source "$SOURCE" --source-dir . --out "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          client-id: ${{ vars.SKILLS_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.SKILLS_BOT_PRIVATE_KEY }}
-          owner: ${{ matrix.owner }}
-          permission-contents: read
-          # The script revokes the token before the skills CLI runs.
-          skip-token-revoke: true
-      - name: Clone and update each consumer
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          OWNER: ${{ matrix.owner }}
-          ONLY: ${{ inputs.repository }}
-        run: |
-          args=(--owner "$OWNER" --prepare "$RUNNER_TEMP/updates" --revoke)
-          [ -n "$ONLY" ] && args+=(--only "$ONLY")
-          bash scripts/update-consumers.sh "${args[@]}"
-      # Also after a failure in one consumer: the others still get their update.
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: updates-${{ matrix.owner }}
-          path: ${{ runner.temp }}/updates
+          name: skills
+          path: ${{ runner.temp }}/build
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    name: Open the pull requests of ${{ matrix.owner }}
-    needs: prepare
-    if: ${{ !cancelled() && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    name: Open the pull requests
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')))
     runs-on: ubuntu-latest
     environment: skills-bot
-    strategy:
-      fail-fast: false
-      matrix:
-        owner: [qoax-community, angel-penchev]
+    permissions:
+      contents: read
     steps:
+      # The same commit as the build job: github.sha. The scripts stop when
+      # the build is of another commit.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -102,24 +104,16 @@ jobs:
           node-version: "22"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: updates-${{ matrix.owner }}
-          path: ${{ runner.temp }}/updates
-      - id: token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.SKILLS_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.SKILLS_BOT_PRIVATE_KEY }}
-          owner: ${{ matrix.owner }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-workflows: write
+          name: skills
+          path: ${{ runner.temp }}/build
       - name: Open or refresh each pull request
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          APP_SLUG: ${{ steps.token.outputs.app-slug }}
-          OWNER: ${{ matrix.owner }}
+          SKILLS_BOT_CLIENT_ID: ${{ vars.SKILLS_BOT_CLIENT_ID }}
+          SKILLS_BOT_PRIVATE_KEY: ${{ secrets.SKILLS_BOT_PRIVATE_KEY }}
+          ONLY: ${{ inputs.repository }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
-          args=(--owner "$OWNER" --publish "$RUNNER_TEMP/updates")
+          args=(--owner qoax-community --owner angel-penchev --source "$SOURCE" --source-dir . --build "$RUNNER_TEMP/build")
+          [ -n "$ONLY" ] && args+=(--only "$ONLY")
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
           bash scripts/update-consumers.sh "${args[@]}"

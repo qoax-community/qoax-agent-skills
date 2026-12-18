@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Open or refresh the skills update pull request in one consumer, as
+# Dependabot does. Run it in a clean clone of the consumer, on its default
+# branch. It runs no third-party code: build-skills.sh ran the skills CLI in
+# another job, and this script reads that output as data.
+#
+# 1. apply-update.mjs copies the skill folders of the build for the lock
+#    entries of SOURCE, after it compares each with SOURCE_DIR, and rewrites
+#    those lock entries. With --bump-pin, the script reads the latest release
+#    of SOURCE itself (bump-action-pin.mjs --latest) and moves the pin.
+# 2. git add -A, then check-staged-update.mjs checks the staged tree against
+#    values that it makes again from the base and SOURCE_DIR. Then the lock
+#    check runs, local and against SOURCE_DIR.
+# 3. The script writes the commit messages, the title and the body itself,
+#    from the checked lock diff, the release tag and the source commit. It
+#    reads no text from the build.
+# 4. lib/bot-pr.sh pushes the branch with --force-with-lease and opens or
+#    edits the pull request, only when the branch and the pull request are
+#    the bot's own.
+#
+# Usage: bash publish-update.sh --repo OWNER/NAME --source OWNER/REPO
+#          --source-dir DIR --build DIR [--branch NAME] [--bump-pin]
+#          [--dry-run] [--outcome FILE]
+# --outcome writes one word: opened, updated, current, closed, none, held.
+# A failure exits 1 and writes nothing.
+# Environment: see lib/bot-pr.sh. CHECKS_NEED_APPROVAL=true adds a line to
+# the body for a pull request that GITHUB_TOKEN opens.
+set -euo pipefail
+((BASH_VERSINFO[0] >= 4)) || { echo "publish-update: needs bash 4 or later" >&2; exit 2; }
+here=$(cd "$(dirname "$0")/.." && pwd)
+export bot_name_of_script=publish-update
+# shellcheck source=scripts/lib/bot-pr.sh
+. "$here/scripts/lib/bot-pr.sh"
+repo='' source='' source_dir='' build='' outcome_file=''
+branch=agent-skills/update
+bump_pin=false
+dry_run=false
+while (($#)); do
+  case $1 in
+    --repo) repo=$2; shift 2 ;;
+    --source) source=$2; shift 2 ;;
+    --source-dir) source_dir=$2; shift 2 ;;
+    --build) build=$2; shift 2 ;;
+    --branch) branch=$2; shift 2 ;;
+    --bump-pin) bump_pin=true; shift ;;
+    --dry-run) dry_run=true; shift ;;
+    --outcome) outcome_file=$2; shift 2 ;;
+    *) echo "publish-update: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ $source =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -d $source_dir && -f $build/build.json ]] ||
+  { echo "publish-update: give --repo, --source OWNER/REPO, --source-dir DIR and --build DIR" >&2; exit 2; }
+source_dir=$(cd "$source_dir" && pwd)
+build=$(cd "$build" && pwd)
+die() { bot_die "$@"; }
+bot_init "$repo" "$branch" "$dry_run"
+source_commit=$(git -C "$source_dir" rev-parse HEAD) || die "cannot read the commit of the source"
+
+work=$(mktemp -d)
+cleanup() {
+  rm -rf "$work"
+  # Back to the default branch with a clean tree. The tree was clean at the start.
+  if [[ $(git symbolic-ref --short HEAD 2>/dev/null) == "$branch" ]]; then git switch -q -f "$bot_base"; fi
+  git reset -q --hard "$bot_base_sha"
+  git clean -fdq
+}
+trap cleanup EXIT
+
+[[ -f skills-lock.json ]] || die "no skills-lock.json"
+names=$(node "$here/scripts/check-skills-lock.mjs" --root . --source "$source" --names) || die "$names"
+for name in $names; do
+  # Without -text, git can change the line endings of a skill file.
+  case $(git check-attr text -- ".agents/skills/$name/SKILL.md") in
+    *": text: unset") ;;
+    *) die "git can change the line endings in .agents/skills. Add the line '/.agents/skills/** -text' to .gitattributes." ;;
+  esac
+done
+
+pin_args=()
+if [[ $bump_pin == true ]]; then
+  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --latest) || die "cannot read the releases of $source"
+  pin_tag=$(sed -n 's/^to=//p' <<<"$latest")
+  pin_commit=$(sed -n 's/^commit=//p' <<<"$latest")
+  [[ $pin_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $pin_commit =~ ^[0-9a-f]{40}$ ]] || die "bad latest release of $source"
+  pin_args=(--tag "$pin_tag" --commit "$pin_commit")
+fi
+
+bot_state
+summary=$(node "$here/scripts/apply-update.mjs" --root . --source "$source" --source-dir "$source_dir" --build "$build" "${pin_args[@]}") ||
+  die "the update could not be applied"
+git add -A || die "git add failed"
+node "$here/scripts/check-staged-update.mjs" --root . --base "$bot_base_sha" --source "$source" --source-dir "$source_dir" "${pin_args[@]}" ||
+  die "the staged update is not the expected update"
+
+write_outcome() { [[ -z $outcome_file ]] || echo "$1" >"$outcome_file"; }
+if git diff --cached --quiet; then
+  if [[ -n $bot_held ]]; then bot_outcome=none; else bot_close_stale; fi
+  echo "No update."
+  write_outcome "$bot_outcome"
+  exit 0
+fi
+if [[ -n $bot_held ]]; then
+  echo "The bot left the branch: $bot_held."
+  write_outcome held
+  exit 0
+fi
+
+# The texts, from the checked data only: the staged lock against the base
+# lock, the pin files that the check compared, the release and the commit.
+pin_files=()
+if [[ $bump_pin == true ]]; then
+  mapfile -t pin_files < <(git diff --cached --name-only -- .github/workflows)
+fi
+pin_from=$(jq -r '.pin.from // empty' <<<"$summary")
+[[ -z $pin_from || $pin_from =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{12})$ ]] || die "bad pin label"
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const [before, after] = process.argv.slice(1, 3).map((t) => JSON.parse(t).skills ?? {});
+  for (const name of Object.keys(after).sort()) {
+    const a = before[name]?.computedHash ?? "none";
+    const b = after[name]?.computedHash ?? "none";
+    if (a !== b) console.log(`${name} ${a.slice(0, 12)} ${b.slice(0, 12)}`);
+  }
+' "$(git show "$bot_base_sha:skills-lock.json")" "$(git show :skills-lock.json)" >"$work/table" || die "cannot compare the locks"
+name=$(basename "$source")
+short=${source_commit:0:12}
+wrap() { fold -s -w 72 <<<"$1" | sed 's/ *$//'; }
+if ((${#pin_files[@]})); then
+  printf '%s\n\n%s\n' "ci: bump $source from $pin_from to $pin_tag" \
+    "$(wrap "Move the pin of the $source action in .github/workflows to $pin_commit, the commit of $pin_tag.")" >"$work/message-pin"
+fi
+if [[ -s $work/table ]]; then
+  title="chore: update the agent skills from $name"
+  printf '%s\n\n%s\n\n%s\n' "$title" \
+    "$(wrap "Update these skills to commit $short of $source. The values are the first 12 characters of computedHash in skills-lock.json.")" \
+    "$(awk '{ printf "- %s: %s to %s\n", $1, $2, $3 }' "$work/table")" >"$work/message"
+elif ((${#pin_files[@]})) && git diff --cached --quiet -- . ':!.github/workflows'; then
+  title="ci: bump $source from $pin_from to $pin_tag"
+else
+  title="chore: repair the agent skills from $name"
+  printf '%s\n\n%s\n' "$title" \
+    "$(wrap "Make the files and links of the skills from $source match commit $short of the source and skills-lock.json again.")" >"$work/message"
+fi
+{
+  echo "### Description"
+  if [[ -s $work/table ]]; then
+    echo "Update the agent skills from \`$source\` to commit [\`$short\`](https://github.com/$source/commit/$source_commit)."
+    echo
+    echo "| Skill | Hash before | Hash after |"
+    echo "| --- | --- | --- |"
+    awk '{ printf "| `%s` | `%s` | `%s` |\n", $1, $2, $3 }' "$work/table"
+    echo
+    echo "A hash is the first 12 characters of \`computedHash\` in \`skills-lock.json\`."
+  elif [[ $title == chore:* ]]; then
+    echo "Make the files and links of the skills from \`$source\` match commit \`$short\` and \`skills-lock.json\` again."
+  fi
+  if ((${#pin_files[@]})); then
+    echo
+    echo "Move the pin of the \`$source\` action from $pin_from to [$pin_tag](https://github.com/$source/releases/tag/$pin_tag) (\`$pin_commit\`). This is the Dependabot bump of the action. The bot closes the Dependabot pull request for this pin."
+  fi
+  echo
+  echo "The bot makes this branch again from the default branch at each run. If a person pushes to the branch, or opens another pull request on it, the bot leaves the branch alone. To give the branch back to the bot, close the pull request and delete the branch."
+  echo
+  echo "### Referenced Issue"
+  echo "None."
+  echo
+  echo "### Type of Change"
+  echo "- [ ] Bug fix"
+  echo "- [ ] New feature / Infrastructure addition"
+  echo "- [ ] Documentation update"
+  echo
+  echo "None of these: this is a dependency update."
+  echo
+  echo "### Breaking Changes"
+  echo "- [x] **No**, this change is fully backwards-compatible and safe to deploy independently."
+  echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+  echo
+  echo "### Validation"
+  echo "The skills CLI ran in a job with no secret, on the public files of \`$source\` at \`$short\`. The job with the App key compared each skill folder with its own checkout of that commit, byte for byte, wrote the lock entries itself and checked the staged tree: only the skills of \`$source\`, their links, \`skills-lock.json\` and the pin lines changed. The lock check passed, local and against the source. The checks of this repository run on this pull request."
+  if [[ ${CHECKS_NEED_APPROVAL:-false} == true ]]; then
+    echo
+    echo "GITHUB_TOKEN opened this pull request, so its workflow runs wait for approval. Select **Approve workflows to run** in the merge box."
+  fi
+  echo
+  echo "### Additional Context / Visuals"
+  echo "Made by \`scripts/publish-update.sh\` of [$source](https://github.com/$source)."
+} >"$work/body.md"
+
+git switch -q -C "$branch" || die "git switch failed"
+if ((${#pin_files[@]})); then
+  bot_commit "$work/message-pin" -- "${pin_files[@]}"
+fi
+if ! git diff --cached --quiet; then bot_commit "$work/message"; fi
+[[ -z $(git status --porcelain --untracked-files=all) ]] || die "files are left after the commits"
+
+if [[ $dry_run == true ]]; then
+  echo "dry run: title: $title"
+  echo "dry run: commits: $(git rev-list --count "$bot_base_sha..HEAD")"
+fi
+bot_push
+bot_pull_request "$title" "$work/body.md"
+
+if ((${#pin_files[@]})); then
+  dependabot=$(gh pr list --repo "$repo" --state open --author app/dependabot --json number,headRefName \
+    --jq ".[] | select(.headRefName | startswith(\"dependabot/github_actions/$source-\")) | .number") ||
+    die "cannot list the Dependabot pull requests"
+  for number in $dependabot; do
+    bot_gh_change pr close "$number" --repo "$repo" \
+      --comment "Pull request #${bot_pr:-?} moves this pin together with the skills, so the bot closed this one." ||
+      die "cannot close the Dependabot pull request"
+  done
+fi
+echo "Done: $bot_outcome."
+write_outcome "$bot_outcome"

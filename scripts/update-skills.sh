@@ -77,6 +77,7 @@ fi
 git_dir=$(git rev-parse --git-common-dir)
 state() { cat "$git_dir/config"; ls -lA "$(git rev-parse --git-path hooks)" 2>/dev/null; }
 before=$(state | cksum)
+# shellcheck disable=SC2086 # One word for each name.
 echo "Updating from $source:" $names
 # shellcheck disable=SC2086
 env -u GITHUB_TOKEN -u GH_TOKEN -u XDG_CONFIG_HOME -u CODEX_HOME -u CLAUDE_CONFIG_DIR \
@@ -118,6 +119,7 @@ fi
 
 # The lock entries of other sources must stay the same.
 git show HEAD:skills-lock.json >"$work/lock-before.json"
+# shellcheck disable=SC2016,SC2086 # JavaScript, and one argument for each name.
 node -e '
   const [before, after, ...names] = process.argv.slice(1);
   const read = (p) => JSON.parse(require("fs").readFileSync(p, "utf-8")).skills ?? {};

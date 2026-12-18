@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// Apply the skills of the source to a clone of a consumer. This is the half
+// of the skills bot that runs with the App key, so it runs no third-party
+// code. The build job (build-skills.sh) ran the skills CLI on the public
+// source and gives its result as data:
+//   BUILD/build.json   {source, commit, lock: {name: lock entry}}
+//   BUILD/skills/NAME/ the skill folders that the CLI installed
+// For each lock entry of the consumer whose source is SOURCE, the script:
+// - finds the skill in the source checkout SOURCE_DIR (the trusted snapshot),
+// - requires that the folder of the build has the same files, byte for byte,
+//   and that the CLI computed the same hash as this script,
+// - replaces .agents/skills/NAME with that folder, with the file modes of the
+//   source, and makes .claude/skills/NAME the link ../../.agents/skills/NAME,
+// - writes skillPath and computedHash into the lock entry. Other entries and
+//   other fields stay as they are.
+// With --tag and --commit, it also moves the pin of the source action with
+// bump-action-pin.mjs. It does not stage or commit.
+//
+// Usage: node apply-update.mjs --root DIR --source OWNER/REPO --source-dir DIR
+//          --build DIR [--tag vX.Y.Z --commit SHA]
+// Output: one JSON line {names, changes: [{name, from, to}], pin: {from, to,
+// commit, files} or null}.
+// Exit status: 0 when done, 1 on an error, 2 on bad usage.
+
+import { execFileSync } from "node:child_process";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { NAME_RE, SOURCE_RE, expectedLock, listFolder } from "./lib/skills.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const opt = {};
+const args = process.argv.slice(2);
+for (let i = 0; i < args.length; i++) {
+  const key = { "--root": "root", "--source": "source", "--source-dir": "sourceDir", "--build": "build", "--tag": "tag", "--commit": "commit" }[args[i]];
+  if (!key || i + 1 >= args.length) {
+    console.error(`apply-update: unknown argument: ${args[i]}`);
+    process.exit(2);
+  }
+  opt[key] = args[++i];
+}
+if (!opt.root || !opt.sourceDir || !opt.build || !SOURCE_RE.test(opt.source ?? "") || Boolean(opt.tag) !== Boolean(opt.commit)) {
+  console.error("apply-update: give --root, --source OWNER/REPO, --source-dir and --build, and --tag with --commit or neither");
+  process.exit(2);
+}
+
+function die(message) {
+  console.error(`apply-update: ${message}`);
+  process.exit(1);
+}
+
+// A folder on the way must be a real folder or absent, so that no write
+// follows a link out of the clone.
+function realDirOrAbsent(path) {
+  try {
+    if (!lstatSync(path).isDirectory()) die(`${path} is not a folder`);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+try {
+  const build = JSON.parse(readFileSync(join(opt.build, "build.json"), "utf-8"));
+  if (build.source !== opt.source) die(`the build is of ${build.source}, not of ${opt.source}`);
+  const commit = execFileSync("git", ["-C", opt.sourceDir, "rev-parse", "HEAD"], { encoding: "utf-8" }).trim();
+  if (build.commit !== commit) die(`the build is of commit ${build.commit}, but the source checkout is at ${commit}`);
+
+  const lockPath = join(opt.root, "skills-lock.json");
+  const base = readFileSync(lockPath, "utf-8");
+  const want = expectedLock(base, opt.source, opt.sourceDir);
+  for (const dir of [".agents", ".agents/skills", ".claude", ".claude/skills"]) realDirOrAbsent(join(opt.root, dir));
+
+  for (const name of want.names) {
+    const skill = want.skills.get(name);
+    const entry = build.lock?.[name];
+    if (!entry || entry.source !== opt.source || entry.sourceType !== "github") die(`the build has no lock entry for ${name}`);
+    if (entry.skillPath !== skill.skillPath) die(`the build has ${name} at ${entry.skillPath}, the source at ${skill.skillPath}`);
+    const built = listFolder(join(opt.build, "skills", name));
+    const paths = [...skill.files.keys()];
+    if (built.size !== paths.length || paths.some((path) => !built.has(path))) {
+      die(`the build of ${name} has other files than the source`);
+    }
+    for (const path of paths) {
+      if (!readFileSync(built.get(path).abs).equals(readFileSync(skill.files.get(path).abs))) {
+        die(`the build of ${name} differs from the source in ${path}`);
+      }
+    }
+    if (entry.computedHash !== skill.hash) die(`the skills CLI and this script compute different hashes for ${name}`);
+    if (!NAME_RE.test(name)) die(`bad skill name: ${name}`);
+    const target = join(opt.root, ".agents", "skills", name);
+    rmSync(target, { recursive: true, force: true });
+    for (const path of paths) {
+      const file = join(target, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, readFileSync(built.get(path).abs));
+      chmodSync(file, skill.files.get(path).exec ? 0o755 : 0o644);
+    }
+    const link = join(opt.root, ".claude", "skills", name);
+    mkdirSync(dirname(link), { recursive: true });
+    rmSync(link, { recursive: true, force: true });
+    symlinkSync(`../../.agents/skills/${name}`, link);
+  }
+  writeFileSync(lockPath, want.text);
+
+  let pin = null;
+  if (opt.tag) {
+    const out = execFileSync(
+      process.execPath,
+      [join(here, "bump-action-pin.mjs"), "--root", opt.root, "--source", opt.source, "--tag", opt.tag, "--commit", opt.commit],
+      { encoding: "utf-8", stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const value = (key) => out.split("\n").filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1));
+    if (value("to").length) pin = { from: value("from")[0], to: value("to")[0], commit: value("commit")[0], files: value("file") };
+  }
+  console.log(JSON.stringify({ names: want.names, changes: want.changes, pin }));
+} catch (error) {
+  die(error.message);
+}
