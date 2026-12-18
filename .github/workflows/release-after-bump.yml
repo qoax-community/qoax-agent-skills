@@ -5,7 +5,8 @@
 # GitHub Actions cannot be a bypass actor of that ruleset. An App as bypass
 # actor would make the App key a key that can make release tags. So an
 # organisation admin makes the tag by hand. The tag starts "Release", and the
-# release starts "Update consumers".
+# release starts "Update consumers". scripts/release-commands.sh refuses a
+# value that is not vX.Y.Z, because a person runs the printed commands.
 name: Release after a bump
 
 on:
@@ -32,50 +33,4 @@ jobs:
       - name: Print the tag commands when the modern-web-guidance release changed
         env:
           BEFORE: ${{ github.event.before }}
-        run: |
-          release() { git show "$1:upstream/sources.json" | jq -r '."modern-web-guidance".release // empty'; }
-          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            echo "No earlier commit to compare with."
-            exit 0
-          fi
-          old=$(release "$BEFORE")
-          new=$(release HEAD)
-          if [ "$old" = "$new" ]; then
-            echo "The modern-web-guidance release did not change."
-            exit 0
-          fi
-          # The commit that adds the field is not a bump.
-          if [ -z "$old" ]; then
-            echo "upstream/sources.json had no modern-web-guidance release before."
-            exit 0
-          fi
-          if [ -n "$(git tag --points-at HEAD 'v*.*.*')" ]; then
-            echo "HEAD already has a release tag."
-            exit 0
-          fi
-          latest=$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)
-          if ! [[ $latest =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::No vX.Y.Z tag."
-            exit 1
-          fi
-          tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-          sha=$(git rev-parse HEAD)
-          tag_cmd="git fetch origin && git tag -a $tag -m $tag -m \"modern-web-guidance $old to $new.\" $sha && git push origin refs/tags/$tag"
-          release_cmd="gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref main -f tag=$tag"
-          echo "::notice title=Make the release $tag by hand::An organisation admin runs: $tag_cmd"
-          {
-            echo "### Make the release $tag"
-            echo
-            echo "modern-web-guidance moved from $old to $new. An organisation admin runs this in a clone of $GITHUB_REPOSITORY:"
-            echo
-            echo '```sh'
-            echo "$tag_cmd"
-            echo '```'
-            echo
-            echo "The tag push starts \"Release\", and the release starts \"Update consumers\". If \"Release\" does not start, run:"
-            echo
-            echo '```sh'
-            echo "$release_cmd"
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
-          echo "Next release: $tag. The job summary has the commands."
+        run: bash scripts/release-commands.sh "$BEFORE"
