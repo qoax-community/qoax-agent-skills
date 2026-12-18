@@ -90,7 +90,15 @@ env -u GITHUB_TOKEN -u GH_TOKEN -u XDG_CONFIG_HOME -u CODEX_HOME -u CLAUDE_CONFI
 grep -E 'Updated|up to date|Failed|✗' "$work/update.log" || true
 
 if [ "$bump_pin" = true ]; then
-  node "$here/scripts/bump-action-pin.mjs" --root . --source "$source" >"$work/pin" ||
+  # The latest release: the highest vX.Y.Z tag of a commit on main. A clone
+  # with no file content is enough to read the tags and the history.
+  GIT_TERMINAL_PROMPT=0 git clone -q --bare --filter=blob:none "https://github.com/$source.git" "$work/source.git" ||
+    die "cannot clone $source"
+  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$work/source.git" --latest) ||
+    die "cannot read the latest release of $source"
+  tag=$(echo "$latest" | sed -n 's/^to=//p')
+  commit=$(echo "$latest" | sed -n 's/^commit=//p')
+  node "$here/scripts/bump-action-pin.mjs" --root . --source "$source" --tag "$tag" --commit "$commit" >"$work/pin" ||
     die "cannot move the pin of the $source action"
   cat "$work/pin"
 fi

@@ -5,8 +5,9 @@
 # default branch. The central workflow does not use it: there the two halves
 # run in two jobs, and only the second has the App key.
 #
-# 1. The source checkout: --source-dir, or a new shallow clone of the main
-#    branch of SOURCE.
+# 1. The source checkout: --source-dir, or a new clone of the main branch of
+#    SOURCE. --bump-pin reads the latest release from its tags and history,
+#    so the clone is full, with file content only for the checkout.
 # 2. build-skills.sh runs the skills CLI on that checkout, in a subshell
 #    with no token in its environment.
 # 3. publish-update.sh applies the result, checks it, and opens or refreshes
@@ -41,7 +42,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [[ -z $source_dir ]]; then
   source_dir=$work/source
-  GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 --no-tags "https://github.com/$source.git" "$source_dir" ||
+  GIT_TERMINAL_PROMPT=0 git clone -q --filter=blob:none "https://github.com/$source.git" "$source_dir" ||
     { echo "update-pr: cannot clone $source" >&2; exit 1; }
 fi
 (

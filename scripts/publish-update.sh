@@ -7,7 +7,9 @@
 # 1. apply-update.mjs copies the skill folders of the build for the lock
 #    entries of SOURCE, after it compares each with SOURCE_DIR, and rewrites
 #    those lock entries. With --bump-pin, the script reads the latest release
-#    of SOURCE itself (bump-action-pin.mjs --latest) and moves the pin.
+#    of SOURCE itself (bump-action-pin.mjs --latest: the highest vX.Y.Z tag
+#    of a commit in the history of SOURCE_DIR, which must be a full clone)
+#    and moves the pin.
 # 2. git add -A, then check-staged-update.mjs checks the staged tree against
 #    values that it makes again from the base and SOURCE_DIR. Then the lock
 #    check runs, local and against SOURCE_DIR.
@@ -16,12 +18,14 @@
 #    reads no text from the build.
 # 4. lib/bot-pr.sh pushes the branch with --force-with-lease and opens or
 #    edits the pull request, only when the branch and the pull request are
-#    the bot's own.
+#    the bot's own. When a person closed the last pull request of the bot
+#    for the same update without a merge, the bot does not open it again.
 #
 # Usage: bash publish-update.sh --repo OWNER/NAME --source OWNER/REPO
 #          --source-dir DIR --build DIR [--branch NAME] [--bump-pin]
 #          [--dry-run] [--outcome FILE]
-# --outcome writes one word: opened, updated, current, closed, none, held.
+# --outcome writes one word: opened, updated, current, closed, none, held,
+# declined.
 # A failure exits 1 and writes nothing.
 # Environment: see lib/bot-pr.sh. CHECKS_NEED_APPROVAL=true adds a line to
 # the body for a pull request that GITHUB_TOKEN opens.
@@ -66,7 +70,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[[ -f skills-lock.json ]] || die "no skills-lock.json"
+[[ -f skills-lock.json && ! -L skills-lock.json ]] || die "no skills-lock.json, or it is not a regular file"
 names=$(node "$here/scripts/check-skills-lock.mjs" --root . --source "$source" --names) || die "$names"
 for name in $names; do
   # Without -text, git can change the line endings of a skill file.
@@ -78,7 +82,8 @@ done
 
 pin_args=()
 if [[ $bump_pin == true ]]; then
-  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --latest) || die "cannot read the releases of $source"
+  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$source_dir" --latest) ||
+    die "cannot read the latest release of $source from $source_dir"
   pin_tag=$(sed -n 's/^to=//p' <<<"$latest")
   pin_commit=$(sed -n 's/^commit=//p' <<<"$latest")
   [[ $pin_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $pin_commit =~ ^[0-9a-f]{40}$ ]] || die "bad latest release of $source"
@@ -109,19 +114,36 @@ fi
 # lock, the pin files that the check compared, the release and the commit.
 pin_files=()
 if [[ $bump_pin == true ]]; then
-  mapfile -t pin_files < <(git diff --cached --name-only -- .github/workflows)
+  git -c core.quotePath=false diff --cached --name-only -z -- .github/workflows >"$work/pin-files" || die "git diff failed"
+  mapfile -d '' -t pin_files <"$work/pin-files"
 fi
 pin_from=$(jq -r '.pin.from // empty' <<<"$summary")
 [[ -z $pin_from || $pin_from =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{12})$ ]] || die "bad pin label"
+# The base lock is text of the consumer: a hash shows only when it is 64 hex
+# characters, and a name only when it is a skill name.
 # shellcheck disable=SC2016 # JavaScript, not shell.
 node -e '
   const [before, after] = process.argv.slice(1, 3).map((t) => JSON.parse(t).skills ?? {});
-  for (const name of Object.keys(after).sort()) {
-    const a = before[name]?.computedHash ?? "none";
-    const b = after[name]?.computedHash ?? "none";
-    if (a !== b) console.log(`${name} ${a.slice(0, 12)} ${b.slice(0, 12)}`);
+  const hash = (e) => (e === undefined ? "none" : /^[0-9a-f]{64}$/.test(e?.computedHash ?? "") ? e.computedHash.slice(0, 12) : "invalid");
+  for (const name of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
+    const [a, b] = [before[name], after[name]];
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(name) || (a === undefined && b === undefined)) continue;
+    if (b === undefined ? a === undefined : a?.computedHash === b.computedHash) continue;
+    console.log(`${name} ${hash(a)} ${b === undefined ? "removed" : hash(b)}`);
   }
 ' "$(git show "$bot_base_sha:skills-lock.json")" "$(git show :skills-lock.json)" >"$work/table" || die "cannot compare the locks"
+
+# The key of this update: the lock entries of the source and the pin. A
+# person declines an update when they close its pull request without a merge.
+key=$( {
+  git show :skills-lock.json | jq -S -c --arg s "$source" '.skills | with_entries(select(.value.source == $s)) | map_values(.computedHash)'
+  if ((${#pin_files[@]})); then echo "pin $pin_commit"; fi
+} | git hash-object --stdin) || die "cannot make the key of the update"
+if bot_declined "$key"; then
+  echo "A person closed the pull request of this update without a merge. The bot opens a new one for the next update."
+  write_outcome declined
+  exit 0
+fi
 name=$(basename "$source")
 short=${source_commit:0:12}
 wrap() { fold -s -w 72 <<<"$1" | sed 's/ *$//'; }
@@ -150,7 +172,7 @@ fi
     echo "| --- | --- | --- |"
     awk '{ printf "| `%s` | `%s` | `%s` |\n", $1, $2, $3 }' "$work/table"
     echo
-    echo "A hash is the first 12 characters of \`computedHash\` in \`skills-lock.json\`."
+    echo "A hash is the first 12 characters of \`computedHash\` in \`skills-lock.json\`. A skill marked removed is no longer in the source: the update removes its folder, its link and its lock entry."
   elif [[ $title == chore:* ]]; then
     echo "Make the files and links of the skills from \`$source\` match commit \`$short\` and \`skills-lock.json\` again."
   fi
@@ -159,7 +181,7 @@ fi
     echo "Move the pin of the \`$source\` action from $pin_from to [$pin_tag](https://github.com/$source/releases/tag/$pin_tag) (\`$pin_commit\`). This is the Dependabot bump of the action. The bot closes the Dependabot pull request for this pin."
   fi
   echo
-  echo "The bot makes this branch again from the default branch at each run. If a person pushes to the branch, or opens another pull request on it, the bot leaves the branch alone. To give the branch back to the bot, close the pull request and delete the branch."
+  echo "The bot makes this branch again from the default branch at each run. If a person pushes to the branch, or opens another pull request on it, the bot leaves the branch alone. To give the branch back to the bot, close the pull request and delete the branch. To decline this update, close the pull request and keep the branch: the bot opens a new one only for another update, or after a person deletes the branch."
   echo
   echo "### Referenced Issue"
   echo "None."
@@ -184,11 +206,13 @@ fi
   echo
   echo "### Additional Context / Visuals"
   echo "Made by \`scripts/publish-update.sh\` of [$source](https://github.com/$source)."
+  echo
+  bot_marker "$key"
 } >"$work/body.md"
 
 git switch -q -C "$branch" || die "git switch failed"
 if ((${#pin_files[@]})); then
-  bot_commit "$work/message-pin" -- "${pin_files[@]}"
+  bot_commit "$work/message-pin" -- "${pin_files[@]/#/:(literal)}"
 fi
 if ! git diff --cached --quiet; then bot_commit "$work/message"; fi
 [[ -z $(git status --porcelain --untracked-files=all) ]] || die "files are left after the commits"
@@ -200,10 +224,21 @@ fi
 bot_push
 bot_pull_request "$title" "$work/body.md"
 
+# Close a Dependabot pull request for this pin only when its branch names
+# this action and a version up to the new pin, and it changes no file that
+# this pull request does not change.
 if ((${#pin_files[@]})); then
-  dependabot=$(gh pr list --repo "$repo" --state open --author app/dependabot --json number,headRefName \
-    --jq ".[] | select(.headRefName | startswith(\"dependabot/github_actions/$source-\")) | .number") ||
+  files_json=$(printf '%s\0' "${pin_files[@]}" | jq -Rs 'split("\u0000")[:-1]') || die "cannot list the pin files"
+  dependabot=$(gh pr list --repo "$repo" --state open --author app/dependabot --json number,headRefName,files) ||
     die "cannot list the Dependabot pull requests"
+  # shellcheck disable=SC2016 # jq, not shell.
+  dependabot=$(jq -r --arg prefix "dependabot/github_actions/$source-" --arg tag "$pin_tag" --argjson files "$files_json" '
+    def ver: capture("^v?(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)$") | [.a, .b, .c] | map(tonumber);
+    .[] | select(.headRefName | ascii_downcase | startswith($prefix | ascii_downcase))
+      | select(.headRefName[($prefix | length):] | test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$"))
+      | select((.headRefName[($prefix | length):] | ver) <= ($tag | ver))
+      | select(.files != null and ([.files[].path] - $files | length) == 0)
+      | .number' <<<"$dependabot") || die "cannot read the Dependabot pull requests"
   for number in $dependabot; do
     bot_gh_change pr close "$number" --repo "$repo" \
       --comment "Pull request #${bot_pr:-?} moves this pin together with the skills, so the bot closed this one." ||

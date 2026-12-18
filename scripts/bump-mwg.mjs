@@ -32,10 +32,11 @@
 //          [--force] [--check-only] [--out DIR]
 //        node bump-mwg.mjs --apply-only --version X.Y.Z
 // --check-only runs the gates for the release and changes nothing.
-// --apply-only checks the release rules again and makes the change of step 3,
-//   with no gate, no report and no npm command. It reads the npm registry
-//   with fetch. The publish job, which has the App key, runs it after the
-//   prepare job ran the gates.
+// --apply-only checks the release rules again and the gates that need only
+//   the registry metadata (no dependencies, no scripts), and makes the change
+//   of step 3, with no other gate, no report and no npm command. It reads
+//   the npm registry with fetch. The publish job, which has the App key,
+//   runs it after the prepare job ran the gates.
 // Exit status: 0 when done or when there is nothing to bump (then --out has
 // no files), 1 when a gate fails or on an error, 2 on bad usage.
 
@@ -45,7 +46,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MIN_AGE_DAYS, compareVersions as compare, pickVersion } from "./lib/release-age.mjs";
+import { MIN_AGE_DAYS, compareVersions as compare, metadataProblems, pickVersion } from "./lib/release-age.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = "modern-web-guidance";
@@ -98,7 +99,7 @@ for (const line of run("git", ["ls-remote", "--tags", `https://github.com/${repo
   if (match && (match[2] || !tags.has(match[1]))) tags.set(match[1], sha);
 }
 const now = Date.now();
-const pick = pickVersion({ times, tags, current, requested: opt.version, cooldown: opt.cooldown, minInterval: opt.minInterval, force: opt.force, now });
+const pick = pickVersion({ times, versions: registry.versions, tags, current, requested: opt.version, cooldown: opt.cooldown, minInterval: opt.minInterval, force: opt.force, now });
 if (pick.skip) {
   console.log(`${pkg}: ${pick.skip}`);
   process.exit(0);
@@ -163,6 +164,8 @@ const gate = (name, ok, detail) => {
 
 const meta = registry.versions?.[version] ?? {};
 if (opt.applyOnly) {
+  const problems = metadataProblems(meta);
+  if (problems.length) throw new Error(`the npm metadata of ${version} ${problems.join(" and ")}`);
   const integrity = meta.dist?.integrity;
   if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? "")) throw new Error(`npm gives no sha512 integrity for ${version}`);
   const wanted = await upstreamSkillVersion();

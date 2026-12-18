@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Test the skills bot without GitHub: build-skills.sh, apply-update.mjs,
 # check-staged-update.mjs, publish-update.sh, update-pr.sh,
-# update-consumers.sh, app-token.mjs, check-staged-paths.mjs and the release
-# rules of bump-mwg.mjs.
+# update-consumers.sh, app-token.mjs, check-staged-paths.mjs, the release
+# rules of bump-mwg.mjs and release-commands.sh.
 #
 # A scratch "source" repository has the skills of this checkout and release
 # tags. A git insteadOf rule sends https://github.com/<source>.git to it, and
@@ -57,6 +57,7 @@ git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
 
 mkdir -p "$work/bin" "$work/activity"
 echo '[]' >"$work/prs.json"
+echo '[]' >"$work/closed.json"
 echo '[]' >"$work/dependabot.json"
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -72,6 +73,7 @@ done
 out() { if [[ -n $jq_expr ]]; then jq -r "$jq_expr"; else cat; fi; }
 if [[ $1 == pr && $2 == list ]]; then
   file="$w/prs.json"
+  [[ " $* " == *" --state closed "* ]] && file="$w/closed.json"
   [[ " $* " == *" --author "* ]] && file="$w/dependabot.json"
   out <"$file"
 elif [[ $1 == api ]]; then
@@ -286,22 +288,73 @@ grep -qx "HOME=$HOME" "$work/cli.env" && fail "the skills CLI got the real home"
 grep -q "secret-token-for-test\|extraheader" .git/config && fail "the token is in .git/config"
 ok "the skills CLI did not get the token, and .git/config has no token"
 
-# 3. A second run with the pull request of the bot open: no push, the body is refreshed.
+# 3. A second run with the pull request of the bot open: no push, and the
+# pull request stays as it is.
 open_pr
 : >"$work/gh.log"
 run
 [[ $(remote) == "$branch_sha" ]] || fail "the second run pushed again"
-grep -q "^gh pr edit 7 " "$work/gh.log" || { show; fail "the second run did not edit the pull request"; }
-ok "second run: no push, the pull request is edited"
+grep -q "^gh pr edit " "$work/gh.log" && fail "the second run edited the pull request with no push"
+grep -q "Done: current" "$work/run.log" || { show; fail "the second run is not current"; }
+ok "second run: no push, and no edit of the pull request"
 
-# 4. A Dependabot pull request for the same pin is closed. A group pull request is not.
-echo "[{\"number\":12,\"headRefName\":\"dependabot/github_actions/$source-1.1.0\"},{\"number\":13,\"headRefName\":\"dependabot/github_actions/actions-1a2b3c\"}]" >"$work/dependabot.json"
+# 3b. Another branch whose name ends with the name of the bot branch: the bot
+# reads only its own branch.
+PUSH_ACTOR=person git push -q origin "main:refs/heads/evil/refs/heads/$branch"
 : >"$work/gh.log"
 run
-grep -q "^gh pr close 12 " "$work/gh.log" || fail "the Dependabot pull request was not closed"
-grep -q "^gh pr close 13 " "$work/gh.log" && fail "the bot closed a group pull request of Dependabot"
+grep -q "Done: current" "$work/run.log" || { show; fail "a branch evil/refs/heads/$branch confused the bot"; }
+PUSH_ACTOR=person git push -q origin --delete "evil/refs/heads/$branch"
+ok "a branch that ends with the name of the bot branch does not count"
+
+# 3c. A person closes the pull request without a merge: the bot does not
+# open it again for the same update. A merged pull request is no decline.
+marker=$(grep -o '<!-- skills-bot: .* -->' "$work/bodies.log" | tail -1)
+[[ -n $marker ]] || fail "the body has no marker"
+echo '[]' >"$work/prs.json"
+jq -n --arg body "Text.
+
+$marker" '[{number: 7, isCrossRepository: false, author: {login: "app/github-actions"}, mergedAt: null, body: $body}]' >"$work/closed.json"
+: >"$work/gh.log"
+run
+grep -q "closed the pull request of this update" "$work/run.log" || { show; fail "the bot did not see the decline"; }
+grep -qE "^gh pr (create|edit|close) " "$work/gh.log" && fail "the bot opened a declined update again"
+[[ $(remote) == "$branch_sha" ]] || fail "the bot pushed a declined update"
+jq '.[0].mergedAt = "2026-12-18T00:00:00Z"' "$work/closed.json" >"$work/closed.tmp" && mv "$work/closed.tmp" "$work/closed.json"
+: >"$work/gh.log"
+run
+grep -q "^gh pr create " "$work/gh.log" || { show; fail "a merged pull request counted as a decline"; }
+jq '.[0].mergedAt = null' "$work/closed.json" >"$work/closed.tmp" && mv "$work/closed.tmp" "$work/closed.json"
+PUSH_ACTOR=person git push -q origin --delete "$branch"
+: >"$work/gh.log"
+run
+grep -q "^gh pr create " "$work/gh.log" || { show; fail "after a delete of the branch, the declined update did not come back"; }
+branch_sha=$(remote)
+echo '[]' >"$work/closed.json"
+open_pr
+ok "a pull request that a person closed is not opened again for the same update, until the branch goes"
+
+# 4. A Dependabot pull request for the same pin is closed. These stay: a
+# group pull request, another action whose name starts with this one, a
+# newer version than the pin, one that changes another file too, and one
+# whose files are unknown.
+wf='{"path":".github/workflows/agent-skills.yml"}'
+cat >"$work/dependabot.json" <<JSON
+[{"number":12,"headRefName":"dependabot/github_actions/$source-1.1.0","files":[$wf]},
+ {"number":13,"headRefName":"dependabot/github_actions/actions-1a2b3c","files":[$wf]},
+ {"number":14,"headRefName":"dependabot/github_actions/$source-extras-1.0.0","files":[$wf]},
+ {"number":15,"headRefName":"dependabot/github_actions/$source-1.2.0","files":[$wf]},
+ {"number":16,"headRefName":"dependabot/github_actions/$source-1.1.0","files":[$wf,{"path":".github/actions/setup/action.yml"}]},
+ {"number":17,"headRefName":"dependabot/github_actions/$source-1.1.0"}]
+JSON
+: >"$work/gh.log"
+run
+grep -q "^gh pr close 12 " "$work/gh.log" || { show; fail "the Dependabot pull request was not closed"; }
+for number in 13 14 15 16 17; do
+  grep -q "^gh pr close $number " "$work/gh.log" && fail "the bot closed Dependabot pull request $number"
+done
 echo '[]' >"$work/dependabot.json"
-ok "the Dependabot pull request for the pin is closed, a group pull request stays"
+ok "the Dependabot pull request for the pin is closed; others, newer ones and wider ones stay"
 
 # 5. A fork has a branch with the same name: the bot ignores its pull request.
 echo '[{"number":99,"isCrossRepository":true,"author":{"login":"app/github-actions"}}]' >"$work/prs.json"
@@ -455,7 +508,7 @@ central || { show; fail "update-consumers.sh failed with extra files in the buil
 grep -q "EVIL" "$work/gh.log" "$work/bodies.log" && fail "a text of the artifact reached the pull request"
 git fetch -q origin
 grep -q EVIL < <(git log --format=%B "origin/main..origin/$branch") && fail "a text of the artifact reached a commit"
-grep -q "^gh pr edit 7 " "$work/gh.log" || { show; fail "the bot did not refresh its pull request"; }
+grep -q "^consumer 1: current" "$work/run.log" || { show; fail "the run with extra files in the build is not current"; }
 rm -f "$work/build"/{title,body.md,message,message-pin,patch} "$work/build/skills/README.EVIL"
 ok "title, body, messages and a patch in the artifact are ignored"
 
@@ -594,40 +647,242 @@ git reset -q --hard && ln -s ../../../docs/notes.md .agents/skills/grill-me/link
 if paths; then fail "check-staged-paths took a symbolic link"; fi
 git reset -q --hard && git clean -fdq && git update-index --chmod=+x .agents/skills/grill-me/SKILL.md
 if paths; then fail "check-staged-paths took a mode change"; fi
-git reset -q --hard
-ok "check-staged-paths.mjs refuses a rename from outside, a symbolic link and a mode change"
+for file in .gitattributes .gitignore .gitmodules; do
+  git reset -q --hard && git clean -fdq
+  printf '* text eol=crlf\n' >".agents/skills/grill-me/$file" && git add -A
+  if paths; then fail "check-staged-paths took a nested $file"; fi
+  grep -q "git control file" "$work/run.log" || { show; fail "no message about the nested $file"; }
+done
+git reset -q --hard && git clean -fdq
+ok "check-staged-paths.mjs refuses a rename from outside, a symbolic link, a mode change and nested git control files"
 
 # 24. bump-action-pin.mjs: --latest, and no write through a symbolic link.
-latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --latest)
+# --latest skips a tag on another branch, a tag of a tree and a pre-release.
+git_q -C "$work/src" switch -q -c unmerged
+git_q -C "$work/src" commit -q --allow-empty -m "feat: not on main"
+git_q -C "$work/src" tag -a v9.9.9 -m v9.9.9
+git_q -C "$work/src" switch -q -
+git_q -C "$work/src" tag -a v10.0.0 -m v10.0.0 "$(git -C "$work/src" rev-parse 'HEAD^{tree}')"
+git_q -C "$work/src" tag v2.0.0-rc.1
+latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$work/src" --latest)
 [[ $latest == "to=v1.2.0"$'\n'"commit=$commit_c" ]] || fail "bump-action-pin --latest printed: $latest"
+git -C "$work/src" tag -d v9.9.9 v10.0.0 v2.0.0-rc.1 >/dev/null
+git -C "$work/src" branch -q -D unmerged
+git clone -q --depth 1 "file://$work/src" "$work/src-shallow"
+if node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$work/src-shallow" --latest >/dev/null 2>&1; then
+  fail "bump-action-pin --latest read a shallow clone"
+fi
 mkdir -p "$work/pin/.github/workflows"
 printf 'uses: %s@%s # v1.0.0\n' "$source" "$commit_a" >"$work/pin/outside.yml"
 ln -s ../../outside.yml "$work/pin/.github/workflows/linked.yml"
 node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >/dev/null
 grep -q "# v1.0.0" "$work/pin/outside.yml" || fail "bump-action-pin wrote through a symbolic link"
-ok "bump-action-pin.mjs --latest names the release, and it does not follow a symbolic link"
+# Pin lines: only a uses: line at the start of a line moves. A comment, a
+# run: block and an owner in other case follow the rules below.
+cat >"$work/pin/.github/workflows/lines.yml" <<YAML
+steps:
+  # - uses: $source@$commit_a # v1.0.0
+  - run: echo "uses: $source@$commit_a # v1.0.0"
+  - uses: $source@$commit_a # v1.0.0 pinned, see README
+  - uses: ${source^^}@$commit_a # v1.0.0
+  - uses: $source@$commit_a # v1.0.0$(printf '\r')
+YAML
+node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >/dev/null
+cat >"$work/pin/want.yml" <<YAML
+steps:
+  # - uses: $source@$commit_a # v1.0.0
+  - run: echo "uses: $source@$commit_a # v1.0.0"
+  - uses: $source@$commit_c # v1.2.0 pinned, see README
+  - uses: ${source^^}@$commit_c # v1.2.0
+  - uses: $source@$commit_c # v1.2.0$(printf '\r')
+YAML
+cmp -s "$work/pin/want.yml" "$work/pin/.github/workflows/lines.yml" ||
+  { diff "$work/pin/want.yml" "$work/pin/.github/workflows/lines.yml" >&2; fail "bump-action-pin moved the wrong lines"; }
+ok "bump-action-pin.mjs --latest names the release of main, and it moves only pin lines and no symbolic link"
 
 # 25. The release rules of bump-mwg.mjs.
 # shellcheck disable=SC2016 # JavaScript, not shell.
 node --input-type=module -e '
-  import { pickVersion } from "'"$here"'/scripts/lib/release-age.mjs";
+  import { metadataProblems, pickVersion } from "'"$here"'/scripts/lib/release-age.mjs";
   const day = 86400000, now = Date.parse("2026-12-18T12:00:00Z");
   const at = (days) => new Date(now - days * day).toISOString();
   const times = { "1.0.0": at(60), "1.0.1": at(40), "1.0.2": at(20), "1.0.3": at(14.5), "1.0.4": at(13.9) };
+  const versions = Object.fromEntries(Object.keys(times).map((v) => [v, {}]));
   const tags = new Set(Object.keys(times));
   const throws = (args, part) => {
-    try { pickVersion({ times, tags, now, ...args }); } catch (e) { if (e.message.includes(part)) return; throw e; }
+    try { pickVersion({ times, versions, tags, now, ...args }); } catch (e) { if (e.message.includes(part)) return; throw e; }
     throw new Error(`no error for ${JSON.stringify(args)}`);
   };
-  if (pickVersion({ times, tags, now, current: "1.0.1" }).version !== "1.0.3") throw new Error("auto pick is not 1.0.3");
-  if (!pickVersion({ times, tags, now, current: "1.0.3" }).skip) throw new Error("a 13.9-day release was picked");
+  const pick = (args) => pickVersion({ times, versions, tags, now, ...args });
+  if (pick({ current: "1.0.1" }).version !== "1.0.3") throw new Error("auto pick is not 1.0.3");
+  if (!pick({ current: "1.0.3" }).skip) throw new Error("a 13.9-day release was picked");
+  // npm keeps the time of an unpublished version. Neither it nor a deprecated one counts.
+  const { "1.0.3": _gone, ...left } = versions;
+  if (pickVersion({ times, versions: left, tags, now, current: "1.0.1" }).version !== "1.0.2") throw new Error("an unpublished version was picked");
+  if (pickVersion({ times, versions: { ...versions, "1.0.3": { deprecated: "bad" } }, tags, now, current: "1.0.1" }).version !== "1.0.2") throw new Error("a deprecated version was picked");
+  throws({ current: "1.0.1", requested: "1.0.3", versions: left }, "npm has no version 1.0.3");
+  if (metadataProblems({ dependencies: {} }).length !== 0) throw new Error("an empty dependencies object is a problem");
+  if (metadataProblems({ dependencies: { x: "1" }, scripts: { postinstall: "x" } }).length !== 2) throw new Error("the metadata gates missed a problem");
   throws({ current: "1.0.2", requested: "1.0.1" }, "forward only");
   throws({ current: "1.0.2", requested: "1.0.4" }, "less than the cooldown of 14 days");
   throws({ current: "1.0.1", requested: "1.0.3", cooldown: 7 }, "14 days or more");
-  if (pickVersion({ times, tags, now, current: "1.0.1", requested: "1.0.3" }).version !== "1.0.3") throw new Error("a 14.5-day release was refused");
-  if (!pickVersion({ times, tags, now, current: "1.0.3", requested: "1.0.3" }).skip) throw new Error("the pinned version is not a skip");
+  if (pick({ current: "1.0.1", requested: "1.0.3" }).version !== "1.0.3") throw new Error("a 14.5-day release was refused");
+  if (!pick({ current: "1.0.3", requested: "1.0.3" }).skip) throw new Error("the pinned version is not a skip");
 ' || fail "the release rules of bump-mwg.mjs"
 if node "$here/scripts/bump-mwg.mjs" --cooldown 7 >/dev/null 2>&1; then fail "bump-mwg.mjs took a cooldown of 7 days"; fi
-ok "bump-mwg.mjs: 14 days at least, forward only, also for a named version"
+ok "bump-mwg.mjs: 14 days at least, forward only, also for a named version, only live npm versions, and the metadata gates"
+
+# 26. Attributes that change the bytes of a skill file in a fresh clone: the
+# check refuses them, also from a nested .gitattributes.
+git switch -q main && git reset -q --hard origin/main && git clean -fdq
+git_q switch -q -c attrs main
+printf '/.agents/skills/**/LICENSE text eol=crlf\n' >>.gitattributes
+git_q commit -q -am "chore: crlf licences"
+base=$(git rev-parse HEAD)
+apply
+refuse "LICENSE with text eol=crlf" "LICENSE: the attribute text is set"
+git_q switch -q -C attrs main
+printf '* ident\n' >.agents/skills/.gitattributes
+git_q add -A && git_q commit -q -m "chore: ident"
+base=$(git rev-parse HEAD)
+apply
+refuse "nested ident" "the attribute ident is set"
+git reset -q --hard "$base" && git clean -fdq
+git switch -q main
+ok "check-staged-update.mjs refuses skill files whose attributes change their bytes in a clone"
+
+# 27. Pins with more text after the version, an owner in other case, and
+# pins in a comment or a run: block. The pin lines move, the others stay,
+# and the check passes.
+git_q switch -q -c pins main
+cat >.github/workflows/agent-skills.yml <<YAML
+jobs:
+  lock:
+    steps:
+      # - uses: $source@$commit_b # v1.1.0
+      - run: echo "uses: $source@$commit_b # v1.1.0"
+      - uses: $source@$commit_b # v1.1.0 pinned, see README
+      - uses: ${source^^}@$commit_b # v1.1.0
+YAML
+git_q commit -q -am "chore: more pins"
+base=$(git rev-parse HEAD)
+apply
+check || { show; fail "the check refused the pin change of other pin lines"; }
+cat >"$work/want.yml" <<YAML
+jobs:
+  lock:
+    steps:
+      # - uses: $source@$commit_b # v1.1.0
+      - run: echo "uses: $source@$commit_b # v1.1.0"
+      - uses: $source@$commit_c # v1.2.0 pinned, see README
+      - uses: ${source^^}@$commit_c # v1.2.0
+YAML
+cmp -s "$work/want.yml" <(git show :.github/workflows/agent-skills.yml) || fail "the pin change of other pin lines is wrong"
+git reset -q --hard "$base" && git clean -fdq
+git switch -q main
+ok "a pin with text after the version, or with an owner in other case, moves; a pin in a comment or a run: block stays"
+
+# 28. skills-lock.json as a symbolic link out of the clone: apply-update.mjs
+# writes nothing through it.
+base=$(git rev-parse HEAD)
+git show HEAD:skills-lock.json >"$work/victim.json"
+rm skills-lock.json && ln -s "$work/victim.json" skills-lock.json
+if node "$here/scripts/apply-update.mjs" --root . --source "$source" --source-dir "$work/src" --build "$work/build" "${pin[@]}" >"$work/run.log" 2>&1; then
+  fail "apply-update.mjs took a lock that is a symbolic link"
+fi
+grep -q "not a regular file" "$work/run.log" || { show; fail "no message about the lock link"; }
+cmp -s "$work/victim.json" <(git show HEAD:skills-lock.json) || fail "apply-update.mjs wrote through the lock link"
+git reset -q --hard "$base" && git clean -fdq
+ok "a lock that is a symbolic link stops apply-update.mjs before any write"
+
+# 29. A workflow file name with characters that git quotes: the commit of
+# the pin change works.
+echo '[]' >"$work/prs.json"
+git_q switch -q -c main-unicode main
+git_q mv .github/workflows/agent-skills.yml ".github/workflows/compétences \"x\".yml"
+git_q commit -q -m "chore: rename the workflow"
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" \
+  --bump-pin --dry-run --branch agent-skills/unicode >"$work/run.log" 2>&1 || { show; fail "a workflow name with special characters failed"; }
+grep -q "dry run: commits: 2" "$work/run.log" || { show; fail "no two commits with the renamed workflow"; }
+git switch -q main
+ok "a workflow file name that git quotes still gets its pin commit"
+
+# 30. Text from the consumer lock does not reach the commit message or the
+# body: a hash shows only as 64 hex characters.
+git_q switch -q -c main-evil main
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const fs = require("fs"); const l = JSON.parse(fs.readFileSync("skills-lock.json"));
+  l.skills["grill-me"].computedHash = "0\n@qoax/admin\n`x`";
+  fs.writeFileSync("skills-lock.json", JSON.stringify(l, null, 2) + "\n");
+'
+git_q commit -q -am "chore: a bad hash"
+: >"$work/bodies.log"
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" \
+  --bump-pin --branch agent-skills/evil >"$work/run.log" 2>&1 || { show; fail "the run with a bad hash in the lock failed"; }
+git fetch -q origin
+grep -q "@qoax" "$work/bodies.log" && fail "text of the lock reached the body"
+grep -q "@qoax" < <(git log --format=%B "main-evil..origin/agent-skills/evil") && fail "text of the lock reached a commit message"
+# shellcheck disable=SC2016 # Markdown, not shell.
+grep -qF '| `grill-me` | `invalid` |' "$work/bodies.log" || { cat "$work/bodies.log" >&2; fail "the body does not say invalid"; }
+git switch -q main
+ok "a bad hash in the consumer lock shows as invalid, not as text"
+
+# 31. The source removes a skill: the update removes its folder, link and
+# lock entry, and still updates the rest.
+git_q -C "$work/src" rm -r -q plugins/qoax-agent-skills/skills/writing-code-comments
+git_q -C "$work/src" commit -q -m "feat: remove writing-code-comments"
+bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-d" >"$work/run.log" 2>&1 ||
+  { show; fail "build-skills.sh failed after the removal"; }
+base=$(git rev-parse HEAD)
+git reset -q --hard "$base" && git clean -fdq
+node "$here/scripts/apply-update.mjs" --root . --source "$source" --source-dir "$work/src" --build "$work/build-d" "${pin[@]}" >/dev/null ||
+  fail "apply-update.mjs failed for a removed skill"
+git add -A
+check || { show; fail "the check refused the removal of a skill"; }
+[[ ! -e .agents/skills/writing-code-comments && ! -L .claude/skills/writing-code-comments ]] || fail "the removed skill is still there"
+node -e '
+  const l = JSON.parse(require("fs").readFileSync("skills-lock.json")).skills;
+  if (l["writing-code-comments"] || !l["other-skill"] || !l["grill-me"]) process.exit(1);
+' || fail "the lock entries after the removal are wrong"
+git reset -q --hard "$base" && git clean -fdq
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" \
+  --dry-run --branch agent-skills/removed >"$work/run.log" 2>&1 || { show; fail "the run with a removed skill failed"; }
+grep -q "^- writing-code-comments: [0-9a-f]\{12\} to removed$" < <(git log -1 --format=%B agent-skills/removed) ||
+  { git log -1 --format=%B agent-skills/removed >&2; fail "the commit message does not name the removed skill"; }
+ok "a skill that the source removed goes, with its link and lock entry, and the rest still updates"
+
+# 32. The release commands after a bump: the next vX.Y.Z tag, no
+# pre-release tag, and no value that is not vX.Y.Z.
+rel=$work/rel
+git_q init -q "$rel"
+mkdir -p "$rel/upstream"
+set_release() { printf '{"modern-web-guidance":{"release":"%s"}}\n' "$1" >"$rel/upstream/sources.json"; git_q -C "$rel" add -A; git_q -C "$rel" commit -q -m "chore: $2"; }
+set_release v1.0.1 one
+git_q -C "$rel" tag -a v1.0.0 -m v1.0.0
+git_q -C "$rel" tag v1.3.0-rc.1
+before=$(git -C "$rel" rev-parse HEAD)
+set_release v1.0.2 two
+commands() { (cd "$rel" && GITHUB_REPOSITORY=qoax-community/qoax-agent-skills GITHUB_STEP_SUMMARY="$work/rel.md" bash "$here/scripts/release-commands.sh" "$1") >"$work/run.log" 2>&1; }
+: >"$work/rel.md"
+commands "$before" || { show; fail "release-commands.sh failed"; }
+grep -qF "git tag -a v1.0.1 -m v1.0.1 -m 'modern-web-guidance v1.0.1 to v1.0.2.' $(git -C "$rel" rev-parse HEAD) && git push origin refs/tags/v1.0.1" "$work/rel.md" ||
+  { cat "$work/rel.md" >&2; fail "release-commands.sh printed the wrong tag command"; }
+before=$(git -C "$rel" rev-parse HEAD)
+set_release "v1.0.3 \$(touch $work/PWNED)" three
+: >"$work/rel.md"
+if commands "$before"; then fail "release-commands.sh took a release that is not vX.Y.Z"; fi
+grep -q "touch" "$work/rel.md" && fail "the summary has the bad release"
+[[ ! -e $work/PWNED ]] || fail "the bad release ran"
+cp -R "$here" "$work/repo-copy"
+# shellcheck disable=SC2016 # JavaScript and a fixed text, not shell.
+node -e '
+  const fs = require("fs"); const p = process.argv[1]; const s = JSON.parse(fs.readFileSync(p));
+  s["modern-web-guidance"].release = "v1.0.3 $(id)"; fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");
+' "$work/repo-copy/upstream/sources.json"
+if node "$work/repo-copy/scripts/check-repo.mjs" >"$work/run.log" 2>&1; then fail "check-repo.mjs took a release that is not vX.Y.Z"; fi
+# shellcheck disable=SC2016 # A fixed text, not shell.
+grep -q '"release": "v1.0.3 $(id)". It must be vX.Y.Z' "$work/run.log" || { show; fail "no check-repo message about the release"; }
+ok "release-commands.sh names the next tag, skips a pre-release, and refuses a release that is not vX.Y.Z; so does check-repo.mjs"
 
 echo "$pass checks passed."

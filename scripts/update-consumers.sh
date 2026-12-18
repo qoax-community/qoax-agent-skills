@@ -24,7 +24,8 @@
 # Usage: bash update-consumers.sh --owner OWNER... --source OWNER/REPO
 #          --source-dir DIR --build DIR [--only OWNER/NAME] [--dry-run]
 #          [--log-names] [--branch NAME]
-# --source-dir is the checkout of SOURCE that the build used. The script
+# --source-dir is the checkout of SOURCE that the build used, a full clone
+#   with tags: the pin bump reads the latest release from it. The script
 #   stops when the build is of another commit.
 # --only must name exactly one consumer.
 # Environment: SKILLS_BOT_CLIENT_ID and SKILLS_BOT_PRIVATE_KEY (see
@@ -149,7 +150,7 @@ while IFS= read -r repo; do
       (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
         --source-dir "$source_dir" --build "$build" --bump-pin --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
-      [[ $outcome =~ ^(opened|updated|current|closed|none|held)$ ]] || outcome=failed
+      [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined)$ ]] || outcome=failed
     fi
     rm -rf "$clone" "$work/outcome"
     revoke "$token"
@@ -167,7 +168,7 @@ done <"$work/repos"
   echo
   echo "| Outcome | Count |"
   echo "| --- | --- |"
-  for key in opened updated current closed none held failed; do
+  for key in opened updated current closed none held declined failed; do
     echo "| $key | ${count[$key]:-0} |"
   done
 } | tee -a "$summary"

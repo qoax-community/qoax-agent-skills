@@ -12,18 +12,23 @@
 // - replaces .agents/skills/NAME with that folder, with the file modes of the
 //   source, and makes .claude/skills/NAME the link ../../.agents/skills/NAME,
 // - writes skillPath and computedHash into the lock entry. Other entries and
-//   other fields stay as they are.
+//   other fields keep their values. The lock is written as the skills CLI
+//   writes it (lib/skills.mjs).
+// For a lock entry whose skill the source no longer has, the script removes
+// .agents/skills/NAME, the link .claude/skills/NAME and the entry.
+// skills-lock.json must be a regular file: the script reads and writes it
+// with O_NOFOLLOW, so that no write follows a link out of the clone.
 // With --tag and --commit, it also moves the pin of the source action with
 // bump-action-pin.mjs. It does not stage or commit.
 //
 // Usage: node apply-update.mjs --root DIR --source OWNER/REPO --source-dir DIR
 //          --build DIR [--tag vX.Y.Z --commit SHA]
-// Output: one JSON line {names, changes: [{name, from, to}], pin: {from, to,
-// commit, files} or null}.
+// Output: one JSON line {names, gone, changes: [{name, from, to}], pin:
+// {from, to, commit, files} or null}.
 // Exit status: 0 when done, 1 on an error, 2 on bad usage.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NAME_RE, SOURCE_RE, expectedLock, listFolder } from "./lib/skills.mjs";
@@ -66,7 +71,11 @@ try {
   if (build.commit !== commit) die(`the build is of commit ${build.commit}, but the source checkout is at ${commit}`);
 
   const lockPath = join(opt.root, "skills-lock.json");
-  const base = readFileSync(lockPath, "utf-8");
+  if (!lstatSync(lockPath).isFile()) die("skills-lock.json is not a regular file");
+  const noFollow = (flags) => openSync(lockPath, flags | constants.O_NOFOLLOW);
+  let fd = noFollow(constants.O_RDONLY);
+  const base = readFileSync(fd, "utf-8");
+  closeSync(fd);
   const want = expectedLock(base, opt.source, opt.sourceDir);
   for (const dir of [".agents", ".agents/skills", ".claude", ".claude/skills"]) realDirOrAbsent(join(opt.root, dir));
 
@@ -100,7 +109,14 @@ try {
     rmSync(link, { recursive: true, force: true });
     symlinkSync(`../../.agents/skills/${name}`, link);
   }
-  writeFileSync(lockPath, want.text);
+  for (const name of want.gone) {
+    if (!NAME_RE.test(name)) die(`bad skill name: ${name}`);
+    rmSync(join(opt.root, ".agents", "skills", name), { recursive: true, force: true });
+    rmSync(join(opt.root, ".claude", "skills", name), { recursive: true, force: true });
+  }
+  fd = noFollow(constants.O_WRONLY | constants.O_TRUNC);
+  writeFileSync(fd, want.text);
+  closeSync(fd);
 
   let pin = null;
   if (opt.tag) {
@@ -112,7 +128,7 @@ try {
     const value = (key) => out.split("\n").filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1));
     if (value("to").length) pin = { from: value("from")[0], to: value("to")[0], commit: value("commit")[0], files: value("file") };
   }
-  console.log(JSON.stringify({ names: want.names, changes: want.changes, pin }));
+  console.log(JSON.stringify({ names: want.names, gone: want.gone, changes: want.changes, pin }));
 } catch (error) {
   die(error.message);
 }

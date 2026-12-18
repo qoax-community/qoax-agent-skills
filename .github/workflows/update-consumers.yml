@@ -23,7 +23,10 @@
 #
 # workflow_run always runs the workflow file of the default branch. The guard
 # also checks that the Release run was for this repository, from a push or a
-# manual run, and passed.
+# manual run, and passed. It does not check the branch of the Release run: a
+# Release run from a tag push has the tag as its branch, and this workflow
+# uses the files of main at github.sha in each case. The branch policy of the
+# environment skills-bot keeps the key on main.
 name: Update consumers
 
 on:
@@ -78,7 +81,8 @@ jobs:
           path: ${{ runner.temp }}/build
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 1
+          # "Re-run failed jobs" of publish needs the artifact of this run.
+          retention-days: 3
 
   publish:
     name: Open the pull requests
@@ -95,9 +99,13 @@ jobs:
       contents: read
     steps:
       # The same commit as the build job: github.sha. The scripts stop when
-      # the build is of another commit.
+      # the build is of another commit. The full history and the tags: the
+      # pin bump takes the highest vX.Y.Z tag of a commit in that history.
+      # This job must never restore an Actions cache: the build job, which
+      # runs third-party code, can write the cache of main.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

@@ -12,7 +12,9 @@
 #    README.md change, as regular files.
 # 4. The script writes the commit message, the title and the body from the
 #    staged upstream/sources.json, then lib/bot-pr.sh pushes the branch and
-#    opens or refreshes the pull request.
+#    opens or refreshes the pull request. When a person closed the last pull
+#    request of the bot for this version without a merge, the bot does not
+#    open it again.
 #
 # Usage: bash publish-mwg.sh --repo OWNER/NAME --version X.Y.Z
 #          [--branch NAME] [--gates-url URL] [--dry-run]
@@ -76,11 +78,16 @@ read -r old_version old_commit new_version new_commit published < <(node -e '
   const [a, b] = process.argv.slice(1).map((t) => JSON.parse(t)["modern-web-guidance"]);
   console.log([a.npm.version, a.commit, b.npm.version, b.commit, b.npm.published].join(" "));
 ' "$(git show "$bot_base_sha:upstream/sources.json")" "$(git show :upstream/sources.json)") || die "cannot read sources.json"
-[[ $new_version == "$version" && $new_commit =~ ^[0-9a-f]{40}$ && $old_commit =~ ^[0-9a-f]{40}$ ]] ||
-  die "sources.json does not have the version $version"
+[[ $new_version == "$version" && $new_commit =~ ^[0-9a-f]{40}$ && $old_commit =~ ^[0-9a-f]{40}$ &&
+  $old_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $published =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] ||
+  die "sources.json does not have the version $version, or has a bad value"
+if bot_declined "$version"; then
+  echo "A person closed the pull request of $version without a merge. The bot opens a new one for the next version."
+  exit 0
+fi
 up=GoogleChrome/modern-web-guidance
 title="chore: update modern-web-guidance to v$version"
-printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance and chrome-extensions skills from $up v$old_version to v$version (${new_commit:0:12}). The npm package passed the static gates of scripts/bump-mwg.mjs." | sed 's/ *$//')" >"$work/message"
+printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance and chrome-extensions skills from $up v$old_version to v$version (${new_commit:0:12}). The prepare job ran the static gates of scripts/bump-mwg.mjs on the npm package." | sed 's/ *$//')" >"$work/message"
 {
   echo "### Description"
   echo "Update \`modern-web-guidance\` and \`chrome-extensions\` from [v$old_version](https://github.com/$up/releases/tag/v$old_version) to [v$version](https://github.com/$up/releases/tag/v$version) (\`${new_commit:0:12}\`, [diff](https://github.com/$up/compare/${old_commit:0:12}...${new_commit:0:12})). npm published $version on ${published:0:10}."
@@ -102,10 +109,12 @@ printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance
   echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
   echo
   echo "### Validation"
-  echo "The prepare job, with no key, ran the static gates of \`scripts/bump-mwg.mjs\` on the npm package and \`self-test.sh\`. The job with the App key made the change again with \`bump-mwg.mjs --apply-only\`, which checks the 14-day age and that the version is newer than the pin, and ran \`check-repo.mjs\` and \`sync-upstream.mjs verify\`. CI runs the checks again on this pull request."
+  echo "The prepare job, with no key, ran the static gates of \`scripts/bump-mwg.mjs\` on the npm package and \`self-test.sh\`. The job with the App key did not run those gates again: it made the change again with \`bump-mwg.mjs --apply-only\`, which checks the 14-day age, that the version is newer than the pin and in the npm registry, and that the registry metadata has no dependencies and no scripts. Then it ran \`check-repo.mjs\` and \`sync-upstream.mjs verify\`. CI runs the checks again on this pull request."
   echo
   echo "### Additional Context / Visuals"
   echo "Made by \`scripts/publish-mwg.sh\`."
+  echo
+  bot_marker "$version"
 } >"$work/body.md"
 
 git switch -q -C "$branch" || die "git switch failed"

@@ -13,10 +13,16 @@
 //   of a former folder .claude/skills/NAME/ may go.
 // - skills-lock.json: byte for byte the lock that lib/skills.mjs makes from
 //   the base lock and SOURCE_DIR.
+// - For a lock entry whose skill SOURCE_DIR no longer has: only deletes of
+//   .agents/skills/NAME/..., .claude/skills/NAME and its old files.
 // - With --tag and --commit: each .github/workflows/*.yml or *.yaml file that
 //   bump-action-pin.mjs changes in a copy of the base files. The staged file
 //   must be that copy byte for byte, with the mode of the base, and each
-//   changed line must be a pin of SOURCE at COMMIT # TAG.
+//   changed line must be a pin line of SOURCE in the base (lib/pin.mjs), with
+//   only the pin moved to COMMIT # TAG.
+// Each staged file of an updated skill must have the attribute text unset
+// and no ident, filter or working-tree-encoding attribute, so that a fresh
+// clone has the same bytes and the lock check passes there too.
 // The diff runs with --no-renames, so a rename shows its source path too.
 // The working tree must equal the index, with no untracked or ignored file.
 // Then the lock check runs, local and against SOURCE_DIR.
@@ -31,6 +37,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pinLineRe, pinnedLine } from "./lib/pin.mjs";
 import { SOURCE_RE, expectedLock } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,6 +58,7 @@ if (!opt.root || !opt.sourceDir || !/^[0-9a-f]{40}$/.test(opt.base ?? "") || !SO
 }
 
 const problems = [];
+let expectedNames = 0;
 const bad = (message) => problems.push(message);
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" };
 const git = (...gitArgs) =>
@@ -61,6 +69,8 @@ const git = (...gitArgs) =>
     stdio: ["ignore", "pipe", "pipe"],
   });
 const zsplit = (buf) => buf.toString("utf-8").split("\0").filter((part) => part !== "");
+// Keeps empty fields; drops only the part after the last NUL.
+const zsplitAll = (buf) => buf.toString("utf-8").split("\0").slice(0, -1);
 const blob = (oid) => git("cat-file", "blob", oid);
 
 // "mode oid stage\tpath" from ls-files -s, "mode type oid\tpath" from ls-tree.
@@ -106,15 +116,17 @@ function expectedWorkflows(base) {
   return out;
 }
 
-// Each changed line must be a pin of the source at the commit of the tag.
+// Each changed line must be a pin line of the source (lib/pin.mjs) in the
+// base, and the same line with the pin at the commit of the tag.
 function onlyPinLines(before, after, path) {
   const a = before.toString("latin1").split("\n");
   const b = after.toString("latin1").split("\n");
   if (a.length !== b.length) return bad(`${path}: the pin change must not add or remove lines`);
-  const escaped = opt.source.replace(/[.\\]/g, "\\$&");
-  const pin = new RegExp(`^\\s*(-\\s+)?uses:\\s*["']?${escaped}@${opt.commit}["']?\\s+#\\s*${opt.tag.replace(/\./g, "\\.")}\\s*$`);
+  const pin = pinLineRe(opt.source);
   for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i] && !pin.test(b[i])) bad(`${path}: line ${i + 1} changes more than the pin`);
+    if (a[i] === b[i]) continue;
+    const match = pin.exec(a[i]);
+    if (!match || b[i] !== pinnedLine(match, opt.commit, opt.tag)) bad(`${path}: line ${i + 1} changes more than the pin`);
   }
 }
 
@@ -134,6 +146,8 @@ try {
   if (!baseLock) throw new Error("the base has no skills-lock.json");
   const lock = expectedLock(blob(baseLock.oid).toString("utf-8"), opt.source, opt.sourceDir);
   const names = new Set(lock.names);
+  const gone = new Set(lock.gone);
+  expectedNames = names.size;
   const workflows = expectedWorkflows(base);
 
   // Each changed path, with its status. --no-renames: a rename is D and A.
@@ -156,6 +170,8 @@ try {
     if (path === "skills-lock.json") {
       if (status !== "M" || entry.mode !== baseLock.mode) bad(`${path}: unexpected status ${status} or mode ${entry.mode}`);
       else if (blob(entry.oid).toString("utf-8") !== lock.text) bad(`${path}: is not the expected lock`);
+    } else if ((match = /^\.(?:agents|claude)\/skills\/([^/]+)(?:\/.+)?$/.exec(path)) && gone.has(match[1]) && status === "D") {
+      // A skill that the source no longer has: its folder, link and old files go.
     } else if ((match = /^\.agents\/skills\/([^/]+)\/.+$/.exec(path)) && names.has(match[1])) {
       // The whole folder is compared below.
     } else if ((match = /^\.claude\/skills\/([^/]+)$/.exec(path)) && names.has(match[1])) {
@@ -194,13 +210,39 @@ try {
     }
     if ([...index.keys()].some((path) => path.startsWith(`.claude/skills/${name}/`))) bad(`.claude/skills/${name}/: must not be a folder`);
   }
+  for (const name of gone) {
+    for (const prefix of [`.agents/skills/${name}/`, `.claude/skills/${name}/`]) {
+      if ([...index.keys()].some((path) => path.startsWith(prefix))) bad(`${prefix}: must go, the source no longer has ${name}`);
+    }
+    if (index.has(`.claude/skills/${name}`)) bad(`.claude/skills/${name}: must go, the source no longer has ${name}`);
+  }
   for (const [path, e] of index) if (e.mode === "160000" && !base.has(path)) bad(`${path}: a new submodule`);
+
+  // The attributes of each staged skill file, from the .gitattributes files
+  // in the index. With text unset, eol and core.autocrlf change nothing.
+  const skillFiles = [...index.keys()].filter((path) => names.has(path.split("/")[2]) && path.startsWith(".agents/skills/"));
+  if (skillFiles.length > 0) {
+    const out = zsplitAll(execFileSync("git", ["-c", "core.quotePath=false", "check-attr", "--cached", "-z", "--stdin", "text", "ident", "filter", "working-tree-encoding"], {
+      cwd: opt.root,
+      env,
+      input: `${skillFiles.join("\0")}\0`,
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    }));
+    if (out.length !== skillFiles.length * 4 * 3) throw new Error("cannot parse git check-attr");
+    for (let i = 0; i < out.length; i += 3) {
+      const [path, attr, value] = out.slice(i, i + 3);
+      const okValue = attr === "text" ? value === "unset" : value === "unspecified" || value === "unset";
+      if (!okValue) bad(`${path}: the attribute ${attr} is ${value}. Skill files need text unset and no ident, filter or working-tree-encoding ('/.agents/skills/** -text' in .gitattributes).`);
+    }
+  }
 } catch (error) {
   const detail = String(error.stderr || "").trim();
   bad(`the check failed: ${error.message}${detail && !error.message.includes(detail) ? `: ${detail}` : ""}`);
 }
 
-if (problems.length === 0) {
+// With no skill of the source left, there is no lock entry to check.
+if (problems.length === 0 && expectedNames > 0) {
   // Both lock checks read the working tree, which equals the index here.
   const lockCheck = (...extra) => {
     try {

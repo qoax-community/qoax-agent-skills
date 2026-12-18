@@ -6,6 +6,8 @@
 //   be in an --allow-dir.
 // - each added or changed path is a regular file, mode 100644 or 100755. A
 //   symbolic link, a submodule or a mode change on a file that stays fails.
+// - no path in an --allow-dir is a .gitattributes, .gitignore or .gitmodules
+//   file: such a file changes how git reads the other files.
 // - the working tree equals the index, with no untracked or ignored file.
 // The script fails when git fails.
 //
@@ -66,6 +68,7 @@ try {
     const [status, path] = [diff[i], diff[i + 1]];
     const allowed = opt.files.has(path) || opt.dirs.some((dir) => path.startsWith(dir));
     if (!allowed) problems.push(`${path}: may not change (status ${status})`);
+    else if (!opt.files.has(path) && /(^|\/)\.git(attributes|ignore|modules)$/.test(path)) problems.push(`${path}: may not change, it is a git control file`);
     else if (!["A", "M", "D"].includes(status)) problems.push(`${path}: unexpected status ${status}`);
     else if (status !== "D") {
       const mode = index.get(path);

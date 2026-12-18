@@ -49,7 +49,8 @@ export function folderHash(files) {
 }
 
 // The skillPath of a skill in the source checkout: exactly one
-// plugins/<plugin>/skills/<name>/SKILL.md.
+// plugins/<plugin>/skills/<name>/SKILL.md. null when the source no longer has
+// the skill.
 export function findSkill(sourceDir, name) {
   if (!NAME_RE.test(name)) throw new Error(`bad skill name: ${name}`);
   const found = [];
@@ -61,28 +62,32 @@ export function findSkill(sourceDir, name) {
       // Not in this plugin.
     }
   }
-  if (found.length !== 1) {
-    throw new Error(found.length ? `${name} is in more than one plugin` : `${name} is no longer in the source`);
-  }
-  return found[0];
+  if (found.length > 1) throw new Error(`${name} is in more than one plugin`);
+  return found[0] ?? null;
 }
 
 // The skill of the source for each name: its skillPath, its files and hash.
+// null when the source no longer has the skill.
 export function sourceSkill(sourceDir, name) {
   const skillPath = findSkill(sourceDir, name);
+  if (!skillPath) return null;
   const files = listFolder(join(sourceDir, dirname(skillPath)));
   return { skillPath, files, hash: folderHash(files) };
 }
 
 // The lock that an update must write. Only the entries of the source change,
-// and only skillPath and computedHash. The text is the base text when nothing
-// changed, so the format of the base stays.
+// and only skillPath and computedHash. An entry of a skill that the source no
+// longer has goes, with its folder and link (the names in `gone`). The text is
+// the base text when nothing changed. Else it is the lock as the skills CLI
+// writes it, JSON.stringify with 2 spaces: a field of an entry keeps its
+// value, but other formatting of the base text does not stay.
 export function expectedLock(baseText, source, sourceDir) {
   const lock = JSON.parse(baseText);
   if (!lock || typeof lock !== "object" || !lock.skills || typeof lock.skills !== "object") {
     throw new Error("skills-lock.json has no skills");
   }
   const names = [];
+  const gone = [];
   const changes = [];
   const skills = new Map();
   for (const [name, entry] of Object.entries(lock.skills)) {
@@ -91,6 +96,12 @@ export function expectedLock(baseText, source, sourceDir) {
     if (entry.sourceType !== "github") throw new Error(`the lock entry ${name} has the source type ${entry.sourceType}`);
     if (entry.ref) throw new Error(`the lock entry ${name} has a ref. The bot updates only entries without one.`);
     const skill = sourceSkill(sourceDir, name);
+    if (!skill) {
+      gone.push(name);
+      changes.push({ name, from: String(entry.computedHash ?? "none"), to: "removed" });
+      delete lock.skills[name];
+      continue;
+    }
     skills.set(name, skill);
     names.push(name);
     if (entry.computedHash !== skill.hash || entry.skillPath !== skill.skillPath) {
@@ -98,7 +109,7 @@ export function expectedLock(baseText, source, sourceDir) {
       lock.skills[name] = { ...entry, skillPath: skill.skillPath, computedHash: skill.hash };
     }
   }
-  if (names.length === 0) throw new Error(`no entry in skills-lock.json has the source ${source}`);
+  if (names.length === 0 && gone.length === 0) throw new Error(`no entry in skills-lock.json has the source ${source}`);
   const text = changes.length ? `${JSON.stringify(lock, null, 2)}\n` : baseText;
-  return { text, names, changes, skills };
+  return { text, names, gone, changes, skills };
 }

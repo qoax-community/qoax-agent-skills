@@ -16,6 +16,12 @@
 # person who wants the bot back closes the pull request and deletes the
 # branch. The bot never deletes a branch.
 #
+# Each body of the bot ends with a marker that names the update (bot_marker).
+# When the newest closed pull request of the bot on the branch has the marker
+# of the same update and no merge, and the branch of the bot is still there,
+# a person declined that update, and the bot does not open it again
+# (bot_declined). A person who deletes the branch gets the update again.
+#
 # Environment:
 #   GH_TOKEN        Token for git and gh, for this one repository.
 #   BOT_LOGIN       User login of the App, SLUG[bot]. Default: github-actions[bot].
@@ -77,8 +83,10 @@ bot_state() {
     [[ $author == "app/$bot_slug" || $author == "$bot_login" ]] ||
       bot_held="the open pull request #$bot_pr on the branch is not from the bot"
   fi
-  out=$(bot_git ls-remote origin "refs/heads/$bot_branch") || bot_die "cannot read the branch"
-  bot_remote_sha=$(cut -f1 <<<"$out")
+  # ls-remote matches the end of a ref name, so keep only the exact ref.
+  out=$(bot_git ls-remote --refs origin "refs/heads/$bot_branch") || bot_die "cannot read the branch"
+  bot_remote_sha=$(awk -F '\t' -v ref="refs/heads/$bot_branch" '$2 == ref { print $1 }' <<<"$out")
+  [[ -z $bot_remote_sha || $bot_remote_sha =~ ^[0-9a-f]{40}$ ]] || bot_die "cannot read the branch"
   if [[ -n $bot_remote_sha ]]; then
     bot_git fetch -q --no-tags origin "+refs/heads/$bot_branch:refs/remotes/origin/$bot_branch" ||
       bot_die "cannot fetch the branch"
@@ -98,6 +106,21 @@ bot_commit() {
     commit -q --no-verify -F "$message" "$@" || bot_die "git commit failed"
 }
 
+# bot_marker KEY: the last line of a body of the bot.
+bot_marker() { echo "<!-- skills-bot: $bot_branch $1 -->"; }
+
+# bot_declined KEY: true when no pull request of the bot is open, the branch
+# is there and its tip is the last push of the bot, and the newest closed
+# pull request of the bot on the branch has no merge and the marker of KEY.
+bot_declined() {
+  local body
+  [[ -z $bot_pr && -z $bot_held && -n $bot_remote_sha ]] || return 1
+  body=$(gh pr list --repo "$bot_repo" --head "$bot_branch" --state closed --json number,isCrossRepository,author,mergedAt,body \
+    --jq "[.[] | select((.isCrossRepository | not) and (.author.login == \"app/$bot_slug\" or .author.login == \"$bot_login\"))][0] // {} | select(.mergedAt == null) | .body // \"\"") ||
+    bot_die "cannot list the closed pull requests"
+  [[ $body == *"$(bot_marker "$1")"* ]]
+}
+
 # Pushes HEAD to the branch, unless the branch has the same tree on the same
 # base. Sets bot_pushed.
 bot_push() {
@@ -115,14 +138,17 @@ bot_push() {
   bot_pushed=true
 }
 
-# bot_pull_request TITLE BODY_FILE: opens the pull request or refreshes it.
-# Sets bot_outcome.
+# bot_pull_request TITLE BODY_FILE: opens the pull request, or refreshes its
+# title and body after a push. With no push, the open pull request stays as
+# it is, also a title or body that a person changed. Sets bot_outcome.
 bot_pull_request() {
   local title=$1 body=$2
-  if [[ -n $bot_pr ]]; then
+  if [[ -n $bot_pr && $bot_pushed != true ]]; then
+    bot_outcome=current
+  elif [[ -n $bot_pr ]]; then
     bot_gh_change pr edit "$bot_pr" --repo "$bot_repo" --title "$title" --body-file "$body" ||
       bot_die "cannot edit the pull request"
-    bot_outcome=$([[ $bot_pushed == true ]] && echo updated || echo current)
+    bot_outcome=updated
   else
     bot_gh_change pr create --repo "$bot_repo" --base "$bot_base" --head "$bot_branch" --title "$title" --body-file "$body" ||
       bot_die "cannot open the pull request. With GITHUB_TOKEN, turn on 'Allow GitHub Actions to create and approve pull requests' in Settings > Actions > General."
@@ -139,7 +165,7 @@ bot_pull_request() {
 bot_close_stale() {
   if [[ -n $bot_pr && -z $bot_held ]]; then
     bot_gh_change pr close "$bot_pr" --repo "$bot_repo" \
-      --comment "$bot_base already has the change of this pull request. The bot closed it and left the branch." ||
+      --comment "The default branch already has the change of this pull request. The bot closed it and left the branch." ||
       bot_die "cannot close the pull request"
     bot_outcome=closed
   else
