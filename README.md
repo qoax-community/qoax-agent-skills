@@ -702,10 +702,13 @@ B=repos/qoax-community/qoax-agent-skills-bot
 6. **Merge** pull request #18 of this repository. Close #16 and #17: #18
    has the parts of them that are still valid.
 7. **Make a release** of the merge commit, as "Releases" tells (the next
-   minor release, because `action.yml` has a new input). If the merge made
-   a commit other than the commit that `SCRIPTS_COMMIT` in the two
-   workflows of the bot repository names, open a pull request there that
-   moves `SCRIPTS_COMMIT` to the merge commit, and merge it.
+   minor release, because `action.yml` has a new input). Then merge the
+   workflows of the bot repository (its first pull request). If the merge
+   of step 6 made a commit other than the commit that `SCRIPTS_COMMIT` in
+   the two bot workflows names, first move `SCRIPTS_COMMIT` to the merge
+   commit in that pull request. The environment of step 1 must be there
+   before a bot workflow runs: a job that names a missing environment makes
+   it, with no branch policy.
 8. **Make the GitHub App** in the qoax-community organisation settings:
    - Name: `qoax-skills-bot`. Homepage URL: this repository.
    - Webhook: off.
