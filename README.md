@@ -475,7 +475,10 @@ that can write:
 2. "Publish" gets an App token that can write. `scripts/publish-pr.sh`
    applies each patch to a new clone and checks each path again. Only the
    skills of this repository, their links, `skills-lock.json` and the pin
-   lines may change. Then it pushes the branch and opens the pull request.
+   lines may change. Each new pin must be the commit of the latest release.
+   The job reads that release from the tags of this repository, not from
+   the patch, because `OWNER/REPO@SHA` also finds a commit that only a fork
+   has. Then it pushes the branch and opens the pull request.
 
 The token goes to git only in the environment of each git command, not into
 `.git/config` and not onto the command line. The workflow starts on
