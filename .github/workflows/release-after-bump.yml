@@ -1,12 +1,14 @@
 # After a push to main that changes the modern-web-guidance release in
-# upstream/sources.json, name the next patch release and print the commands
-# that make it. The job does not push the tag: the ruleset "Only admins
-# create release tags" lets only organisation admins make a v* tag, and
-# GitHub Actions cannot be a bypass actor of that ruleset. An App as bypass
-# actor would make the App key a key that can make release tags. So an
-# organisation admin makes the tag by hand. The tag starts "Release", and the
-# release starts "Update consumers". scripts/release-commands.sh refuses a
-# value that is not vX.Y.Z, because a person runs the printed commands.
+# upstream/sources.json, name the next patch release, print the commands
+# that make it, and open an issue "Make the release vX.Y.Z" with them, so
+# that the tag is not forgotten. The job does not push the tag: the ruleset
+# "Only admins create release tags" lets only organisation admins make a v*
+# tag, and GitHub Actions cannot be a bypass actor of that ruleset. An App as
+# bypass actor would make the App key a key that can make release tags. So an
+# organisation admin makes the tag by hand. The tag starts "Release". The
+# skills bot in qoax-community/qoax-agent-skills-bot finds the new tag and
+# opens the update pull requests. scripts/release-commands.sh refuses a value
+# that is not vX.Y.Z, because a person runs the printed commands.
 name: Release after a bump
 
 on:
@@ -21,16 +23,25 @@ concurrency:
   group: release-after-bump
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   tag:
     name: Name the next patch release
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Print the tag commands when the modern-web-guidance release changed
+      - name: Print the tag commands and open an issue when the modern-web-guidance release changed
         env:
           BEFORE: ${{ github.event.before }}
+          OPEN_ISSUE: "true"
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-commands.sh "$BEFORE"
