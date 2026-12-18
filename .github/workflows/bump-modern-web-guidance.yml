@@ -98,7 +98,7 @@ jobs:
         with:
           client-id: ${{ vars.SKILLS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.SKILLS_BOT_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ github.event.repository.name || 'qoax-agent-skills' }}
           permission-contents: ${{ inputs.dry-run && 'read' || 'write' }}
           permission-pull-requests: ${{ inputs.dry-run && 'read' || 'write' }}
       - name: Open or refresh the pull request
