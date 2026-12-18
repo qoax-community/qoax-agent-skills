@@ -9,10 +9,14 @@
 // comment is lower or missing. Pins by tag name or by branch stay as they are.
 //
 // Usage: node bump-action-pin.mjs [--root DIR] --source OWNER/REPO [--tag vX.Y.Z --commit SHA]
+//        node bump-action-pin.mjs --source OWNER/REPO --latest
 // Without --tag, the script reads the tags of https://github.com/OWNER/REPO.git
 // and takes the highest vX.Y.Z tag that is not a pre-release.
 // Output, only when a pin changed: lines from=vA.B.C, to=vX.Y.Z, commit=SHA
 // and one file=PATH line for each changed file.
+// --latest changes no file. It prints the lines to=vX.Y.Z and commit=SHA of
+// the latest release, so that publish-pr.sh can check a pin without trusting
+// the patch.
 // Exit status: 0 when done, 1 on an error, 2 on bad usage.
 
 import { execFileSync } from "node:child_process";
@@ -24,18 +28,20 @@ let root = process.cwd();
 let source = null;
 let tag = null;
 let commit = null;
+let latestOnly = false;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--root") root = args[++i];
   else if (arg === "--source") source = args[++i];
   else if (arg === "--tag") tag = args[++i];
   else if (arg === "--commit") commit = args[++i];
+  else if (arg === "--latest") latestOnly = true;
   else {
     console.error(`bump-action-pin: unknown argument: ${arg}`);
     process.exit(2);
   }
 }
-if (!source || !/^[\w.-]+\/[\w.-]+$/.test(source) || Boolean(tag) !== Boolean(commit)) {
+if (!source || !/^[\w.-]+\/[\w.-]+$/.test(source) || Boolean(tag) !== Boolean(commit) || (latestOnly && tag)) {
   console.error("bump-action-pin: give --source OWNER/REPO, and --tag with --commit or neither");
   process.exit(2);
 }
@@ -78,6 +84,11 @@ if (!tag) {
 if (!version(tag) || !/^[0-9a-f]{40}$/.test(commit)) {
   console.error(`bump-action-pin: bad release ${tag} ${commit}`);
   process.exit(2);
+}
+if (latestOnly) {
+  console.log(`to=${tag}`);
+  console.log(`commit=${commit}`);
+  process.exit(0);
 }
 
 const escaped = source.replace(/[.\\]/g, "\\$&");

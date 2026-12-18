@@ -62,7 +62,9 @@ if [[ \$1 == pr && \$2 == list ]]; then
 elif [[ \$1 == api ]]; then
   case "\$*" in
     *installation/token*) echo revoked >>"$work/revoked" ;;
-    *installation/repositories*) printf 'test/consumer\nother/repo\n' ;;
+    *installation/repositories*)
+      [[ -n \${FAIL_LIST:-} ]] && { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
+      printf 'test/consumer\nother/repo\n' ;;
     *repos/test/consumer/contents/skills-lock.json*) git -C "$work/origin.git" show main:skills-lock.json ;;
     *users/test-app*) echo 123 ;;
     *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -299,5 +301,28 @@ if GH_TOKEN=x bash "$here/scripts/update-consumers.sh" --owner test --publish "$
 fi
 grep -q "does not belong to test" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the other owner"; }
 ok "publish refuses a folder of another owner"
+
+# 15. publish refuses a pin that is not the commit of the latest release, also
+# when the comment names it. A commit of a fork is reachable the same way.
+rm -rf "$work/prep"
+git_q switch -q main
+git_q reset -q --hard origin/main
+GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --bump-pin --prepare "$work/prep" >"$work/run.log" 2>&1 ||
+  { cat "$work/run.log" >&2; fail "update-pr.sh --prepare failed"; }
+commit_c=$(git -C "$work/src" rev-parse v1.2.0^{commit})
+grep -qF "+      - uses: $source@$commit_c # v1.2.0" "$work/prep/patch" || fail "the patch does not move the pin to v1.2.0"
+sed -i.bak "s/^+\(.*\)@$commit_c # v1.2.0/+\1@$commit_a # v1.2.0/" "$work/prep/patch"
+if GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --bump-pin --publish "$work/prep" >"$work/run.log" 2>&1; then
+  fail "publish took a pin to a commit that is not the latest release"
+fi
+grep -q "to another commit than v1.2.0 ($commit_c)" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the pin"; }
+[[ -z $(git status --porcelain --untracked-files=all) ]] || fail "the refused pin left changes"
+ok "publish refuses a pin that is not the commit of the latest release"
+
+# 16. When GitHub does not list the repositories of the App, prepare fails.
+if FAIL_LIST=1 GH_TOKEN=x bash "$here/scripts/update-consumers.sh" --owner test --prepare "$work/updates-fail" >"$work/run.log" 2>&1; then
+  fail "prepare passed with no list of repositories"
+fi
+ok "prepare fails when the list of repositories fails"
 
 echo "$pass checks passed."

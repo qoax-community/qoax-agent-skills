@@ -61,8 +61,10 @@ consumers() {
   if ((${#only[@]})); then
     listing=$(printf '%s\n' "${only[@]}")
   else
-    # A failure here must fail the run, not give an empty list.
-    listing=$(gh api --paginate /installation/repositories --jq '.repositories[] | select(.archived | not) | .full_name')
+    # A failure here must fail the run, not give an empty list. The function
+    # runs in $(...), where bash turns off set -e, so return by hand.
+    listing=$(gh api --paginate /installation/repositories --jq '.repositories[] | select(.archived | not) | .full_name') ||
+      return 1
   fi
   for repo in $(sort <<<"$listing"); do
     [[ ${repo%%/*} == "$owner" && $repo != "$source" ]] || continue

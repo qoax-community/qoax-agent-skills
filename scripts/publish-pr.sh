@@ -22,7 +22,9 @@
 #                skills-lock.json, for the lock entries of that source. Then
 #                the lock check must pass after the change.
 #   --pin-of     lines `uses: OWNER/REPO@<commit> # vX.Y.Z` in
-#                .github/workflows/*.yml and *.yaml.
+#                .github/workflows/*.yml and *.yaml. Each new line must
+#                pin the commit of the latest release, which this script
+#                reads from the tags of OWNER/REPO.
 #   --allow      a path, or a folder when it ends in "/".
 #
 # The branch belongs to the bot. While the pull request is open and the
@@ -160,6 +162,23 @@ for path in "${paths[@]}"; do
   done
   [[ $ok == true ]] || die "the patch changes $path, which it may not change"
 done
+
+if ((${#pin_files[@]})); then
+  # Each new pin must be the latest release of the action. This script reads
+  # the release itself and does not trust the patch: OWNER/REPO@SHA also finds
+  # a commit that exists only in a fork of the repository.
+  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$pin_of" --latest) ||
+    die "cannot read the releases of $pin_of"
+  want_tag=$(sed -n 's/^to=//p' <<<"$latest")
+  want_commit=$(sed -n 's/^commit=//p' <<<"$latest")
+  for path in "${pin_files[@]}"; do
+    while IFS= read -r line; do
+      [[ $line =~ @([0-9a-f]{40})[\"\']?[[:space:]]+#[[:space:]]*(v[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$ &&
+        ${BASH_REMATCH[1]} == "$want_commit" && ${BASH_REMATCH[2]} == "$want_tag" ]] ||
+        die "the patch pins $pin_of in $path to another commit than $want_tag ($want_commit): ${line#+}"
+    done < <(git diff --cached -U0 -- "$path" | grep -E '^\+' | grep -vE '^\+\+\+ ')
+  done
+fi
 
 if [[ -n $skills_of ]]; then
   # The lock entries of other sources stay the same.
