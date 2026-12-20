@@ -784,7 +784,7 @@ jobs:
   x:
     steps:
       # - uses: $source@$commit_a # v1.0.0
-      - run: echo "uses: $source@$commit_a # v1.0.0"
+      - run: 'echo "uses: $source@$commit_a # v1.0.0"'
       - uses: $source@$commit_a # v1.0.0 pinned, see README
       - uses: ${source^^}@$commit_a # v1.0.0
       - uses: $source@$commit_a # v1.0.0$(printf '\r')
@@ -795,7 +795,7 @@ jobs:
   x:
     steps:
       # - uses: $source@$commit_a # v1.0.0
-      - run: echo "uses: $source@$commit_a # v1.0.0"
+      - run: 'echo "uses: $source@$commit_a # v1.0.0"'
       - uses: $source@$commit_c # v1.2.0 pinned, see README
       - uses: ${source^^}@$commit_c # v1.2.0
       - uses: $source@$commit_c # v1.2.0$(printf '\r')
@@ -805,10 +805,11 @@ cmp -s "$work/pin/want.yml" "$work/pin/.github/workflows/lines.yml" ||
 ok "bump-action-pin.mjs --latest names the release of main, and it moves only pin lines and no symbolic link"
 
 # 24b. The YAML structure: a uses: text inside a run: | block, a folded
-# scalar of another key, a quoted or a plain scalar over more lines, or a
-# with: value is no pin line. A step uses: after them, a list at the indent
-# of its key, and a job uses: move. A file whose YAML the reader does not
-# know stays, with a warning.
+# scalar of another key, a quoted scalar or a with: value is no pin line. A
+# step uses: after them, a list at the indent of its key, and a job uses:
+# move. A file outside the subset of YAML that the reader knows (a tab in
+# the indent, a quoted or a plain scalar over more lines) stays, with a
+# warning of the run. A file that does not name the source is not read.
 rm -f "$work/pin/.github/workflows/"*.yml
 cat >"$work/pin/.github/workflows/blocks.yml" <<YAML
 on: push
@@ -826,10 +827,7 @@ jobs:
           script: >-
             - uses: $source@$commit_a # v1.0.0
           uses: $source@$commit_a # v1.0.0
-      - run: "echo
-          uses: $source@$commit_a # v1.0.0"
-      - run: echo one
-          uses: $source@$commit_a # v1.0.0
+      - run: "echo uses: $source@$commit_a # v1.0.0"
       - uses: $source@$commit_a # v1.0.0
     env:
       uses: $source@$commit_a # v1.0.0
@@ -843,14 +841,31 @@ sed -e "/^      - uses:/s/$commit_a # v1.0.0/$commit_c # v1.2.0/" -e "/^    - us
   -e "/^    uses:/s/$commit_a # v1.0.0/$commit_c # v1.2.0/" "$work/pin/.github/workflows/blocks.yml" >"$work/pin/want.yml"
 printf 'jobs:\n\ta:\n  - uses: %s@%s # v1.0.0\n' "$source" "$commit_a" >"$work/pin/.github/workflows/tabs.yml"
 cp "$work/pin/.github/workflows/tabs.yml" "$work/pin/tabs-before.yml"
+cat >"$work/pin/.github/workflows/more-lines.yml" <<YAML
+jobs:
+  a:
+    steps:
+      - run: "echo
+          uses: $source@$commit_a # v1.0.0"
+      - run: echo one
+          uses: $source@$commit_a # v1.0.0
+      - uses: $source@$commit_a # v1.0.0
+YAML
+cp "$work/pin/.github/workflows/more-lines.yml" "$work/pin/more-lines-before.yml"
+printf 'jobs:\n\ta:\n  - uses: other/action@%s # v1.0.0\n' "$commit_a" >"$work/pin/.github/workflows/other.yml"
 node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >"$work/run.log" 2>&1 ||
   { show; fail "bump-action-pin failed on block scalars"; }
 cmp -s "$work/pin/want.yml" "$work/pin/.github/workflows/blocks.yml" ||
   { diff "$work/pin/want.yml" "$work/pin/.github/workflows/blocks.yml" >&2; fail "bump-action-pin moved a uses: text inside a scalar"; }
 [[ $(grep -c "$commit_c # v1.2.0" "$work/pin/want.yml") == 3 ]] || fail "the test expects three pin lines"
 cmp -s "$work/pin/tabs-before.yml" "$work/pin/.github/workflows/tabs.yml" || fail "bump-action-pin changed a file that it cannot read"
-grep -q "tabs.yml: cannot read the YAML structure" "$work/run.log" || { show; fail "no warning for a file that the reader does not know"; }
-ok "a uses: text inside a block, quoted or plain scalar stays; step and job pins move; an unknown YAML file stays"
+cmp -s "$work/pin/more-lines-before.yml" "$work/pin/.github/workflows/more-lines.yml" || fail "bump-action-pin changed a file with scalars over more lines"
+grep -q '^::warning title=Pin not moved::".github/workflows/tabs.yml": cannot read the YAML structure (line 2: a tab in the indent)' "$work/run.log" ||
+  { show; fail "no warning for a file that the reader does not know"; }
+grep -q '^::warning title=Pin not moved::".github/workflows/more-lines.yml": cannot read the YAML structure (line 4: a quoted scalar over more than one line)' "$work/run.log" ||
+  { show; fail "no warning for a quoted scalar over more lines"; }
+if grep -q "other.yml" "$work/run.log"; then show; fail "bump-action-pin read a file that does not name the source"; fi
+ok "a uses: text inside a block or quoted scalar stays; step and job pins move; a file outside the YAML subset stays, with a warning"
 
 # 25. The release rules of bump-mwg.mjs.
 # shellcheck disable=SC2016 # JavaScript, not shell.
@@ -912,7 +927,7 @@ jobs:
   lock:
     steps:
       # - uses: $source@$commit_b # v1.1.0
-      - run: echo "uses: $source@$commit_b # v1.1.0"
+      - run: 'echo "uses: $source@$commit_b # v1.1.0"'
       - uses: $source@$commit_b # v1.1.0 pinned, see README
       - uses: ${source^^}@$commit_b # v1.1.0
       - run: |
@@ -927,7 +942,7 @@ jobs:
   lock:
     steps:
       # - uses: $source@$commit_b # v1.1.0
-      - run: echo "uses: $source@$commit_b # v1.1.0"
+      - run: 'echo "uses: $source@$commit_b # v1.1.0"'
       - uses: $source@$commit_c # v1.2.0 pinned, see README
       - uses: ${source^^}@$commit_c # v1.2.0
       - run: |

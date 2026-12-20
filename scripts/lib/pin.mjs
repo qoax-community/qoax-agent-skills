@@ -12,24 +12,38 @@
 // A value such as 'OWNER/REPO@<40 hex> # vX.Y.Z', where the label is inside
 // the quotes, is no pin: the comment is part of the scalar, and a change of
 // the label could move or drop the closing quote.
-// usesLines() finds those keys with a small reader of the YAML block
-// structure. It knows block scalars (`run: |`, `script: >-`), quoted
-// scalars that go over more than one line, plain scalars that go on in more
-// indented lines, comments, and lists at the same indent as their key. A
-// line inside any scalar is never a pin line, also when its text starts
-// with `uses:`. For YAML that the reader does not know (a tab in the indent,
-// a flow collection over more than one line, a quote in a flow collection
-// that YAML parsers may read in two ways (see flow()), an explicit key, more
-// than one document) it throws, and the caller leaves that file as it is.
+//
+// usesLines() does not model YAML. It reads only a small subset of it, the
+// one that workflow files use, and throws for anything else, so that the
+// caller leaves that file as it is and reports it. The subset:
+// - block mappings and block lists, with each key or "- " at the indent of
+//   its mapping or list (a list may be at the indent of its key), and each
+//   key once in its mapping;
+// - keys that are plain, or quoted on one line ("..." with no backslash);
+// - values on the line of their key or "- ": a plain scalar that ends on its
+//   line, a quoted scalar that closes on its line, a flow collection ([...]
+//   or {...}) that closes on its line, or a block scalar (| or >, with an
+//   optional - or +, no indent digit), whose lines are all at least as far
+//   in as its first line;
+// - comments and blank lines.
+// It throws for: anchors (&), aliases (*), tags (!), merge keys (<<),
+// explicit keys (?), directives (%), document markers (--- and ...), a
+// plain scalar that goes on in the next line, a quoted scalar or a flow
+// collection over more than one line, a value on the line after its key, a
+// line that is not at the indent of a container that can take it, a tab in
+// the indent or in a key, a colon and a blank inside a plain value, a key
+// twice in a mapping, control characters, line breaks other than \n and
+// \r\n, and a byte order mark after the start. A line inside a block scalar
+// is never a pin line, also when its text starts with `uses:`.
 // OWNER/REPO matches without regard to case, as GitHub reads it. The text
 // after the version label stays. With no `#` comment, only blanks may follow
 // the commit. The comment needs a blank before its `#`, as in YAML.
 //
 // lineShapes() gives the shape of each line as the reader sees it: the
 // scalar or container that the line is in, its key and path, and the kind
-// of its value (plain, quoted and whether the quote closes on the line,
-// block scalar, flow collection, empty). A pin change must keep the shape
-// of every line, so the callers compare the shapes before and after.
+// of its value (plain, quoted, block scalar, flow collection, empty). A pin
+// change must keep the shape of every line, so the callers compare the
+// shapes before and after.
 
 // Marks a list entry in a path, so that no key (also not "-") is taken for it.
 const ITEM = Symbol("list entry");
@@ -40,9 +54,6 @@ export const version = (name) => {
   return match ? match.slice(1).map(Number) : null;
 };
 export const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-
-const KEY_RE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#\-?:,[\]{}&*!|>%@`][^#]*?|-[^\s#][^#]*?)[ ]*:(?=[ ]|$)/;
-const PROPS_RE = /^(?:[&!][^\s]*[ ]+)*(?:[&!][^\s]*)?[ ]*/;
 
 // The index of the closing quote of a scalar that starts at text[from], or -1
 // when the scalar goes on in the next line.
@@ -68,8 +79,44 @@ const onlyComment = (text) => /^(?:[ ]*|[ ]+#.*)$/.test(text);
 // reads the text again as UTF-8 first.
 const OTHER_BREAK = /\r(?!\n)|[\u0085\u2028\u2029]/;
 const BOM = /^(?:\ufeff|\u00ef\u00bb\u00bf)/;
+// Characters that YAML does not allow in a file (C0 and C1 controls but tab
+// and the line breaks, DEL), and the replacement character, which stands
+// for bytes that are not UTF-8.
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffd]/;
 
 const BLANK = (c) => c === " " || c === "\t";
+
+// The key at the start of T: { raw, name, end }, with end the index after
+// its colon, or null when T does not start with a key. A plain key holds no
+// # and no tab and does not start with an indicator; a quoted key closes on
+// its line and, in double quotes, has no escape. The colon needs a blank or
+// the end of the line after it. The scan is linear in the length of T.
+function keyOf(t) {
+  const colonAt = (k) => t[k] === ":" && (k + 1 === t.length || t[k + 1] === " ");
+  if (t[0] === '"' || t[0] === "'") {
+    const close = closingQuote(t, 1, t[0]);
+    if (close < 0) return null;
+    let k = close + 1;
+    while (t[k] === " ") k++;
+    if (!colonAt(k)) return null;
+    const raw = t.slice(0, close + 1);
+    if (t[0] === '"' && raw.includes("\\")) return null;
+    return { raw, name: t[0] === '"' ? raw.slice(1, -1) : raw.slice(1, -1).replaceAll("''", "'"), end: k + 1 };
+  }
+  const first = t[0];
+  if (first === undefined || BLANK(first) || "\"'#?:,[]{}&*!|>%@`".includes(first)) return null;
+  if (first === "-" && (t[1] === undefined || BLANK(t[1]) || t[1] === "#")) return null;
+  for (let k = 1; k < t.length; k++) {
+    if (t[k] === "#" || t[k] === "\t") return null;
+    if (colonAt(k)) {
+      let e = k;
+      while (t[e - 1] === " ") e--;
+      const raw = t.slice(0, e);
+      return { raw, name: raw, end: k + 1 };
+    }
+  }
+  return null;
+}
 
 // Checks a flow collection ([...] or {...}) that starts a value. It must end
 // on its line, and the reader follows its quoted scalars only where no YAML
@@ -80,8 +127,8 @@ const BLANK = (c) => c === " " || c === "\t";
 // - a colon right after a quoted scalar or a closing bracket with no blank
 //   after it ("a":b);
 // - # right after a quoted scalar or a bracket (a comment needs a blank
-//   before it), and a [, {, &, *, !, |, >, %, @, ` or ? at the start of a
-//   scalar where it is no bracket of a nested collection;
+//   before it), a [, {, &, *, !, |, >, %, @, ` or ? at the start of a
+//   scalar where it is no bracket of a nested collection, and a merge key;
 // - a bracket inside a plain scalar, two commas in a row, a closing bracket
 //   that has no opening one, and text after the collection.
 function flow(i, v) {
@@ -128,12 +175,28 @@ function flow(i, v) {
       } else if (state === "start") state = "plain";
     } else if (state === "start") {
       if (/[#&*!|>%@`?]/.test(c) || (c === "-" && (v[j + 1] === undefined || BLANK(v[j + 1])))) fail(`a ${c} at the start of a scalar of a flow collection`);
+      if (c === "<" && v[j + 1] === "<") fail("a merge key in a flow collection");
       state = "plain";
       comma = false;
     } else if (state === "after") fail("text after a quoted scalar or a bracket in a flow collection");
     // A plain scalar goes on: letters, blanks, and # or a colon with no blank.
   }
   if (depth !== 0) fail("a flow collection over more than one line");
+}
+
+// Checks a plain value: it must not start with an indicator, and up to its
+// comment (a # after a blank) it must not hold a colon before a blank or
+// the end, which YAML reads as a key.
+function plainValue(i, v) {
+  const fail = (why) => {
+    throw new Error(`line ${i + 1}: ${why}`);
+  };
+  if ("&*!".includes(v[0])) fail("an anchor, an alias or a tag");
+  if ("%@`,]}".includes(v[0]) || ("-?:".includes(v[0]) && (v[1] === undefined || BLANK(v[1])))) fail(`a value that starts with ${v[0]}`);
+  for (let k = 0; k < v.length; k++) {
+    if (v[k] === "#" && k > 0 && BLANK(v[k - 1])) return;
+    if (v[k] === ":" && (k + 1 === v.length || BLANK(v[k + 1]))) fail("a colon and a blank inside a plain value");
+  }
 }
 
 // Returns a Set with the 0-based index of each line that holds the `uses:`
@@ -157,41 +220,41 @@ function read(text) {
   const other = OTHER_BREAK.exec(decoded);
   if (other) throw new Error(`line ${decoded.slice(0, other.index).split("\n").length}: a line break that is not \\n or \\r\\n`);
   if (decoded.includes("\ufeff")) throw new Error("a byte order mark after the start");
+  const control = CONTROL.exec(decoded);
+  if (control) throw new Error(`line ${decoded.slice(0, control.index).split("\n").length}: a control character or a byte that is not UTF-8`);
   const lines = body.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const found = new Set();
   const shape = lines.map(() => "");
   let parts = []; // the shape of the line that node() reads
-  const stack = []; // {col, type: "map"|"seq", path, key, open}
-  let block = null; // a block scalar: lines with more indent than col, or blank, are its text
-  let quote = null; // a quoted scalar that goes on: '"' or "'"
-  let plain = null; // a plain scalar: lines with more indent than col go on with it
-  let documents = 0;
+  const stack = []; // {col, type: "map"|"seq", path, key, keys, open}
+  // A block scalar: its key or "- " is at col; indent is the indent of its
+  // first line with text, blank the most blanks of a line before that one.
+  let block = null;
   const fail = (i, why) => {
     throw new Error(`line ${i + 1}: ${why}`);
   };
 
   // The value after a key or a "- " at column col, from text. Returns true
   // when the value is empty, so that a child node follows.
-  const value = (i, text, col) => {
-    let v = text.replace(PROPS_RE, "");
-    if (v === "" || v.startsWith("#")) {
+  const value = (i, v, col) => {
+    if (v === "" || /^#/.test(v)) {
       parts.push("empty");
       return true;
     }
-    if (/^[|>]/.test(v)) {
-      if (!/^[|>][1-9+-]{0,2}[ ]*(#.*)?$/.test(v)) fail(i, "a bad block scalar header");
-      block = { col };
+    if (v[0] === "|" || v[0] === ">") {
+      if (!/^[|>][+-]?(?:[ ]+#.*)?[ ]*$/.test(v)) fail(i, "a block scalar header with an indent digit or text after it");
+      block = { col, indent: null, blank: 0 };
       parts.push("block");
     } else if (v[0] === '"' || v[0] === "'") {
       const end = closingQuote(v, 1, v[0]);
-      if (end < 0) quote = v[0];
-      else if (!onlyComment(v.slice(end + 1))) fail(i, "text after a quoted scalar");
-      parts.push(`quoted ${v[0]}${end < 0 ? " open" : ""}`);
+      if (end < 0) fail(i, "a quoted scalar over more than one line");
+      if (!onlyComment(v.slice(end + 1))) fail(i, "text after a quoted scalar");
+      parts.push(`quoted ${v[0]}`);
     } else if (v[0] === "[" || v[0] === "{") {
       flow(i, v);
       parts.push("flow");
     } else {
-      plain = { col };
+      plainValue(i, v);
       parts.push("plain");
     }
     return false;
@@ -221,33 +284,40 @@ function read(text) {
         parts.push("empty");
         return;
       }
-      if (/^-([ ]|$)/.test(after) || KEY_RE.test(after)) {
+      if (/^-([ ]|$)/.test(after) || keyOf(after)) {
+        // The entry is the list or mapping that starts here. Once it is
+        // read, the entry has its value: a line between the "- " and that
+        // node is no part of it.
         seq.open = true;
-        return node(i, inner, after, seq);
+        node(i, inner, after, seq);
+        seq.open = false;
+        return;
       }
       value(i, after, col);
       return;
     }
-    const key = KEY_RE.exec(t);
+    const key = keyOf(t);
     if (!key) {
       if (/^[?]([ ]|$)/.test(t)) fail(i, "an explicit key");
-      if (/^[&!]/.test(t)) fail(i, "a property on a key");
+      if (/^[&!*]/.test(t)) fail(i, "an anchor, an alias or a tag");
+      if (/^%/.test(t)) fail(i, "a directive");
       fail(i, "a line that is not a key or a list entry");
     }
     let map;
     if (top && top.col === col && top.type === "map") map = top;
     else if (!top || top.col < col) {
       if (top && !top.open) fail(i, "a mapping where a value is already set");
-      map = { col, type: "map", path: top ? [...top.path, top.type === "map" ? top.key : ITEM] : [], open: false };
+      map = { col, type: "map", path: top ? [...top.path, top.type === "map" ? top.key : ITEM] : [], keys: new Set(), open: false };
       if (top) top.open = false;
       stack.push(map);
     } else fail(i, "a key at the indent of a list");
-    let name = key[1];
-    if (name[0] === '"') name = JSON.parse(name);
-    else if (name[0] === "'") name = name.slice(1, -1).replaceAll("''", "'");
+    const name = key.name;
+    if (name === "<<") fail(i, "a merge key");
+    if (map.keys.has(name)) fail(i, `the key ${JSON.stringify(name)} twice in a mapping`);
+    map.keys.add(name);
     map.key = name;
     parts.push(`${pathText([...map.path, name])} @${col}`);
-    const rest = t.slice(key[0].length);
+    const rest = t.slice(key.end).replace(/^[ ]+/, "");
     map.open = value(i, rest, col);
     const p = map.path;
     // Only jobs.<id>.steps holds steps, and only jobs.<id> is a job: a
@@ -255,7 +325,7 @@ function read(text) {
     // so is a jobs: list.
     const isJob = p.length === 2 && p[0] === "jobs" && p[1] !== ITEM;
     const isStep = p.length === 4 && p[0] === "jobs" && p[1] !== ITEM && p[2] === "steps" && p[3] === ITEM;
-    if (name === "uses" && key[1] === "uses" && !map.open && (isStep || isJob)) {
+    if (name === "uses" && key.raw === "uses" && !map.open && (isStep || isJob)) {
       found.add(i);
       parts.push("pin");
     }
@@ -263,38 +333,28 @@ function read(text) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (quote) {
-      const end = closingQuote(line, 0, quote);
-      shape[i] = `in ${quote}${end < 0 ? "" : " end"}`;
-      if (end < 0) continue;
-      quote = null;
-      if (!onlyComment(line.slice(end + 1))) fail(i, "text after a quoted scalar");
-      continue;
-    }
     const indent = /^[ ]*/.exec(line)[0].length;
     const body = line.slice(indent);
     if (block) {
-      shape[i] = "in block";
-      if (body === "" || indent > block.col) continue;
-      shape[i] = "";
+      if (body === "") {
+        shape[i] = "in block";
+        if (block.indent === null) block.blank = Math.max(block.blank, indent);
+        continue;
+      }
+      if (indent > block.col) {
+        shape[i] = "in block";
+        if (block.indent === null) {
+          block.indent = indent;
+          if (block.blank > indent) fail(i, "a blank line in a block scalar with more blanks than its first line");
+        } else if (indent < block.indent) fail(i, "a line of a block scalar with less indent than its first line");
+        continue;
+      }
       block = null;
     }
     if (body === "" || body.startsWith("#")) continue;
     if (body[0] === "\t") fail(i, "a tab in the indent");
-    if (plain) {
-      shape[i] = "in plain";
-      if (indent > plain.col) continue;
-      shape[i] = "";
-      plain = null;
-    }
-    if (indent === 0 && /^(---|\.\.\.)([ ]|$)/.test(body)) {
-      if (body.startsWith("---") && ++documents > 1) fail(i, "more than one document");
-      if (stack.length) fail(i, "a document marker after the content");
-      const after = body.slice(3).trimStart();
-      if (after !== "" && !after.startsWith("#")) fail(i, "content after a document marker");
-      shape[i] = body.slice(0, 3);
-      continue;
-    }
+    if (indent === 0 && /^(---|\.\.\.)([ \t]|$)/.test(body)) fail(i, "a document marker");
+    if (indent === 0 && body[0] === "%") fail(i, "a directive");
     // Close each container that is more indented than this line. A list at
     // the indent of its key closes before the next key of that mapping.
     while (stack.length && stack[stack.length - 1].col > indent) stack.pop();
@@ -307,7 +367,6 @@ function read(text) {
     node(i, indent, body, top);
     shape[i] = parts.join(" ");
   }
-  if (quote) fail(lines.length - 1, "a quoted scalar that does not end");
   return { found, shape };
 }
 
@@ -324,6 +383,25 @@ export function parsePin(line, source) {
   const match = re.exec(line);
   if (!match) return null;
   return { head: match[1], commit: match[3], quote: match[2], label: match[4], rest: match[4] === undefined ? match[6] : match[5] };
+}
+
+// True when the pin at line I of LINES (split at \n) has no label and a
+// later line with text, past blank and comment lines, is further in than
+// its "- " and not at the indent of its uses: key. YAML reads that line as
+// more text of the plain value of the pin, so " # vX" at the end of the pin
+// line would cut the value there. The callers refuse such a pin.
+export function pinGoesOn(lines, i) {
+  const head = /^([ ]*)(?:-[ ]+)?/.exec(lines[i]);
+  const dash = head[1].length;
+  const key = head[0].length;
+  for (let j = i + 1; j < lines.length; j++) {
+    const line = lines[j].endsWith("\r") ? lines[j].slice(0, -1) : lines[j];
+    const indent = /^[ ]*/.exec(line)[0].length;
+    const body = line.slice(indent);
+    if (body === "" || body[0] === "#") continue;
+    return body[0] === "\t" || indent > key || (indent > dash && indent < key);
+  }
+  return false;
 }
 
 // The line of a parsePin result with the pin at COMMIT # TAG. A \r at the

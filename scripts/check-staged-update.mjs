@@ -21,7 +21,9 @@
 //   must be that copy byte for byte, with the mode of the base, and each
 //   changed line must be a pin line of SOURCE in the base (lib/pin.mjs), with
 //   only the pin moved to COMMIT # TAG, and each line must keep its shape
-//   (lib/pin.mjs lineShapes()): the same scalars and containers.
+//   (lib/pin.mjs lineShapes()): the same scalars and containers. A pin with
+//   no label whose value goes on in the next line (lib/pin.mjs pinGoesOn())
+//   must not move.
 // Each staged file of an updated skill must have the attribute text unset
 // and no ident, filter or working-tree-encoding attribute, so that a fresh
 // clone has the same bytes and the lock check passes there too.
@@ -40,7 +42,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lineShapes, parsePin, pinnedLine, usesLines } from "./lib/pin.mjs";
+import { lineShapes, parsePin, pinGoesOn, pinnedLine, usesLines } from "./lib/pin.mjs";
 import { SOURCE_RE, expectedLock, sourceTree } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -107,9 +109,16 @@ function expectedWorkflows(base) {
     mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
     const files = [...base].filter(([path, e]) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path) && /^1006[0-9]{2}$/.test(e.mode));
     for (const [path, e] of files) writeFileSync(join(dir, path), blob(e.oid));
-    execFileSync(process.execPath, [join(here, "bump-action-pin.mjs"), "--root", dir, "--source", opt.source, "--tag", opt.tag, "--commit", opt.commit], {
-      stdio: ["ignore", "ignore", "inherit"],
-    });
+    // apply-update.mjs already showed the warnings of the bump for files
+    // that it leaves as they are; show its errors only.
+    try {
+      execFileSync(process.execPath, [join(here, "bump-action-pin.mjs"), "--root", dir, "--source", opt.source, "--tag", opt.tag, "--commit", opt.commit], {
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+    } catch (error) {
+      process.stderr.write(String(error.stderr ?? ""));
+      throw error;
+    }
     for (const [path, e] of files) {
       const next = readFileSync(join(dir, path));
       if (!next.equals(blob(e.oid))) out.set(path, next);
@@ -138,6 +147,7 @@ function onlyPinLines(before, after, path) {
     if (a[i] === b[i]) continue;
     const pin = pins.has(i) ? parsePin(a[i], opt.source) : null;
     if (!pin || b[i] !== pinnedLine(pin, opt.commit, opt.tag)) bad(`${path}: line ${i + 1} changes more than the pin`);
+    else if (pin.label === undefined && pinGoesOn(a, i)) bad(`${path}: line ${i + 1} is a pin with no label whose value goes on in the next line`);
   }
   let shapes;
   try {

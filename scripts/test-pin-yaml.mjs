@@ -16,8 +16,14 @@
 //   it is.
 // Each case says what the reader must do: "read" or "refuse", and for some
 // cases how many uses values the pin change must move.
-// A last check reads lineShapes() of lib/pin.mjs: a pin change that drops a
-// closing quote must change the shape of the lines.
+// The cases of round 6 check the subset of YAML that lib/pin.mjs reads:
+// anything outside it makes the reader refuse the whole file. Each case
+// that the check of the fifth repair found (N01-N04, N36, N37, N43-N45)
+// failed on e4b3a02. The last checks read lineShapes() of lib/pin.mjs (a
+// pin change that drops a closing quote must change the shape of the
+// lines), pinGoesOn() (a pin with no label whose value goes on), the time
+// that the reader takes for long lines, and the template of this repository
+// with commit pins, the shape of the workflow of each consumer.
 //
 // Usage: YAML_DIR=DIR node test-pin-yaml.mjs [FILE...]
 // DIR has node_modules/yaml (npm ci in a copy of scripts/yaml-check).
@@ -50,8 +56,9 @@ const cases = [
   ["CRLF", "read", `on: push\r\njobs:\r\n  x:\r\n    steps:\r\n      - uses: ${pin}\r\n`],
   ["uses: in a run: block", "read", `jobs:\n  x:\n    steps:\n      - run: |\n          uses: ${pin}\n`],
   ["quoted flow items", "read", `jobs:\n  x:\n    runs-on: [ 'a''b', "c,d", e ]\n    env: { A: 'x', "B": "y: z" }\n    steps:\n      - uses: ${pin}\n`],
-  ["block, quoted and plain scalars", "read",
-    `jobs:\n  a:\n    steps:\n      - run: |\n          uses: ${pin}\n        shell: bash\n      - with:\n          script: >-\n            - uses: ${pin}\n      - run: "echo\n          uses: ${pin}"\n      - uses: ${pin}\n    env:\n      uses: ${pin}\n  b:\n    steps:\n    - uses: ${pin}\n  c:\n    uses: ${pin}\n`],
+  ["block scalars", "read",
+    `jobs:\n  a:\n    steps:\n      - run: |\n          uses: ${pin}\n        shell: bash\n      - with:\n          script: >-\n            - uses: ${pin}\n      - run: "echo uses: ${pin}"\n      - uses: ${pin}\n    env:\n      uses: ${pin}\n  b:\n    steps:\n    - uses: ${pin}\n  c:\n    uses: ${pin}\n`, 3],
+  ["quoted scalar over more lines", "refuse", `jobs:\n  a:\n    steps:\n      - run: "echo\n          uses: ${pin}"\n      - uses: ${pin}\n`],
   ["lone CR", "refuse", `jobs:\n  x:\n    steps:\n      - run: echo hi\r    name: |\n      - uses: ${pin}\n`],
   ["NEL", "refuse", `jobs:\n  x:\n    steps:\n      - run: echo hi\u0085    name: |\n      - uses: ${pin}\n`],
   ["LS", "refuse", `jobs:\n  x:\n    steps:\n      - run: echo hi\u2028    name: |\n      - uses: ${pin}\n`],
@@ -93,7 +100,7 @@ const cases = [
   ["quote in the comment of a plain pin", "read", `${job}    steps:\n      - uses: ${source}@${old} # v1.0.0'\n        with:\n          a: b\n        # '\n`, 1],
   ["# right after the closing quote of a pin", "refuse", `${job}    steps:\n      - uses: '${source}@${old}'# v1.0.0\n`],
   ["# glued to the commit of a plain pin", "read", `${job}    steps:\n      - uses: ${source}@${old}#v1.0.0\n`, 0],
-  ["quoted pin that goes on in the next line", "read", `${job}    steps:\n      - uses: '${source}@${old}\n          ' # v1.0.0\n      - run: echo\n`, 0],
+  ["quoted pin that goes on in the next line", "refuse", `${job}    steps:\n      - uses: '${source}@${old}\n          ' # v1.0.0\n      - run: echo\n`],
   // Round 5, more cases around the path of steps.
   ["top-level steps list", "read", `on: push\nsteps:\n  - uses: ${pin}\njobs:\n  x:\n    steps:\n      - uses: ${pin}\n`, 1],
   ["steps under the with: of a step", "read", `${job}    steps:\n      - uses: actions/x@${old} # v1.0.0\n        with:\n          steps:\n            - uses: ${pin}\n`, 0],
@@ -103,6 +110,49 @@ const cases = [
   ["jobs as a list", "read", `on: push\njobs:\n  - steps:\n      - uses: ${pin}\n  - uses: ${pin}\n`, 0],
   ["jobs not at the top", "read", `on: push\nx:\n  jobs:\n    y:\n      uses: ${pin}\n      steps:\n        - uses: ${pin}\n`, 0],
   ["jobs named steps, uses and -", "read", `on: push\njobs:\n  steps:\n    steps:\n      - uses: ${pin}\n  uses:\n    uses: ${pin}\n  "-":\n    steps:\n    - uses: ${pin}\n`, 3],
+  // Round 6: the cases of the check of the fifth repair. A pin with no
+  // label whose plain value goes on in the next line: " # v2.0.0" at the
+  // end of the line cut the value.
+  ["N01 pin with no label, value goes on", "refuse", `${job}    steps:\n      - uses: ${source}@${old}\n          more\n      - run: echo\n`],
+  ["N02 N01 with CRLF", "refuse", `${job}    steps:\n      - uses: ${source}@${old}\n          more\n`.replaceAll("\n", "\r\n")],
+  ["N03 job pin with no label, value goes on", "refuse", `on: push\njobs:\n  x:\n    uses: ${source}@${old}\n      tail\n`],
+  ["N04 pin with no label, blank line, then more value", "refuse", `${job}    steps:\n      - uses: ${source}@${old}\n\n          - x\n`],
+  ["N36 pin with no label, value goes on with a key-like text", "refuse", `${job}    steps:\n      - uses: ${source}@${old}\n          x\n        with:\n          a: b\n`],
+  // An anchor or a tag before a quote: the reader took the quoted scalar
+  // for a property and read a uses: line inside the scalar as a pin.
+  ["N37 anchor alone, quoted scalar in the next line", "refuse", `${job}    steps:\n      - name: &n\n          'x\n      - uses: ${pin}\n      - run: y'\n`],
+  ["N43 anchor and a quote that spans the pin", "refuse", `${job}    steps:\n      - name: &n 'x\n      - uses: ${pin}\n      - run: y'\n`],
+  ["N44 tag and a double quote that spans the pin", "refuse", `${job}    steps:\n      - name: !!str "x\n      - uses: ${pin}\n      - run: y"\n`],
+  ["N45 tag alone, double quote in the next line", "refuse", `${job}    steps:\n      - name: !!str\n          "x\n      - uses: ${pin}\n      - run: y"\n`],
+  // Round 6: the rest of the subset. Each of these makes the reader refuse
+  // the file.
+  ["anchor on a value", "refuse", `${job}    steps:\n      - name: &n a\n      - uses: ${pin}\n`],
+  ["anchor on steps and an alias", "refuse", `on: push\njobs:\n  x:\n    steps: &s\n      - uses: ${pin}\n  y:\n    steps: *s\n`],
+  ["alias as a list entry", "refuse", `x: &a b\n${job}    steps:\n      - *a\n      - uses: ${pin}\n`],
+  ["tag on a list entry", "refuse", `${job}    steps:\n      - !!map\n        uses: ${pin}\n`],
+  ["tag on a block scalar", "refuse", `${job}    steps:\n      - run: !!str |\n          echo\n      - uses: ${pin}\n`],
+  ["merge key", "refuse", `x: {}\n${job}    steps:\n      - <<: {}\n        uses: ${pin}\n`],
+  ["merge key in a flow mapping", "refuse", `${job}    env: {<<: {}}\n    steps:\n      - uses: ${pin}\n`],
+  ["explicit key", "refuse", `${job}    steps:\n      - ? uses\n        : ${pin}\n`],
+  ["directive", "refuse", `%YAML 1.2\n---\n${job}    steps:\n      - uses: ${pin}\n`],
+  ["document start", "refuse", `--- # c\n${job}    steps:\n      - uses: ${pin}\n`],
+  ["document end", "refuse", `${job}    steps:\n      - uses: ${pin}\n...\n`],
+  ["plain scalar over more lines", "refuse", `${job}    steps:\n      - run: echo one\n          two\n      - uses: ${pin}\n`],
+  ["plain scalar that goes on after a comment line", "refuse", `${job}    steps:\n      - run: echo one\n        # c\n          two\n      - uses: ${pin}\n`],
+  ["value in the line after its key", "refuse", `${job}    steps:\n      - uses:\n          ${pin}\n`],
+  ["line between a list entry and its mapping", "refuse", `${job}    steps:\n      - run: echo\n       x: y\n      - uses: ${pin}\n`],
+  ["block scalar with an indent digit", "refuse", `${job}    steps:\n      - run: |2\n          echo\n      - uses: ${pin}\n`],
+  ["block scalar line with less indent than its first line", "refuse", `${job}    steps:\n      - run: |\n            echo\n          uses: ${pin}\n      - uses: ${pin}\n`],
+  ["block scalar comment with less indent than its first line", "refuse", `${job}    steps:\n      - run: |\n            echo\n          # c\n            uses: ${pin}\n      - uses: ${pin}\n`],
+  ["blank line in a block scalar with more blanks than its first line", "refuse", `${job}    steps:\n      - run: |\n              \n          echo\n      - uses: ${pin}\n`],
+  ["key twice in a mapping", "refuse", `${job}    steps:\n      - uses: ${pin}\n    steps:\n      - run: echo\n`],
+  ["same key quoted and plain", "refuse", `${job}    steps:\n      - uses: ${pin}\n    'steps':\n      - run: echo\n`],
+  ["colon and blank in a plain value", "refuse", `${job}    steps:\n      - run: echo a: b\n      - uses: ${pin}\n`],
+  ["list entry as a value", "refuse", `${job}    steps: - uses: ${pin}\n`],
+  ["tab after the colon of a key", "refuse", `${job}    steps:\n      - uses:\t${pin}\n`],
+  ["control character", "refuse", `${job}    steps:\n      - run: echo \u0007\n      - uses: ${pin}\n`],
+  ["double-quoted key with an escape", "refuse", `${job}    steps:\n      - "\\x75ses": ${pin}\n`],
+  ["one-line quoted, flow and block values", "read", `${job}    env: { A: 'x', "B": "y: z" }\n    steps:\n      - name: 'a # b'\n        run: >-\n          echo\n\n          uses: ${pin}\n      - uses: ${pin} # more text\n      - run: echo "${source}"  # it's\n`, 1],
 ];
 
 // Lines (0-based) of the uses: keys of steps and jobs, as the parser reads
@@ -209,6 +259,43 @@ for (const [name, want, text, moves] of cases) check(name, Buffer.from(text, "ut
   else if (!same(shapes(before), shapes(good))) bad(name, "a pin change that keeps the quotes changed the shape");
   else if (same(shapes(before), shapes(broken))) bad(name, "a change that drops the closing quote kept the shape");
   else console.log(`ok   ${name}`);
+}
+// A pin with no label whose value goes on in the next line: the bump and
+// check-staged-update.mjs refuse it also where the reader would read it.
+{
+  const name = "pinGoesOn() sees a value that goes on";
+  const lines = [`      - uses: ${source}@${old}`, "", "        # c", "          more", `      - uses: ${source}@${old}`, "        with:", `    uses: ${source}@${old}`, "     x", `      - uses: ${source}@${old}`, "       x"];
+  // The pins at lines 0, 4, 6 and 8: the value of 0 goes on past a blank
+  // and a comment line, 4 has a key after it, 6 and 8 a line further in.
+  const want = { 0: true, 4: false, 6: true, 8: true };
+  const got = typeof pinReader.pinGoesOn === "function" && Object.keys(want).map((i) => pinReader.pinGoesOn(lines, Number(i)));
+  if (!got) bad(name, "lib/pin.mjs has no pinGoesOn()");
+  else if (got.join() !== Object.values(want).join()) bad(name, `got ${got.join()}`);
+  else console.log(`ok   ${name}`);
+}
+// The reader takes linear time: a long line with no colon took seconds
+// before round 6.
+{
+  const name = "long lines";
+  const start = Date.now();
+  for (const line of [`    a${" ".repeat(100000)}b`, `    a${" x".repeat(100000)}: v`, `    k: ${"a:".repeat(100000)}`, `    k: [${"'a', ".repeat(50000)}b]`]) {
+    try {
+      usesLines(`on: push\njobs:\n  x:\n${line}\n`);
+    } catch {
+      // Refused is fine; only the time counts.
+    }
+  }
+  const ms = Date.now() - start;
+  if (ms > 1000) bad(name, `the reader took ${ms} ms`);
+  else console.log(`ok   ${name}: ${ms} ms`);
+}
+// The workflow of each consumer is templates/agent-skills.yml with commit
+// pins: the reader must read it and the bump must move both pins.
+{
+  const template = readFileSync(join(here, "..", "templates", "agent-skills.yml"), "utf-8");
+  const pinned = template.replaceAll(`${source}@v1.0.0`, `${source}@${old} # v1.0.0`);
+  if (pinned === template) bad("template with commit pins", "templates/agent-skills.yml has no pin at v1.0.0");
+  else check("template with commit pins", Buffer.from(pinned, "utf-8"), "read", 2);
 }
 for (const file of process.argv.slice(2)) check(file, readFileSync(file), "read");
 if (failed) {

@@ -474,12 +474,22 @@ In each consumer, the pull request does these things:
   under `strategy.matrix`, `container` or `with:`. A value in quotes
   moves only when the quote closes right after the commit
   (`'OWNER/REPO@SHA' # vX.Y.Z`); a value with the version inside the
-  quotes stays. Text after the version in the comment stays. A workflow file whose YAML the bot cannot
-  read stays as it is, with a warning: a tab in the indent, a flow
-  collection over more lines, a quote inside a plain scalar of a flow
-  collection, a line break other than `\n` or `\r\n` (a lone `\r`, NEL, LS
-  or PS, which the runner may read as a line break), a `#` right after a
-  closing quote, or a byte order mark after the start. CI checks the reader against a YAML parser
+  quotes stays. Text after the version in the comment stays. The bot
+  reads only a small subset of YAML, the one that workflow files use:
+  block mappings and lists, one-line values (plain, quoted or a flow
+  collection), block scalars (`|` or `>` with no indent digit), comments
+  and blank lines. A workflow file that names this action but has YAML
+  outside that subset stays as it is, and the run shows a warning that
+  names it, so that a person moves its pin by hand: an anchor, alias, tag
+  or merge key, an explicit key, a directive or a document marker, a plain
+  scalar that goes on in the next line, a quoted scalar or a flow
+  collection over more lines, a value in the line after its key, a key
+  twice in a mapping, a tab in the indent, a quote inside a plain scalar
+  of a flow collection, a `#` right after a closing quote, a control
+  character, a line break other than `\n` or `\r\n` (a lone `\r`, NEL,
+  LS or PS, which the runner may read as a line break), or a byte order
+  mark after the start. So does a pin with no version comment whose value
+  goes on in the next line. CI checks the reader against a YAML parser
   (`scripts/test-pin-yaml.mjs`).
 - A skill that this repository no longer has goes: its folder, its link and
   its lock entry. The pull request names it as removed, and marks the change
