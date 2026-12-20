@@ -9,10 +9,10 @@
 // - Each skill folder has SKILL.md and a LICENSE. The SKILL.md frontmatter has
 //   a "name" equal to the folder name and a "description".
 // - Skill names are unique across the plugins.
-// - Nothing under plugins/ is a symbolic link or another special file, also
-//   a plugin folder, a skills/ folder or a link that points nowhere. The
-//   skills CLI hash skips links, and the skills bot reads plugins/ from git
-//   objects and stops at a link.
+// - plugins/ is a real folder, and nothing under it is a symbolic link or
+//   another special file, also a plugin folder, a skills/ folder or a link
+//   that points nowhere. The skills CLI hash skips links, and the skills bot
+//   reads plugins/ from git objects and stops at a link.
 // - Each skill in upstream/sources.json has its folder in plugins/<plugin>/skills/
 //   and each patch file and transform it names. Its "check" is "report" or not set.
 //   The skill, plugin and transform names are plain names ([a-z0-9-]), a
@@ -45,6 +45,14 @@ const rel = (path) => relative(root, path);
 const isDir = (path) => existsSync(path) && statSync(path).isDirectory();
 const isFile = (path) => existsSync(path) && statSync(path).isFile();
 const readJson = (path) => JSON.parse(readFileSync(path, "utf-8"));
+
+// plugins/ itself must be a real folder: each check below would follow a
+// link there (readdir and stat follow it), so a link stops the checks here.
+const pluginsStat = lstatSync(join(root, "plugins"), { throwIfNoEntry: false });
+if (!pluginsStat?.isDirectory()) {
+  console.log(`plugins: ${pluginsStat?.isSymbolicLink() ? "a symbolic link" : "not a folder"}. plugins/ must be a real folder.`);
+  process.exit(1);
+}
 
 const market = readJson(join(root, ".claude-plugin", "marketplace.json"));
 const entries = new Map(market.plugins.map((entry) => [entry.name, entry]));

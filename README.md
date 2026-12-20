@@ -761,8 +761,11 @@ The bump workflow of the bot runs each Tuesday and by hand:
      must be a regular file and must be in the tarball with the same bytes,
      so that these gates and the age of the npm version cover what ships.
      `scripts/lib/tarball.mjs` reads the tarball as data and refuses a link.
-   - The upstream commit is at least 14 days old too (its committer date),
-     so a tag that moves to a new commit fails.
+   - The upstream commit is at least 14 days old too, so a tag that moves
+     to a new commit fails. This gate reads the committer date, which
+     whoever makes the commit sets, so it is a weak check. The real control
+     is the byte compare above: each shipped file must be in the npm
+     tarball, whose age the registry sets.
    - `upstream/sources.json` has the shape that the bump knows: both skills
      from `GoogleChrome/modern-web-guidance` at `skills/NAME`, the licence
      `/LICENSE`, the transform `modern-web-guidance` and no patches.

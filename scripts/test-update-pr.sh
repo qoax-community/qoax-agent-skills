@@ -1283,15 +1283,17 @@ rm -rf "$work/tgz" "$work/mwg-shape"
 ok "bump-mwg.mjs needs the known shape, ships only files that are in the checked tarball, and needs a 14-day-old commit; the tarball reader refuses a link"
 
 # 39. The pin reader against an independent YAML parser (pinned yaml
-# package): lone CR, NEL, LS, PS, a quote inside a plain flow scalar and a
-# byte order mark after the start are refused; a byte order mark at the
-# start is read; the pin change moves only uses values.
+# package): lone CR, NEL, LS, PS, a byte order mark after the start, and a
+# flow collection with a quote that does not start a scalar (a'b, a:'b,
+# "a":'b'), # or text right after a quoted scalar, or more than one line are
+# refused; a byte order mark at the start is read; the pin change moves only
+# uses values.
 mkdir -p "$work/yaml"
 cp "$here/scripts/yaml-check/package.json" "$here/scripts/yaml-check/package-lock.json" "$work/yaml/"
 (cd "$work/yaml" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error) >"$work/run.log" 2>&1 || { show; fail "cannot install the YAML parser"; }
 YAML_DIR="$work/yaml" node "$here/scripts/test-pin-yaml.mjs" "$here"/.github/workflows/*.yml "$here/templates/agent-skills.yml" >"$work/run.log" 2>&1 ||
   { show; fail "the pin reader and the YAML parser disagree"; }
-ok "the pin reader agrees with a YAML parser, and refuses other line breaks and quotes inside plain flow scalars"
+ok "the pin reader agrees with a YAML parser, and refuses other line breaks and quotes in flow collections that do not start a scalar"
 
 # 40. A new major version of the action is a breaking change. The body names
 # a Dependabot pull request only when the bot closes one, and a dry run
@@ -1348,5 +1350,38 @@ grep -q "no rule that needs an approval of the last push" "$work/run.log" || { s
 build="$work/build-d" central --dry-run --release-out "$work/release" || { show; fail "the run with --release-out failed"; }
 [[ $(cat "$work/release") == v1.2.0 ]] || fail "--release-out does not name the release of the run"
 ok "a consumer whose default branch does not need an approval of the last push is held, and --release-out names the release"
+
+# Round 4 of the review. Each case below failed before.
+# 43. sync-upstream.mjs: a transform name that is a property of every
+# JavaScript object ("constructor") is no transform of upstream/transforms.
+sync_sources '{"plugin":"p","repo":"o/r","path":"skills/good","commit":"","tree":"","files":["SKILL.md"],"licence":"/LICENSE","patches":[],"transform":"constructor"}'
+if UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root "$work/sync" pull x >"$work/run.log" 2>&1; then
+  fail "sync-upstream.mjs took the transform name constructor"
+fi
+grep -q 'unknown transform "constructor"' "$work/run.log" || { show; fail "no message about the unknown transform"; }
+ok "sync-upstream.mjs refuses a transform name with no file in upstream/transforms, also constructor"
+
+# 44. sync-upstream.mjs: a patch whose mode line ends with blanks, which git
+# apply takes, is checked as any other mode line.
+for mode in "120000 " $'120000\t' "160000  "; do
+  printf 'diff --git a/notes b/notes\nnew file mode %s\nindex 0000000..1111111\n--- /dev/null\n+++ b/notes\n@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n' "$mode" "$work/host-secret" \
+    >"$work/sync/upstream/patches/x/0003-link.patch"
+  sync_sources '{"plugin":"p","repo":"o/r","path":"skills/good","commit":"","tree":"","files":["SKILL.md"],"licence":"/LICENSE","patches":["0003-link.patch"]}'
+  if UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root "$work/sync" pull x >"$work/run.log" 2>&1; then
+    fail "sync-upstream.mjs took a patch with the mode ${mode:0:6} and blanks"
+  fi
+  grep -q "the patch has the mode ${mode:0:6}; only regular files may change" "$work/run.log" || { show; fail "the patch check missed the mode ${mode:0:6} with blanks"; }
+  grep -rq "HOST SECRET" "$work/sync/plugins" 2>/dev/null && fail "sync-upstream.mjs copied a host file through a patch"
+done
+ok "sync-upstream.mjs refuses a link or submodule mode line with trailing blanks before git apply"
+
+# 45. check-repo.mjs: plugins/ itself as a symbolic link to a real folder.
+rm -rf "$work/repo-plugins" "$work/plugins-elsewhere" && cp -R "$here" "$work/repo-plugins"
+mv "$work/repo-plugins/plugins" "$work/plugins-elsewhere"
+ln -s "$work/plugins-elsewhere" "$work/repo-plugins/plugins"
+if node "$work/repo-plugins/scripts/check-repo.mjs" >"$work/run.log" 2>&1; then fail "check-repo.mjs took plugins/ as a symbolic link"; fi
+grep -q "^plugins: a symbolic link" "$work/run.log" || { show; fail "no check-repo message about the plugins link"; }
+rm -rf "$work/repo-plugins" "$work/plugins-elsewhere"
+ok "check-repo.mjs refuses plugins/ that is a symbolic link"
 
 echo "$pass checks passed."

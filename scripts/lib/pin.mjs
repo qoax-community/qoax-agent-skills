@@ -11,8 +11,9 @@
 // indented lines, comments, and lists at the same indent as their key. A
 // line inside any scalar is never a pin line, also when its text starts
 // with `uses:`. For YAML that the reader does not know (a tab in the indent,
-// a flow collection over more than one line, an explicit key, more than one
-// document) it throws, and the caller leaves that file as it is.
+// a flow collection over more than one line, a quote in a flow collection
+// that YAML parsers may read in two ways (see flow()), an explicit key, more
+// than one document) it throws, and the caller leaves that file as it is.
 // OWNER/REPO matches without regard to case, as GitHub reads it. The text
 // after the version label stays. With no `#` comment, only blanks may follow
 // the commit.
@@ -49,6 +50,73 @@ const onlyComment = (text) => /^[ ]*(#.*)?$/.test(text);
 const OTHER_BREAK = /\r(?!\n)|[\u0085\u2028\u2029]/;
 const BOM = /^(?:\ufeff|\u00ef\u00bb\u00bf)/;
 
+const BLANK = (c) => c === " " || c === "\t";
+
+// Checks a flow collection ([...] or {...}) that starts a value. It must end
+// on its line, and the reader follows its quoted scalars only where no YAML
+// parser can read them in another way. So it throws for:
+// - a quote that does not start a scalar: inside a plain scalar (a'b, a 'b,
+//   a:'b), right after a colon with no blank ("a":'b'), or after a quoted
+//   scalar or a closing bracket with no comma or colon between them;
+// - a colon right after a quoted scalar or a closing bracket with no blank
+//   after it ("a":b);
+// - # right after a quoted scalar or a bracket (a comment needs a blank
+//   before it), and a [, {, &, *, !, |, >, %, @, ` or ? at the start of a
+//   scalar where it is no bracket of a nested collection;
+// - a bracket inside a plain scalar, two commas in a row, a closing bracket
+//   that has no opening one, and text after the collection.
+function flow(i, v) {
+  const fail = (why) => {
+    throw new Error(`line ${i + 1}: ${why}`);
+  };
+  // start: at the start of a node (after [, {, a comma or a colon and a
+  // blank); plain: inside a plain scalar; after: after a quoted scalar or a
+  // closing bracket.
+  let state = "start";
+  let depth = 0;
+  let comma = true; // the last token was [, { or a comma
+  for (let j = 0; j < v.length; j++) {
+    const c = v[j];
+    const blankBefore = j === 0 || BLANK(v[j - 1]);
+    if (BLANK(c)) continue;
+    if (c === "#" && blankBefore) return depth === 0 || fail("a flow collection over more than one line");
+    if (depth === 0 && j > 0) fail("text after a flow collection");
+    if (c === '"' || c === "'") {
+      if (state !== "start") fail("a quote inside a plain scalar of a flow collection, or right after a colon or a quoted scalar");
+      j = closingQuote(v, j + 1, c);
+      if (j < 0) fail("a flow collection over more than one line");
+      state = "after";
+      comma = false;
+    } else if (c === "[" || c === "{") {
+      if (state !== "start") fail("a bracket inside a plain scalar of a flow collection");
+      depth++;
+      comma = true;
+    } else if (c === "]" || c === "}") {
+      if (--depth < 0) fail("a closing bracket with no opening one");
+      state = "after";
+      comma = false;
+    } else if (c === ",") {
+      if (comma) fail("an empty entry in a flow collection");
+      state = "start";
+      comma = true;
+    } else if (c === ":") {
+      const next = v[j + 1];
+      const indicator = next === undefined || BLANK(next) || ",[]{}".includes(next);
+      if (state === "after" && !BLANK(next ?? " ")) fail("a colon with no blank after a quoted scalar or a bracket");
+      if (indicator || state === "after") {
+        state = "start";
+        comma = false;
+      } else if (state === "start") state = "plain";
+    } else if (state === "start") {
+      if (/[#&*!|>%@`?]/.test(c) || (c === "-" && (v[j + 1] === undefined || BLANK(v[j + 1])))) fail(`a ${c} at the start of a scalar of a flow collection`);
+      state = "plain";
+      comma = false;
+    } else if (state === "after") fail("text after a quoted scalar or a bracket in a flow collection");
+    // A plain scalar goes on: letters, blanks, and # or a colon with no blank.
+  }
+  if (depth !== 0) fail("a flow collection over more than one line");
+}
+
 // Returns a Set with the 0-based index of each line that holds the `uses:`
 // key of a step or a job. TEXT is the file as latin1 (or as a string with
 // characters above U+00FF, then as it is). Lines end with \n; a \r before it
@@ -84,21 +152,7 @@ export function usesLines(text) {
       if (end < 0) quote = v[0];
       else if (!onlyComment(v.slice(end + 1))) fail(i, "text after a quoted scalar");
     } else if (v[0] === "[" || v[0] === "{") {
-      let depth = 0;
-      for (let j = 0; j < v.length; j++) {
-        const c = v[j];
-        if (c === '"' || c === "'") {
-          // A quote starts a quoted scalar only at the start of a scalar:
-          // after [, {, a comma or a colon, and blanks. Inside a plain
-          // scalar (a'b) it is text, which this reader does not follow.
-          if (!/[[{,:]$/.test(v.slice(0, j).trimEnd())) fail(i, "a quote inside a plain scalar of a flow collection");
-          j = closingQuote(v, j + 1, c);
-          if (j < 0) fail(i, "a flow collection over more than one line");
-        } else if (c === "[" || c === "{") depth++;
-        else if (c === "]" || c === "}") depth--;
-        else if (c === "#" && v[j - 1] === " ") break;
-      }
-      if (depth !== 0) fail(i, "a flow collection over more than one line");
+      flow(i, v);
     } else {
       plain = { col };
     }

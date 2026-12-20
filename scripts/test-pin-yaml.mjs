@@ -52,6 +52,19 @@ const cases = [
   ["PS", "refuse", `jobs:\n  x:\n    steps:\n      - run: echo hi\u2029    name: |\n      - uses: ${pin}\n`],
   ["quote inside a plain flow scalar", "refuse", `on: push\njobs:\n  x:\n    runs-on: [a'b, ']\n    steps:\n      - uses: ${pin}\n    x: y']\n    steps:\n      - run: echo real\n`],
   ["BOM after the start", "refuse", `jobs:\n  x:\n    steps:\n      - uses: ${pin}\n\ufeff`],
+  // Round 4: flow collections that a YAML parser reads in another way than
+  // a reader that takes each quote after a colon as the start of a scalar.
+  ["quote right after a colon in a plain flow scalar", "refuse", `on: push\njobs:\n  x:\n    runs-on: [a:'b, ']\n    steps:\n      - uses: ${pin}\n    x: y']\n    steps:\n      - run: echo real\n`],
+  ["quote right after a colon in a flow mapping", "refuse", `on: push\njobs:\n  x:\n    env: {A:'b, '}\n    steps:\n      - uses: ${pin}\n    x: y'}\n    steps:\n      - run: echo real\n`],
+  ["double quote right after a colon", "refuse", `on: push\njobs:\n  x:\n    runs-on: [a:"b, "]\n    steps:\n      - uses: ${pin}\n    x: y"]\n    steps:\n      - run: echo real\n`],
+  ["quote right after the colon of a quoted key", "refuse", `jobs:\n  x:\n    env: {"A":'b'}\n    steps:\n      - uses: ${pin}\n`],
+  ["quote after a blank in a plain flow scalar", "refuse", `on: push\njobs:\n  x:\n    runs-on: [a 'b, ']\n    steps:\n      - uses: ${pin}\n    x: y']\n    steps:\n      - run: echo real\n`],
+  ["# right after a quoted flow scalar", "refuse", `jobs:\n  x:\n    runs-on: ['a'#x, 'b']\n    steps:\n      - uses: ${pin}\n`],
+  ["text after a flow collection", "refuse", `jobs:\n  x:\n    runs-on: [a] b\n    steps:\n      - uses: ${pin}\n`],
+  ["flow collection over more lines", "refuse", `jobs:\n  x:\n    runs-on: [a,\n      b]\n    steps:\n      - uses: ${pin}\n`],
+  ["quoted flow scalar over more lines", "refuse", `jobs:\n  x:\n    runs-on: ['a,\n      ]', b]\n    steps:\n      - uses: ${pin}\n`],
+  ["escaped quotes in double-quoted flow scalars", "read", `jobs:\n  x:\n    runs-on: ["a\\", ']", "b\\\\", 'c''d']\n    env: {"A": "x: \\"y\\" # z", B: 'q'}\n    steps:\n      - uses: ${pin}\n`],
+  ["# and colons inside plain and quoted flow scalars", "read", `jobs:\n  x:\n    runs-on: [a#b, "c # d", http://e:f, 'g: h'] # [ ' "\n    steps:\n      - uses: ${pin}\n`],
 ];
 
 // Lines (0-based) of the uses: keys of steps and jobs, as the parser reads

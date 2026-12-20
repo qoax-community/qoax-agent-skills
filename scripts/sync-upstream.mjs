@@ -87,16 +87,22 @@ function checkSource(name, src) {
 }
 
 // The transform NAME of this repository of the script: a regular file in
-// upstream/transforms, imported only when a build needs it.
-const transforms = {};
+// upstream/transforms, imported only when a build needs it. A Map, so that a
+// name such as "constructor" finds no inherited value; a name with no file
+// NAME.mjs in that folder is refused.
+const transforms = new Map();
 async function transformOf(name) {
   if (!PLAIN.test(name)) throw new Error(`bad transform name ${JSON.stringify(name)}`);
-  if (!transforms[name]) {
-    const file = join(codeRoot, "upstream", "transforms", `${name}.mjs`);
+  if (!transforms.has(name)) {
+    const dir = join(codeRoot, "upstream", "transforms");
+    if (!readdirSync(dir).includes(`${name}.mjs`)) throw new Error(`unknown transform ${JSON.stringify(name)}: no upstream/transforms/${name}.mjs`);
+    const file = join(dir, `${name}.mjs`);
     if (!lstatSync(file).isFile()) throw new Error(`upstream/transforms/${name}.mjs is not a regular file`);
-    transforms[name] = (await import(pathToFileURL(file).href)).default;
+    const transform = (await import(pathToFileURL(file).href)).default;
+    if (typeof transform !== "function") throw new Error(`upstream/transforms/${name}.mjs has no default function`);
+    transforms.set(name, transform);
   }
-  return transforms[name];
+  return transforms.get(name);
 }
 
 const git = (cwd, ...args) =>
@@ -150,7 +156,8 @@ const isExecutable = (path) => (lstatSync(path).mode & 0o111) !== 0;
 function checkPatch(file) {
   const text = readFileSync(file, "utf-8");
   for (const line of text.split(/\r?\n/)) {
-    const mode = /^(?:new file mode|deleted file mode|new mode|old mode) (\d+)$/.exec(line)?.[1] ?? /^index [0-9a-f]+\.\.[0-9a-f]+ (\d+)$/.exec(line)?.[1];
+    // git apply takes trailing blanks after the mode, so the check does too.
+    const mode = /^(?:new file mode|deleted file mode|new mode|old mode)[ \t]+(\d+)\s*$/.exec(line)?.[1] ?? /^index [0-9a-f]+\.\.[0-9a-f]+[ \t]+(\d+)\s*$/.exec(line)?.[1];
     if (mode && mode !== "100644" && mode !== "100755") throw new Error(`${file}: the patch has the mode ${mode}; only regular files may change`);
   }
 }
