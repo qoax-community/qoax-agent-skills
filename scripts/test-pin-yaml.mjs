@@ -24,7 +24,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { usesLines } from "./lib/pin.mjs";
 
@@ -33,7 +33,7 @@ if (!process.env.YAML_DIR) {
   console.error("test-pin-yaml: set YAML_DIR");
   process.exit(2);
 }
-const YAML = createRequire(join(process.env.YAML_DIR, "package.json"))("yaml");
+const YAML = createRequire(join(resolve(process.env.YAML_DIR), "package.json"))("yaml");
 const source = "qoax-community/qoax-agent-skills";
 const old = "a".repeat(40);
 const pin = `${source}@${old} # v1.0.0`;
