@@ -468,15 +468,19 @@ In each consumer, the pull request does these things:
   so the bot closes that Dependabot pull request: only one whose branch
   names this action and a version up to the new pin, and that changes no
   other file. The body names each Dependabot pull request that the bot
-  closes. A pin line is the `uses:` key of a step or of a job. The bot
-  reads the YAML structure to find it, so a `uses:` text in a comment, in a
-  `run: |` block or in any other scalar stays as it is. Text after the
-  version in the comment stays. A workflow file whose YAML the bot cannot
+  closes. A pin line is the `uses:` key of a step in `jobs.<id>.steps` or
+  of a job (`jobs.<id>.uses`). The bot reads the YAML structure to find it,
+  so a `uses:` text in a comment, in a `run: |` block or in any other
+  scalar stays as it is, and so does a `uses:` key in a `steps:` list
+  under `strategy.matrix`, `container` or `with:`. A value in quotes
+  moves only when the quote closes right after the commit
+  (`'OWNER/REPO@SHA' # vX.Y.Z`); a value with the version inside the
+  quotes stays. Text after the version in the comment stays. A workflow file whose YAML the bot cannot
   read stays as it is, with a warning: a tab in the indent, a flow
   collection over more lines, a quote inside a plain scalar of a flow
   collection, a line break other than `\n` or `\r\n` (a lone `\r`, NEL, LS
-  or PS, which the runner may read as a line break), or a byte order mark
-  after the start. CI checks the reader against a YAML parser
+  or PS, which the runner may read as a line break), a `#` right after a
+  closing quote, or a byte order mark after the start. CI checks the reader against a YAML parser
   (`scripts/test-pin-yaml.mjs`).
 - A skill that this repository no longer has goes: its folder, its link and
   its lock entry. The pull request names it as removed, and marks the change
@@ -570,7 +574,9 @@ repository, the head of `main` that a first job reads with `git ls-remote`.
      commit is in the history of the run commit. A pre-release tag, a tag
      on another branch and a tag of a tree do not count. Then it moves the
      pin lines. After the change it reads the YAML structure again, and stops
-     when a line other than a pin line changed.
+     when a line other than a pin line changed or when any line has another
+     shape: a quote that no longer closes on its line, or another key, list
+     or kind of value.
    - `scripts/check-staged-update.mjs` reads the staged tree with
      `git diff --cached --no-renames --name-status -z`. Each path must be a
      file of an updated skill, its link, `skills-lock.json`, or a workflow

@@ -14,7 +14,10 @@
 //   before and after must differ only at those `uses` values.
 // - When usesLines() refuses the file, bump-action-pin.mjs must leave it as
 //   it is.
-// Each case says what the reader must do: "read" or "refuse".
+// Each case says what the reader must do: "read" or "refuse", and for some
+// cases how many uses values the pin change must move.
+// A last check reads lineShapes() of lib/pin.mjs: a pin change that drops a
+// closing quote must change the shape of the lines.
 //
 // Usage: YAML_DIR=DIR node test-pin-yaml.mjs [FILE...]
 // DIR has node_modules/yaml (npm ci in a copy of scripts/yaml-check).
@@ -26,7 +29,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { usesLines } from "./lib/pin.mjs";
+import * as pinReader from "./lib/pin.mjs";
+
+const { usesLines } = pinReader;
 
 const here = dirname(fileURLToPath(import.meta.url));
 if (!process.env.YAML_DIR) {
@@ -37,6 +42,7 @@ const YAML = createRequire(join(resolve(process.env.YAML_DIR), "package.json"))(
 const source = "qoax-community/qoax-agent-skills";
 const old = "a".repeat(40);
 const pin = `${source}@${old} # v1.0.0`;
+const job = "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n";
 
 const cases = [
   ["step pin", "read", `on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${pin}\n`],
@@ -65,6 +71,38 @@ const cases = [
   ["quoted flow scalar over more lines", "refuse", `jobs:\n  x:\n    runs-on: ['a,\n      ]', b]\n    steps:\n      - uses: ${pin}\n`],
   ["escaped quotes in double-quoted flow scalars", "read", `jobs:\n  x:\n    runs-on: ["a\\", ']", "b\\\\", 'c''d']\n    env: {"A": "x: \\"y\\" # z", B: 'q'}\n    steps:\n      - uses: ${pin}\n`],
   ["# and colons inside plain and quoted flow scalars", "read", `jobs:\n  x:\n    runs-on: [a#b, "c # d", http://e:f, 'g: h'] # [ ' "\n    steps:\n      - uses: ${pin}\n`],
+  // Round 5: the cases of the check of the fourth repair (their numbers).
+  // A label inside the quotes of the value: the bump wrote the new label
+  // and dropped the closing quote, so the scalar took the next lines.
+  ["02 closing quote glued to the label (single)", "read", `${job}    steps:\n      - uses: '${source}@${old} # v1.0.0'\n        with:\n          token: x\n        # '\n`, 0],
+  ["03 closing quote glued to the label (double)", "read", `${job}    steps:\n      - uses: "${source}@${old} #v1.0.0"\n        if: false\n      - run: echo gate\n        # "\n`, 0],
+  ["37 job pin with the quote glued to the label", "read", `on: push\njobs:\n  x:\n    uses: "${source}/.github/workflows/w.yml@${old} # v1.0.0"\n  y:\n    uses: '${source}@${old} # v1.0.0'\n    with:\n      a: b\n    # '\n`, 0],
+  ["41 double quote glued to the label drops a step", "read", `${job}    steps:\n      - uses: "${source}@${old} # v1.0.0"\n      - name: gate\n        run: ./check-signature.sh\n      - run: echo deploy\n        # "\n`, 0],
+  // A steps: list that is not jobs.<id>.steps holds no steps.
+  ["04 matrix value named steps", "read", `on: push\njobs:\n  x:\n    strategy:\n      matrix:\n        steps:\n          - uses: ${pin}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \${{ matrix.steps[0].uses }}\n`, 0],
+  ["05 matrix include steps", "read", `on: push\njobs:\n  x:\n    strategy:\n      matrix:\n        include:\n          - steps:\n              - uses: ${pin}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n`, 0],
+  ["44 steps under the container of a job", "read", `${job}    container:\n      steps:\n        - uses: ${pin}\n    steps:\n      - run: echo\n`, 0],
+  // Round 5, more cases around quotes.
+  ["single-quoted pin, label after the quote", "read", `${job}    steps:\n      - uses: '${source}@${old}' # v1.0.0\n        with:\n          a: b\n`, 1],
+  ["double-quoted pin, label after the quote", "read", `${job}    steps:\n      - uses: "${source}@${old}" # v1.0.0 kept\n      - uses: "${source}@${old}"\n`, 2],
+  ["double-quoted job pin, label after the quote", "read", `on: push\njobs:\n  x:\n    uses: "${source}@${old}" # v1.0.0\n    with:\n      a: b\n`, 1],
+  ["label in quotes with a comment after the quote", "read", `${job}    steps:\n      - uses: '${source}@${old} # v1.0.0' # note\n      - run: echo\n`, 0],
+  ["opening and closing quotes that differ", "read", `${job}    steps:\n      - uses: "${source}@${old}' # v1.0.0"\n      - uses: '${source}@${old}" # v1.0.0'\n      - run: echo\n`, 0],
+  ["doubled single quote after the commit", "read", `${job}    steps:\n      - uses: '${source}@${old}'' # v1.0.0'\n      - run: echo\n`, 0],
+  ["escaped double quote after the commit", "read", `${job}    steps:\n      - uses: "${source}@${old}\\" # v1.0.0"\n      - run: echo\n`, 0],
+  ["quote in the comment of a plain pin", "read", `${job}    steps:\n      - uses: ${source}@${old} # v1.0.0'\n        with:\n          a: b\n        # '\n`, 1],
+  ["# right after the closing quote of a pin", "refuse", `${job}    steps:\n      - uses: '${source}@${old}'# v1.0.0\n`],
+  ["# glued to the commit of a plain pin", "read", `${job}    steps:\n      - uses: ${source}@${old}#v1.0.0\n`, 0],
+  ["quoted pin that goes on in the next line", "read", `${job}    steps:\n      - uses: '${source}@${old}\n          ' # v1.0.0\n      - run: echo\n`, 0],
+  // Round 5, more cases around the path of steps.
+  ["top-level steps list", "read", `on: push\nsteps:\n  - uses: ${pin}\njobs:\n  x:\n    steps:\n      - uses: ${pin}\n`, 1],
+  ["steps under the with: of a step", "read", `${job}    steps:\n      - uses: actions/x@${old} # v1.0.0\n        with:\n          steps:\n            - uses: ${pin}\n`, 0],
+  ["steps inside a step", "read", `${job}    steps:\n      - name: a\n        steps:\n        - uses: ${pin}\n`, 0],
+  ["steps under services and with: of a job", "read", `on: push\njobs:\n  x:\n    services:\n      db:\n        steps:\n          - uses: ${pin}\n    steps:\n      - run: echo\n  y:\n    uses: ./.github/workflows/r.yml\n    with:\n      steps:\n      - uses: ${pin}\n`, 0],
+  ["matrix steps at the indent of the key", "read", `${job}    strategy:\n      matrix:\n        steps:\n        - uses: ${pin}\n    steps:\n    - uses: ${pin}\n`, 1],
+  ["jobs as a list", "read", `on: push\njobs:\n  - steps:\n      - uses: ${pin}\n  - uses: ${pin}\n`, 0],
+  ["jobs not at the top", "read", `on: push\nx:\n  jobs:\n    y:\n      uses: ${pin}\n      steps:\n        - uses: ${pin}\n`, 0],
+  ["jobs named steps, uses and -", "read", `on: push\njobs:\n  steps:\n    steps:\n      - uses: ${pin}\n  uses:\n    uses: ${pin}\n  "-":\n    steps:\n    - uses: ${pin}\n`, 3],
 ];
 
 // Lines (0-based) of the uses: keys of steps and jobs, as the parser reads
@@ -106,7 +144,7 @@ const bad = (name, why) => {
   console.log(`FAIL ${name}: ${why}`);
 };
 
-function check(name, bytes, want) {
+function check(name, bytes, want, moves) {
   const latin1 = bytes.toString("latin1");
   let reader = null;
   try {
@@ -119,7 +157,11 @@ function check(name, bytes, want) {
     mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
     const file = join(dir, ".github", "workflows", "w.yml");
     writeFileSync(file, bytes);
-    execFileSync(process.execPath, [join(here, "bump-action-pin.mjs"), "--root", dir, "--source", source, "--tag", "v2.0.0", "--commit", "b".repeat(40)], { stdio: ["ignore", "ignore", "ignore"] });
+    try {
+      execFileSync(process.execPath, [join(here, "bump-action-pin.mjs"), "--root", dir, "--source", source, "--tag", "v2.0.0", "--commit", "b".repeat(40)], { stdio: ["ignore", "ignore", "pipe"] });
+    } catch (error) {
+      return bad(name, `bump-action-pin.mjs failed: ${String(error.stderr).trim().split("\n").pop()}`);
+    }
     const after = readFileSync(file);
     if (reader instanceof Error) {
       if (want === "read") return bad(name, `the reader refused it: ${reader.message}`);
@@ -133,16 +175,41 @@ function check(name, bytes, want) {
     if (!parsed) return bad(name, "the reader read it, but the YAML parser refuses it");
     const extra = [...reader].filter((line) => !parsed.has(line));
     if (extra.length) return bad(name, `the reader names line(s) ${extra.map((l) => l + 1).join(", ")}, which are no uses: key of a step or a job`);
-    const diff = differences(YAML.parse(text, { uniqueKeys: false }) ?? {}, YAML.parse(after.toString("utf-8"), { uniqueKeys: false }) ?? {});
+    const next = YAML.parseDocument(after.toString("utf-8"), { uniqueKeys: false });
+    if (next.errors.length) return bad(name, `the YAML parser refuses the file after the pin change: ${next.errors[0].message.split("\n")[0]}`);
+    const diff = differences(YAML.parse(text, { uniqueKeys: false }) ?? {}, next.toJS() ?? {});
     const wrong = diff.filter((path) => !/^jobs\.[^.]+\.(steps\.\d+\.)?uses$/.test(path));
     if (wrong.length) return bad(name, `the pin change changed more than uses values: ${wrong.join(", ")}`);
+    if (moves !== undefined && diff.length !== moves) return bad(name, `the pin change moved ${diff.length} uses value(s), not ${moves}`);
     console.log(`ok   ${name}: ${reader.size} pin line(s)${parsed.size > reader.size ? `, ${parsed.size - reader.size} left as they are` : ""}, ${diff.length} value(s) moved`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-for (const [name, want, text] of cases) check(name, Buffer.from(text, "utf-8"), want);
+for (const [name, want, text, moves] of cases) check(name, Buffer.from(text, "utf-8"), want, moves);
+
+// The shape check of the bump and of check-staged-update.mjs: a change that
+// drops the closing quote of a pin changes the shape of that line and the
+// lines after it; a pin change that keeps the quotes keeps every shape.
+{
+  const name = "lineShapes() sees a quote that no longer closes";
+  const before = `${job}    steps:\n      - uses: '${source}@${old}' # v1.0.0\n        with:\n          token: x\n        # '\n`;
+  const good = before.replace(`@${old}' # v1.0.0`, `@${"b".repeat(40)}' # v2.0.0`);
+  const broken = before.replace(`@${old}' # v1.0.0`, `@${"b".repeat(40)} # v2.0.0`);
+  const shapes = (text) => {
+    try {
+      return pinReader.lineShapes(text);
+    } catch (error) {
+      return error;
+    }
+  };
+  const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((s, i) => s === b[i]);
+  if (typeof pinReader.lineShapes !== "function") bad(name, "lib/pin.mjs has no lineShapes()");
+  else if (!same(shapes(before), shapes(good))) bad(name, "a pin change that keeps the quotes changed the shape");
+  else if (same(shapes(before), shapes(broken))) bad(name, "a change that drops the closing quote kept the shape");
+  else console.log(`ok   ${name}`);
+}
 for (const file of process.argv.slice(2)) check(file, readFileSync(file), "read");
 if (failed) {
   console.log(`${failed} case(s) failed.`);

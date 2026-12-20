@@ -12,7 +12,8 @@
 // the commit of the release, and the release in its comment is lower or
 // missing. Only the value and the label change: the script then reads the
 // structure of the new text again, and stops when any other line changed or
-// the set of pin lines is not the same. Text after the release in the
+// the shape of any line (lib/pin.mjs lineShapes()) is not the same, for
+// example when a quote no longer closes on its line. Text after the release in the
 // comment stays. Pins by tag name or by branch stay. A file whose YAML the
 // reader does not know stays as it is, with a warning.
 //
@@ -34,7 +35,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compareVersions as compare, parsePin, pinnedLine, usesLines, version } from "./lib/pin.mjs";
+import { compareVersions as compare, lineShapes, parsePin, pinnedLine, usesLines, version } from "./lib/pin.mjs";
 
 const args = process.argv.slice(2);
 let root = process.cwd();
@@ -137,10 +138,17 @@ for (const name of files) {
     })
     .join("\n");
   if (next === text) continue;
-  // The bytes: only pin lines changed, and the new text has the same pin lines.
+  // The bytes: only pin lines changed, and each line of the new text has
+  // the same shape, so the same pin lines, scalars and containers.
   const after = next.split("\n");
-  const same = (a, b) => a.size === b.size && [...a].every((i) => b.has(i));
-  if (after.length !== lines.length || lines.some((line, i) => line !== after[i] && !pins.has(i)) || !same(pins, usesLines(next))) {
+  let shapes = null;
+  try {
+    shapes = [lineShapes(text), lineShapes(next)];
+  } catch {
+    // The reader cannot read the new text: that is a change of the structure.
+  }
+  const sameShapes = shapes && shapes[0].length === shapes[1].length && shapes[0].every((s, i) => s === shapes[1][i]);
+  if (after.length !== lines.length || lines.some((line, i) => line !== after[i] && !pins.has(i)) || !sameShapes) {
     console.error(`bump-action-pin: .github/workflows/${name}: the change is not only the pin. Nothing written.`);
     process.exit(1);
   }

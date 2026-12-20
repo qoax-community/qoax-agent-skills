@@ -1,10 +1,17 @@
 // The pin lines of an action, shared by bump-action-pin.mjs (the change) and
 // check-staged-update.mjs (the check), so that both read a file the same way.
 //
-// A pin line is a line that holds the `uses:` key of a step (a mapping in a
-// `steps:` list) or of a job (jobs.<id>.uses), with the value on the same
-// line:
+// A pin line is a line that holds the `uses:` key of a step (a mapping in
+// the list jobs.<id>.steps) or of a job (jobs.<id>.uses), with the value on
+// the same line:
 //   uses: OWNER/REPO@<40 hex> # vX.Y.Z and more text
+// A `steps:` list anywhere else (under strategy.matrix, container or with:)
+// holds no steps, so its `uses:` keys are no pin lines. The value may be in
+// quotes when the quote closes right after the commit:
+//   uses: 'OWNER/REPO@<40 hex>' # vX.Y.Z
+// A value such as 'OWNER/REPO@<40 hex> # vX.Y.Z', where the label is inside
+// the quotes, is no pin: the comment is part of the scalar, and a change of
+// the label could move or drop the closing quote.
 // usesLines() finds those keys with a small reader of the YAML block
 // structure. It knows block scalars (`run: |`, `script: >-`), quoted
 // scalars that go over more than one line, plain scalars that go on in more
@@ -16,7 +23,17 @@
 // than one document) it throws, and the caller leaves that file as it is.
 // OWNER/REPO matches without regard to case, as GitHub reads it. The text
 // after the version label stays. With no `#` comment, only blanks may follow
-// the commit.
+// the commit. The comment needs a blank before its `#`, as in YAML.
+//
+// lineShapes() gives the shape of each line as the reader sees it: the
+// scalar or container that the line is in, its key and path, and the kind
+// of its value (plain, quoted and whether the quote closes on the line,
+// block scalar, flow collection, empty). A pin change must keep the shape
+// of every line, so the callers compare the shapes before and after.
+
+// Marks a list entry in a path, so that no key (also not "-") is taken for it.
+const ITEM = Symbol("list entry");
+const pathText = (path) => path.map((p) => (p === ITEM ? "-" : JSON.stringify(p))).join("/");
 
 export const version = (name) => {
   const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(name ?? "");
@@ -40,7 +57,9 @@ function closingQuote(text, from, quote) {
   return -1;
 }
 
-const onlyComment = (text) => /^[ ]*(#.*)?$/.test(text);
+// Blanks, or a comment after at least one blank: YAML parsers differ on a
+// # right after a closing quote, so the reader refuses it.
+const onlyComment = (text) => /^(?:[ ]*|[ ]+#.*)$/.test(text);
 
 // The line breaks that YAML 1.1 knows besides \n and \r\n: a lone \r, NEL
 // (U+0085), LS (U+2028) and PS (U+2029). The runner may break a line there,
@@ -122,6 +141,16 @@ function flow(i, v) {
 // characters above U+00FF, then as it is). Lines end with \n; a \r before it
 // is ignored. A byte order mark at the start is ignored.
 export function usesLines(text) {
+  return read(text).found;
+}
+
+// Returns an array with the shape of each line of TEXT (see the top of this
+// file). It throws where usesLines() throws.
+export function lineShapes(text) {
+  return read(text).shape;
+}
+
+function read(text) {
   const bom = BOM.exec(text)?.[0] ?? "";
   const body = text.slice(bom.length);
   const decoded = /[^\x00-\xff]/.test(body) ? body : Buffer.from(body, "latin1").toString("utf-8");
@@ -130,6 +159,8 @@ export function usesLines(text) {
   if (decoded.includes("\ufeff")) throw new Error("a byte order mark after the start");
   const lines = body.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const found = new Set();
+  const shape = lines.map(() => "");
+  let parts = []; // the shape of the line that node() reads
   const stack = []; // {col, type: "map"|"seq", path, key, open}
   let block = null; // a block scalar: lines with more indent than col, or blank, are its text
   let quote = null; // a quoted scalar that goes on: '"' or "'"
@@ -143,18 +174,25 @@ export function usesLines(text) {
   // when the value is empty, so that a child node follows.
   const value = (i, text, col) => {
     let v = text.replace(PROPS_RE, "");
-    if (v === "" || v.startsWith("#")) return true;
+    if (v === "" || v.startsWith("#")) {
+      parts.push("empty");
+      return true;
+    }
     if (/^[|>]/.test(v)) {
       if (!/^[|>][1-9+-]{0,2}[ ]*(#.*)?$/.test(v)) fail(i, "a bad block scalar header");
       block = { col };
+      parts.push("block");
     } else if (v[0] === '"' || v[0] === "'") {
       const end = closingQuote(v, 1, v[0]);
       if (end < 0) quote = v[0];
       else if (!onlyComment(v.slice(end + 1))) fail(i, "text after a quoted scalar");
+      parts.push(`quoted ${v[0]}${end < 0 ? " open" : ""}`);
     } else if (v[0] === "[" || v[0] === "{") {
       flow(i, v);
+      parts.push("flow");
     } else {
       plain = { col };
+      parts.push("plain");
     }
     return false;
   };
@@ -170,15 +208,17 @@ export function usesLines(text) {
         stack.push(seq);
       } else if (!top || top.col < col) {
         if (top && !top.open) fail(i, "a list where a value is already set");
-        seq = { col, type: "seq", path: top ? [...top.path, top.type === "map" ? top.key : "-"] : [], open: false };
+        seq = { col, type: "seq", path: top ? [...top.path, top.type === "map" ? top.key : ITEM] : [], open: false };
         if (top) top.open = false;
         stack.push(seq);
       } else fail(i, "a list entry in a mapping");
+      parts.push(`${pathText(seq.path)}/- @${col}`);
       const after = t.slice(1).replace(/^[ ]+/, "");
       const inner = col + (t.length - after.length);
       seq.open = false;
       if (after === "" || after.startsWith("#")) {
         seq.open = true;
+        parts.push("empty");
         return;
       }
       if (/^-([ ]|$)/.test(after) || KEY_RE.test(after)) {
@@ -198,7 +238,7 @@ export function usesLines(text) {
     if (top && top.col === col && top.type === "map") map = top;
     else if (!top || top.col < col) {
       if (top && !top.open) fail(i, "a mapping where a value is already set");
-      map = { col, type: "map", path: top ? [...top.path, top.type === "map" ? top.key : "-"] : [], open: false };
+      map = { col, type: "map", path: top ? [...top.path, top.type === "map" ? top.key : ITEM] : [], open: false };
       if (top) top.open = false;
       stack.push(map);
     } else fail(i, "a key at the indent of a list");
@@ -206,18 +246,26 @@ export function usesLines(text) {
     if (name[0] === '"') name = JSON.parse(name);
     else if (name[0] === "'") name = name.slice(1, -1).replaceAll("''", "'");
     map.key = name;
+    parts.push(`${pathText([...map.path, name])} @${col}`);
     const rest = t.slice(key[0].length);
     map.open = value(i, rest, col);
     const p = map.path;
-    const isStep = p.length >= 2 && p[p.length - 1] === "-" && p[p.length - 2] === "steps";
-    const isJob = p.length === 2 && p[0] === "jobs";
-    if (name === "uses" && key[1] === "uses" && !map.open && (isStep || isJob)) found.add(i);
+    // Only jobs.<id>.steps holds steps, and only jobs.<id> is a job: a
+    // steps: list under strategy.matrix, container or with: is a value, and
+    // so is a jobs: list.
+    const isJob = p.length === 2 && p[0] === "jobs" && p[1] !== ITEM;
+    const isStep = p.length === 4 && p[0] === "jobs" && p[1] !== ITEM && p[2] === "steps" && p[3] === ITEM;
+    if (name === "uses" && key[1] === "uses" && !map.open && (isStep || isJob)) {
+      found.add(i);
+      parts.push("pin");
+    }
   };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (quote) {
       const end = closingQuote(line, 0, quote);
+      shape[i] = `in ${quote}${end < 0 ? "" : " end"}`;
       if (end < 0) continue;
       quote = null;
       if (!onlyComment(line.slice(end + 1))) fail(i, "text after a quoted scalar");
@@ -226,13 +274,17 @@ export function usesLines(text) {
     const indent = /^[ ]*/.exec(line)[0].length;
     const body = line.slice(indent);
     if (block) {
+      shape[i] = "in block";
       if (body === "" || indent > block.col) continue;
+      shape[i] = "";
       block = null;
     }
     if (body === "" || body.startsWith("#")) continue;
     if (body[0] === "\t") fail(i, "a tab in the indent");
     if (plain) {
+      shape[i] = "in plain";
       if (indent > plain.col) continue;
+      shape[i] = "";
       plain = null;
     }
     if (indent === 0 && /^(---|\.\.\.)([ ]|$)/.test(body)) {
@@ -240,6 +292,7 @@ export function usesLines(text) {
       if (stack.length) fail(i, "a document marker after the content");
       const after = body.slice(3).trimStart();
       if (after !== "" && !after.startsWith("#")) fail(i, "content after a document marker");
+      shape[i] = body.slice(0, 3);
       continue;
     }
     // Close each container that is more indented than this line. A list at
@@ -250,23 +303,27 @@ export function usesLines(text) {
       stack.pop();
       top = stack[stack.length - 1];
     }
+    parts = [];
     node(i, indent, body, top);
+    shape[i] = parts.join(" ");
   }
   if (quote) fail(lines.length - 1, "a quoted scalar that does not end");
-  return found;
+  return { found, shape };
 }
 
 // The parts of a pin line of SOURCE: head (up to the repository), commit,
 // quote (the closing quote or ""), label (after #, or undefined) and rest
 // (the text after the label). null when the line is not a pin of SOURCE.
+// A value in quotes is a pin only when the same quote closes right after
+// the commit, so the label is always in a comment, never in the scalar.
 export function parsePin(line, source) {
   const repo = [...source]
     .map((c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c.replace(/[.\\-]/g, "\\$&")))
     .join("");
-  const re = new RegExp(`^([ ]*(?:-[ ]+)?uses:[ ]*["']?${repo})@([0-9a-f]{40})(["']?)(?:[ \\t]*#[ \\t]*(\\S+)([^\\n]*)|([ \\t\\r]*))$`);
+  const re = new RegExp(`^([ ]*(?:-[ ]+)?uses:[ ]*(["']?)${repo})@([0-9a-f]{40})\\2(?:[ \\t]+#[ \\t]*(\\S+)([^\\n]*)|([ \\t\\r]*))$`);
   const match = re.exec(line);
   if (!match) return null;
-  return { head: match[1], commit: match[2], quote: match[3], label: match[4], rest: match[4] === undefined ? match[6] : match[5] };
+  return { head: match[1], commit: match[3], quote: match[2], label: match[4], rest: match[4] === undefined ? match[6] : match[5] };
 }
 
 // The line of a parsePin result with the pin at COMMIT # TAG. A \r at the

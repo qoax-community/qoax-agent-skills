@@ -777,24 +777,28 @@ printf 'uses: %s@%s # v1.0.0\n' "$source" "$commit_a" >"$work/pin/outside.yml"
 ln -s ../../outside.yml "$work/pin/.github/workflows/linked.yml"
 node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >/dev/null
 grep -q "# v1.0.0" "$work/pin/outside.yml" || fail "bump-action-pin wrote through a symbolic link"
-# Pin lines: only a uses: line at the start of a line moves. A comment, a
+# Pin lines: only the uses: key of a step of a job moves. A comment, a
 # run: block and an owner in other case follow the rules below.
 cat >"$work/pin/.github/workflows/lines.yml" <<YAML
-steps:
-  # - uses: $source@$commit_a # v1.0.0
-  - run: echo "uses: $source@$commit_a # v1.0.0"
-  - uses: $source@$commit_a # v1.0.0 pinned, see README
-  - uses: ${source^^}@$commit_a # v1.0.0
-  - uses: $source@$commit_a # v1.0.0$(printf '\r')
+jobs:
+  x:
+    steps:
+      # - uses: $source@$commit_a # v1.0.0
+      - run: echo "uses: $source@$commit_a # v1.0.0"
+      - uses: $source@$commit_a # v1.0.0 pinned, see README
+      - uses: ${source^^}@$commit_a # v1.0.0
+      - uses: $source@$commit_a # v1.0.0$(printf '\r')
 YAML
 node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >/dev/null
 cat >"$work/pin/want.yml" <<YAML
-steps:
-  # - uses: $source@$commit_a # v1.0.0
-  - run: echo "uses: $source@$commit_a # v1.0.0"
-  - uses: $source@$commit_c # v1.2.0 pinned, see README
-  - uses: ${source^^}@$commit_c # v1.2.0
-  - uses: $source@$commit_c # v1.2.0$(printf '\r')
+jobs:
+  x:
+    steps:
+      # - uses: $source@$commit_a # v1.0.0
+      - run: echo "uses: $source@$commit_a # v1.0.0"
+      - uses: $source@$commit_c # v1.2.0 pinned, see README
+      - uses: ${source^^}@$commit_c # v1.2.0
+      - uses: $source@$commit_c # v1.2.0$(printf '\r')
 YAML
 cmp -s "$work/pin/want.yml" "$work/pin/.github/workflows/lines.yml" ||
   { diff "$work/pin/want.yml" "$work/pin/.github/workflows/lines.yml" >&2; fail "bump-action-pin moved the wrong lines"; }
@@ -937,6 +941,51 @@ refuse "a pin moved inside a run: block" "agent-skills.yml: is not the expected 
 git reset -q --hard "$base" && git clean -fdq
 git switch -q main
 ok "a pin with text after the version, or with an owner in other case, moves; a pin in a comment or a run: block stays, also in a multiline block"
+
+# 27b. A label inside the quotes of the value ('OWNER/REPO@SHA # vX.Y.Z')
+# and a uses: key in a steps: list under strategy.matrix or container are no
+# pin lines: they stay. A quoted pin with the label after the quote moves
+# and keeps its quotes. The check refuses a staged change that drops the
+# closing quote, which made the scalar take the lines after it.
+git_q switch -q -c quotes main
+cat >.github/workflows/agent-skills.yml <<YAML
+jobs:
+  lock:
+    strategy:
+      matrix:
+        steps:
+          - uses: $source@$commit_b # v1.1.0
+    container:
+      steps:
+        - uses: $source@$commit_b # v1.1.0
+    steps:
+      - uses: '$source@$commit_b # v1.1.0'
+        with:
+          token: x
+        # '
+      - uses: "$source@$commit_b" # v1.1.0
+      - uses: '$source@$commit_b'
+YAML
+git_q commit -q -am "chore: quoted pins"
+base=$(git rev-parse HEAD)
+apply
+check || { show; fail "the check refused the pin change of quoted pins"; }
+git show "$base:.github/workflows/agent-skills.yml" >"$work/before.yml"
+sed -e "s|^      - uses: \"$source@$commit_b\" # v1.1.0|      - uses: \"$source@$commit_c\" # v1.2.0|" \
+  -e "s|^      - uses: '$source@$commit_b'$|      - uses: '$source@$commit_c' # v1.2.0|" "$work/before.yml" >"$work/want.yml"
+[[ $(diff "$work/before.yml" "$work/want.yml" | grep -c '^>') == 2 ]] || fail "the test expects two moved pins"
+cmp -s "$work/want.yml" <(git show :.github/workflows/agent-skills.yml) ||
+  { diff "$work/want.yml" <(git show :.github/workflows/agent-skills.yml) >&2; fail "the pin change of quoted pins or of matrix and container steps is wrong"; }
+apply && sed -i.bak "s/^      - uses: '\(.*\)$commit_b # v1.1.0'$/      - uses: '\1$commit_c # v1.2.0/" .github/workflows/agent-skills.yml &&
+  rm .github/workflows/agent-skills.yml.bak && git add -A
+grep -q "^      - uses: '.*$commit_c # v1.2.0$" .github/workflows/agent-skills.yml || fail "the test did not drop the closing quote"
+refuse "a pin change that drops the closing quote" "agent-skills.yml: is not the expected pin change"
+apply && sed -i.bak "s/^          - uses: \(.*\)$commit_b # v1.1.0/          - uses: \1$commit_c # v1.2.0/" .github/workflows/agent-skills.yml &&
+  rm .github/workflows/agent-skills.yml.bak && git add -A
+refuse "a uses: value of a matrix moved" "agent-skills.yml: is not the expected pin change"
+git reset -q --hard "$base" && git clean -fdq
+git switch -q main
+ok "a label inside quotes and uses: keys of matrix or container steps stay; quoted pins move with their quotes; a dropped closing quote is refused"
 
 # 28. skills-lock.json as a symbolic link out of the clone: apply-update.mjs
 # writes nothing through it.

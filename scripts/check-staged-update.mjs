@@ -20,7 +20,8 @@
 //   bump-action-pin.mjs changes in a copy of the base files. The staged file
 //   must be that copy byte for byte, with the mode of the base, and each
 //   changed line must be a pin line of SOURCE in the base (lib/pin.mjs), with
-//   only the pin moved to COMMIT # TAG.
+//   only the pin moved to COMMIT # TAG, and each line must keep its shape
+//   (lib/pin.mjs lineShapes()): the same scalars and containers.
 // Each staged file of an updated skill must have the attribute text unset
 // and no ident, filter or working-tree-encoding attribute, so that a fresh
 // clone has the same bytes and the lock check passes there too.
@@ -39,7 +40,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePin, pinnedLine, usesLines } from "./lib/pin.mjs";
+import { lineShapes, parsePin, pinnedLine, usesLines } from "./lib/pin.mjs";
 import { SOURCE_RE, expectedLock, sourceTree } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -121,7 +122,8 @@ function expectedWorkflows(base) {
 
 // Each changed line must be a pin line of the source in the base: the
 // `uses:` key of a step or a job, as lib/pin.mjs reads the YAML structure,
-// and the same line with the pin at the commit of the tag.
+// and the same line with the pin at the commit of the tag. Each line keeps
+// its shape: a pin change must not open or close a scalar or a container.
 function onlyPinLines(before, after, path) {
   const a = before.toString("latin1").split("\n");
   const b = after.toString("latin1").split("\n");
@@ -137,6 +139,14 @@ function onlyPinLines(before, after, path) {
     const pin = pins.has(i) ? parsePin(a[i], opt.source) : null;
     if (!pin || b[i] !== pinnedLine(pin, opt.commit, opt.tag)) bad(`${path}: line ${i + 1} changes more than the pin`);
   }
+  let shapes;
+  try {
+    shapes = [lineShapes(before.toString("latin1")), lineShapes(after.toString("latin1"))];
+  } catch (error) {
+    return bad(`${path}: cannot read the YAML structure of the staged file (${error.message})`);
+  }
+  const line = shapes[0].findIndex((s, i) => s !== shapes[1][i]);
+  if (line >= 0) bad(`${path}: line ${line + 1} has another YAML structure after the pin change`);
 }
 
 try {
