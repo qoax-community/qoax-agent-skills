@@ -30,11 +30,17 @@
 // explicit keys (?), directives (%), document markers (--- and ...), a
 // plain scalar that goes on in the next line, a quoted scalar or a flow
 // collection over more than one line, a value on the line after its key, a
-// line that is not at the indent of a container that can take it, a tab in
-// the indent or in a key, a colon and a blank inside a plain value, a key
-// twice in a mapping, control characters, line breaks other than \n and
-// \r\n, and a byte order mark after the start. A line inside a block scalar
-// is never a pin line, also when its text starts with `uses:`.
+// line that is not at the indent of a container that can take it, a second
+// root node (a line with less indent than the first line with text, or a
+// key after a root list), a tab anywhere but in a comment or in the text of
+// a block scalar (also between a key or "- " and its value, where YAML
+// takes it as a blank), a colon and a blank inside a plain value, a key
+// twice in a mapping, a `uses:` key of a step or a job in quotes or with a
+// blank before its colon (the bump would leave its pin), control
+// characters, surrogates and noncharacters (U+FFFE, U+FFFF and the rest),
+// line breaks other than \n and \r\n, and a byte order mark after the
+// start. A line inside a block scalar is never a pin line, also when its
+// text starts with `uses:`.
 // OWNER/REPO matches without regard to case, as GitHub reads it. The text
 // after the version label stays. With no `#` comment, only blanks may follow
 // the commit. The comment needs a blank before its `#`, as in YAML.
@@ -80,17 +86,19 @@ const onlyComment = (text) => /^(?:[ ]*|[ ]+#.*)$/.test(text);
 const OTHER_BREAK = /\r(?!\n)|[\u0085\u2028\u2029]/;
 const BOM = /^(?:\ufeff|\u00ef\u00bb\u00bf)/;
 // Characters that YAML does not allow in a file (C0 and C1 controls but tab
-// and the line breaks, DEL), and the replacement character, which stands
-// for bytes that are not UTF-8.
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffd]/;
+// and the line breaks, DEL, surrogates, U+FFFE and U+FFFF), the other
+// noncharacters (U+FDD0 to U+FDEF and the last two of each plane), and the
+// replacement character, which stands for bytes that are not UTF-8.
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffd]|\p{Surrogate}|\p{Noncharacter_Code_Point}/u;
 
 const BLANK = (c) => c === " " || c === "\t";
 
 // The key at the start of T: { raw, name, end }, with end the index after
 // its colon, or null when T does not start with a key. A plain key holds no
 // # and no tab and does not start with an indicator; a quoted key closes on
-// its line and, in double quotes, has no escape. The colon needs a blank or
-// the end of the line after it. The scan is linear in the length of T.
+// its line, holds no tab and, in double quotes, has no escape. The colon
+// needs a blank or the end of the line after it. The scan is linear in the
+// length of T.
 function keyOf(t) {
   const colonAt = (k) => t[k] === ":" && (k + 1 === t.length || t[k + 1] === " ");
   if (t[0] === '"' || t[0] === "'") {
@@ -100,7 +108,7 @@ function keyOf(t) {
     while (t[k] === " ") k++;
     if (!colonAt(k)) return null;
     const raw = t.slice(0, close + 1);
-    if (t[0] === '"' && raw.includes("\\")) return null;
+    if ((t[0] === '"' && raw.includes("\\")) || raw.includes("\t")) return null;
     return { raw, name: t[0] === '"' ? raw.slice(1, -1) : raw.slice(1, -1).replaceAll("''", "'"), end: k + 1 };
   }
   const first = t[0];
@@ -131,6 +139,7 @@ function keyOf(t) {
 //   scalar where it is no bracket of a nested collection, and a merge key;
 // - a bracket inside a plain scalar, two commas in a row, a closing bracket
 //   that has no opening one, and text after the collection.
+// Returns the index of the # of its comment, or the length of V.
 function flow(i, v) {
   const fail = (why) => {
     throw new Error(`line ${i + 1}: ${why}`);
@@ -145,7 +154,7 @@ function flow(i, v) {
     const c = v[j];
     const blankBefore = j === 0 || BLANK(v[j - 1]);
     if (BLANK(c)) continue;
-    if (c === "#" && blankBefore) return depth === 0 || fail("a flow collection over more than one line");
+    if (c === "#" && blankBefore) return depth === 0 ? j : fail("a flow collection over more than one line");
     if (depth === 0 && j > 0) fail("text after a flow collection");
     if (c === '"' || c === "'") {
       if (state !== "start") fail("a quote inside a plain scalar of a flow collection, or right after a colon or a quoted scalar");
@@ -182,11 +191,13 @@ function flow(i, v) {
     // A plain scalar goes on: letters, blanks, and # or a colon with no blank.
   }
   if (depth !== 0) fail("a flow collection over more than one line");
+  return v.length;
 }
 
 // Checks a plain value: it must not start with an indicator, and up to its
 // comment (a # after a blank) it must not hold a colon before a blank or
-// the end, which YAML reads as a key.
+// the end, which YAML reads as a key. Returns the index of the # of its
+// comment, or the length of V.
 function plainValue(i, v) {
   const fail = (why) => {
     throw new Error(`line ${i + 1}: ${why}`);
@@ -194,9 +205,10 @@ function plainValue(i, v) {
   if ("&*!".includes(v[0])) fail("an anchor, an alias or a tag");
   if ("%@`,]}".includes(v[0]) || ("-?:".includes(v[0]) && (v[1] === undefined || BLANK(v[1])))) fail(`a value that starts with ${v[0]}`);
   for (let k = 0; k < v.length; k++) {
-    if (v[k] === "#" && k > 0 && BLANK(v[k - 1])) return;
+    if (v[k] === "#" && k > 0 && BLANK(v[k - 1])) return k;
     if (v[k] === ":" && (k + 1 === v.length || BLANK(v[k + 1]))) fail("a colon and a blank inside a plain value");
   }
+  return v.length;
 }
 
 // Returns a Set with the 0-based index of each line that holds the `uses:`
@@ -221,7 +233,7 @@ function read(text) {
   if (other) throw new Error(`line ${decoded.slice(0, other.index).split("\n").length}: a line break that is not \\n or \\r\\n`);
   if (decoded.includes("\ufeff")) throw new Error("a byte order mark after the start");
   const control = CONTROL.exec(decoded);
-  if (control) throw new Error(`line ${decoded.slice(0, control.index).split("\n").length}: a control character or a byte that is not UTF-8`);
+  if (control) throw new Error(`line ${decoded.slice(0, control.index).split("\n").length}: a control character, a noncharacter or a byte that is not UTF-8`);
   const lines = body.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const found = new Set();
   const shape = lines.map(() => "");
@@ -230,13 +242,19 @@ function read(text) {
   // A block scalar: its key or "- " is at col; indent is the indent of its
   // first line with text, blank the most blanks of a line before that one.
   let block = null;
+  let root = false; // a line with text was read
   const fail = (i, why) => {
     throw new Error(`line ${i + 1}: ${why}`);
   };
 
-  // The value after a key or a "- " at column col, from text. Returns true
-  // when the value is empty, so that a child node follows.
+  // The value after a key or a "- " at column col, from text (with the
+  // blanks before it taken away). Returns true when the value is empty, so
+  // that a child node follows. A tab before the comment of the line throws:
+  // YAML takes a tab between a key or "- " and its value as a blank, so
+  // "key: <tab>'x" is a quoted scalar, and the checks below would take it
+  // for a plain one.
   const value = (i, v, col) => {
+    let comment;
     if (v === "" || /^#/.test(v)) {
       parts.push("empty");
       return true;
@@ -244,19 +262,22 @@ function read(text) {
     if (v[0] === "|" || v[0] === ">") {
       if (!/^[|>][+-]?(?:[ ]+#.*)?[ ]*$/.test(v)) fail(i, "a block scalar header with an indent digit or text after it");
       block = { col, indent: null, blank: 0 };
+      comment = v.indexOf("#");
       parts.push("block");
     } else if (v[0] === '"' || v[0] === "'") {
       const end = closingQuote(v, 1, v[0]);
       if (end < 0) fail(i, "a quoted scalar over more than one line");
       if (!onlyComment(v.slice(end + 1))) fail(i, "text after a quoted scalar");
+      comment = v.indexOf("#", end + 1);
       parts.push(`quoted ${v[0]}`);
     } else if (v[0] === "[" || v[0] === "{") {
-      flow(i, v);
+      comment = flow(i, v);
       parts.push("flow");
     } else {
-      plainValue(i, v);
+      comment = plainValue(i, v);
       parts.push("plain");
     }
+    if (v.slice(0, comment < 0 ? v.length : comment).includes("\t")) fail(i, "a tab outside a comment and a block scalar");
     return false;
   };
 
@@ -325,7 +346,11 @@ function read(text) {
     // so is a jobs: list.
     const isJob = p.length === 2 && p[0] === "jobs" && p[1] !== ITEM;
     const isStep = p.length === 4 && p[0] === "jobs" && p[1] !== ITEM && p[2] === "steps" && p[3] === ITEM;
-    if (name === "uses" && key.raw === "uses" && !map.open && (isStep || isJob)) {
+    // A uses: key of a step or a job in quotes or with a blank before its
+    // colon is a uses: key for YAML, but parsePin() and the check read only
+    // `uses:`: the bump would leave its pin as it is and say nothing.
+    if (name === "uses" && (isStep || isJob) && (key.raw !== "uses" || key.end !== "uses:".length)) fail(i, "a uses: key in quotes or with a blank before its colon");
+    if (name === "uses" && !map.open && (isStep || isJob)) {
       found.add(i);
       parts.push("pin");
     }
@@ -363,6 +388,11 @@ function read(text) {
       stack.pop();
       top = stack[stack.length - 1];
     }
+    // The first line with text starts the root node. A later line that no
+    // container of it can take (less indent than that line, or a key after
+    // a root list) would start a second root node, which YAML refuses.
+    if (!top && root) fail(i, "a second root node, or a line with less indent than the first line");
+    root = true;
     parts = [];
     node(i, indent, body, top);
     shape[i] = parts.join(" ");

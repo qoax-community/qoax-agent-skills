@@ -19,7 +19,9 @@
 // The cases of round 6 check the subset of YAML that lib/pin.mjs reads:
 // anything outside it makes the reader refuse the whole file. Each case
 // that the check of the fifth repair found (N01-N04, N36, N37, N43-N45)
-// failed on e4b3a02. The last checks read lineShapes() of lib/pin.mjs (a
+// failed on e4b3a02, and each case of round 7 with a number (T02-T17,
+// R01-R19: a tab before a value, a second root node, noncharacters, a
+// uses: key in quotes or with a blank before its colon) failed on 23c48f9. The last checks read lineShapes() of lib/pin.mjs (a
 // pin change that drops a closing quote must change the shape of the
 // lines), pinGoesOn() (a pin with no label whose value goes on), the time
 // that the reader takes for long lines, and the template of this repository
@@ -153,6 +155,37 @@ const cases = [
   ["control character", "refuse", `${job}    steps:\n      - run: echo \u0007\n      - uses: ${pin}\n`],
   ["double-quoted key with an escape", "refuse", `${job}    steps:\n      - "\\x75ses": ${pin}\n`],
   ["one-line quoted, flow and block values", "read", `${job}    env: { A: 'x', "B": "y: z" }\n    steps:\n      - name: 'a # b'\n        run: >-\n          echo\n\n          uses: ${pin}\n      - uses: ${pin} # more text\n      - run: echo "${source}"  # it's\n`, 1],
+  // Round 7: the cases of the check of the sixth repair (their numbers).
+  // Each failed on 23c48f9. A tab between a key or "- " and its value: YAML
+  // takes it as a blank, so the value is a quoted scalar, a flow collection,
+  // an anchor, an alias or a tag, and the reader took it for a plain one.
+  ["T02 tab, then a tag", "refuse", `${job}    env:\n      A: \t!!binary aGk=\n    steps:\n      - uses: ${pin}\n`],
+  ["T03 tab, then a single quote over the next steps", "refuse", `${job}    steps:\n      - name: \t'x\n      - uses: ${pin}\n      - run: y'\n`],
+  ["T04 tab, then a double quote over the next keys", "refuse", `${job}    steps:\n      - name: \t"x\n        uses: ${pin}\n        run: y"\n`],
+  ["T05 tab, then a single quote over a job pin", "refuse", `on: push\njobs:\n  x:\n    name: \t'x\n    uses: ${pin}\n    z: y'\n`],
+  ["T10 tab, then an anchor and an alias", "refuse", `${job}    env: \t&s ${source}@${old}\n    steps:\n      - uses: \t*s\n      - uses: ${pin}\n`],
+  ["T11 tab, then a double quote that ends at column 0", "refuse", `name: \t"x\njobs:\n  x:\n    uses: ${pin}\nz: y"\non: push\n`],
+  ["T13 tab, then a flow list with an open quote", "refuse", `${job}    env: \t["x\n    steps:\n      - uses: ${pin}\n    z: y #"]\n`],
+  ["T14 \"- \", tab, then a single quote over the next step", "refuse", `${job}    steps:\n      - \t'x\n      - uses: ${pin}\n      - y'\n`],
+  ["T15 tab, then a single quote that ends in a comment line", "refuse", `${job}    steps:\n      - name: \t'x\n      - uses: ${pin}\n      # '\n`],
+  ["T17 tab, then a double quote that ends in a later step", "refuse", `${job}    steps:\n      - name: \t"x\n      - uses: ${pin}\n      - run: echo \\"y\\" done"\n`],
+  // A tab in a comment or in the text of a block scalar is no part of the
+  // structure, so the reader still reads the file.
+  ["tabs in comments and in a block scalar", "read", `${job}    # a\tcomment\n    steps:\n      - run: |\n          \techo\n        shell: bash # a\tb\n      - uses: ${source}@${old} # v1.0.0\tkept\n      - uses: ${pin} #\tmore\n`, 2],
+  // A second root node: YAML refuses the file, the reader read both roots.
+  ["R01 a second root at column 0 after a root at column 1", "refuse", ` on: push\n jobs:\n   x:\n     steps:\n       - uses: ${pin}\njobs:\n  y:\n    uses: ${pin}\n`],
+  ["R03 a key at column 0 after a root at column 2", "refuse", `  on: push\n  jobs:\n    x:\n      steps:\n        - uses: ${pin}\nname: late\n`],
+  ["a key after a root list", "refuse", `- a\njobs:\n  x:\n    uses: ${pin}\n`],
+  ["root at column 2", "read", `  on: push\n  jobs:\n    x:\n      steps:\n        - uses: ${pin}\n`, 1],
+  // Noncharacters, which YAML does not allow.
+  ["R04 U+FFFE in a comment", "refuse", `${job}    # note \ufffe here\n    steps:\n      - uses: ${pin}\n`],
+  ["R05 U+FFFF in a plain value", "refuse", `${job}    env:\n      A: x\uffffy\n    steps:\n      - uses: ${pin}\n`],
+  ["U+FDD0 and U+1FFFE", "refuse", `${job}    env:\n      A: x\ufdd0y\n      B: \u{1fffe}\n    steps:\n      - uses: ${pin}\n`],
+  // A uses: key of a step that YAML reads but the bump does not: the file is
+  // refused (and named in a warning), so its pin does not stay without one.
+  ["R17 blank before the colon of uses", "refuse", `${job}    steps:\n      - uses : ${pin}\n`],
+  ["R19 uses key in single quotes", "refuse", `${job}    steps:\n      - 'uses': ${pin}\n`],
+  ["uses key of a job in double quotes", "refuse", `on: push\njobs:\n  x:\n    "uses": ${pin}\n`],
 ];
 
 // Lines (0-based) of the uses: keys of steps and jobs, as the parser reads
