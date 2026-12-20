@@ -7,12 +7,16 @@
 # qoax-community/qoax-agent-skills-bot ("Bump modern-web-guidance"). It runs
 # the same gates in a job with no key, and opens the pull request from a
 # second job with an App token for this repository only. No App key is in
-# this repository.
+# this repository. The bump pull request links the runs of this workflow for
+# the gate table and the package report.
+#
+# Tuesday: upstream publishes on Monday around 15:00 UTC, so a release is 14
+# days old on a Monday afternoon, and the Tuesday run takes it.
 name: Check modern-web-guidance
 
 on:
   schedule:
-    - cron: "53 4 * * 1"
+    - cron: "53 4 * * 2"
   workflow_dispatch:
     inputs:
       version:
