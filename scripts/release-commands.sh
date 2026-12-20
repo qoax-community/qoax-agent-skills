@@ -86,7 +86,7 @@ echo "::notice title=Make the release $tag by hand::An organisation admin runs: 
   echo "$release_cmd"
   echo '```'
   echo
-  echo "The skills bot in qoax-community/qoax-agent-skills-bot looks for a new release tag every six hours and then opens the update pull requests in the consumers. To start it at once, run its \"Update consumers\" workflow."
+  echo "The skills bot in the private bot repository looks for a new release tag every six hours and then opens the update pull requests in the consumers. To start it at once, run its \"Update consumers\" workflow."
 } >"$work_body"
 cat "$work_body" >>"$summary"
 echo "Next release: $tag. The job summary has the commands."

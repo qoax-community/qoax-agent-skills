@@ -2,7 +2,7 @@
 # Update the skills of one repository and open or refresh one pull request,
 # in one job. The action runs it with `update: "true"` and GITHUB_TOKEN, and
 # a person can run it for a test. Run it in a clone of the repository, on its
-# default branch. The bot of qoax-agent-skills-bot does not use it: there
+# default branch. The skills bot does not use it: in the bot repository
 # the two halves run in two jobs, and only the second has the App key.
 #
 # 1. The source checkout: --source-dir, or a new clone of the main branch of

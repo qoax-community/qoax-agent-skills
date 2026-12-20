@@ -15,8 +15,8 @@
 #   contents, pull_requests and workflows write.
 # It revokes each token after use.
 #
-# The bot runs this script in qoax-community/qoax-agent-skills-bot, a private
-# repository, with --log-names. Without --log-names, the script prints only
+# The bot runs this script in the private bot repository of the
+# organisation, with --log-names. Without --log-names, the script prints only
 # counts and the outcome of each consumer by number, not the names of the
 # repositories or their files, for a log that other people can read.
 #

@@ -444,9 +444,8 @@ Dependabot does for a dependency. A consumer is a repository where the
 `qoax-skills-bot` GitHub App is installed and whose `skills-lock.json` has a
 skill from this repository.
 
-The bot runs from the private repository
-[qoax-community/qoax-agent-skills-bot](https://github.com/qoax-community/qoax-agent-skills-bot),
-so that its logs can name private repositories. That repository has the App
+The bot runs from a private repository of the organisation (the bot
+repository), so that its logs can name private repositories. That repository has the App
 key. This repository has no App key, and no workflow here can start the bot
 or take the name of a consumer. The bot runs the scripts of this repository
 from a commit that its workflows pin: a change of the scripts here reaches
@@ -723,7 +722,7 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
 
 Upstream releases the `modern-web-guidance` and `chrome-extensions` skills
 almost each week. The "Bump modern-web-guidance" workflow of the skills bot
-in qoax-community/qoax-agent-skills-bot moves the pin at most once in 28
+in the private bot repository moves the pin at most once in 28
 days. The "Check modern-web-guidance" workflow of this repository runs the
 same gates and checks each Tuesday and by hand, with no key and no push, so
 that everyone can read the results. Both run on Tuesday: upstream publishes
@@ -879,7 +878,7 @@ vX.Y.Z" with the commands, once for each tag. When a second bump lands
 before the tag, it puts the commands for the new commit into the open
 issue. The tag push starts
 the release workflow, which makes the GitHub release, with notes from the
-merged pull requests. The skills bot in qoax-community/qoax-agent-skills-bot
+merged pull requests. The skills bot in the private bot repository
 looks for a new release tag every six hours, then opens the update pull
 requests. To start it at once, run "Update consumers" there by hand. If the
 release workflow does not start, run it by hand:

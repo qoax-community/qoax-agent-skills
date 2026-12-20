@@ -3,8 +3,8 @@
 # gives the gate results and a static report of the package change, for
 # everyone to read.
 #
-# The bump pull request comes from the skills bot in the private repository
-# qoax-community/qoax-agent-skills-bot ("Bump modern-web-guidance"). It runs
+# The bump pull request comes from the skills bot in the private bot
+# repository of the organisation ("Bump modern-web-guidance"). It runs
 # the same gates in a job with no key, and opens the pull request from a
 # second job with an App token for this repository only. No App key is in
 # this repository. The bump pull request links the runs of this workflow for

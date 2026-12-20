@@ -6,7 +6,7 @@
 # tag, and GitHub Actions cannot be a bypass actor of that ruleset. An App as
 # bypass actor would make the App key a key that can make release tags. So an
 # organisation admin makes the tag by hand. The tag starts "Release". The
-# skills bot in qoax-community/qoax-agent-skills-bot finds the new tag and
+# skills bot in the private bot repository finds the new tag and
 # opens the update pull requests. scripts/release-commands.sh refuses a value
 # that is not vX.Y.Z, because a person runs the printed commands.
 name: Release after a bump

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The publish half of the modern-web-guidance bump. The bot runs it in the
-# job with the App key of qoax-community/qoax-agent-skills-bot, from a copy
+# job with the App key of the private bot repository, from a copy
 # of the scripts pinned by commit, on a clean clone of main of this
 # repository (--root, default: the repository of the script). It runs no
 # code of that clone. The prepare job ran bump-mwg.mjs with the npm gates,
@@ -129,7 +129,7 @@ printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance
   echo "| --- | --- | --- |"
   awk '{ s = ($1 == "A") ? "added" : ($1 == "D") ? "removed" : ($1 == "M") ? "changed" : $1; m = $2; f = $3; if ($3 ~ /^\(was/) { m = $2 " " $3 " " $4; f = $5 } printf "| %s | %s | `%s` |\n", s, m, f }' "$work/files"
   echo
-  echo "Read the diff of each file before you merge. The public workflow [Check modern-web-guidance](https://github.com/$repo/actions/workflows/check-modern-web-guidance.yml) runs the same gates on the npm package; its job summary has the gate table and the package report. After the merge, \"Release after a bump\" names the next patch release and opens an issue with the commands. An organisation admin makes the tag by hand. The bot in qoax-agent-skills-bot finds the new tag and opens the update pull requests in the consumers."
+  echo "Read the diff of each file before you merge. The public workflow [Check modern-web-guidance](https://github.com/$repo/actions/workflows/check-modern-web-guidance.yml) runs the same gates on the npm package; its job summary has the gate table and the package report. After the merge, \"Release after a bump\" names the next patch release and opens an issue with the commands. An organisation admin makes the tag by hand. The skills bot finds the new tag and opens the update pull requests in the consumers."
   echo
   echo "### Referenced Issue"
   echo "None."
