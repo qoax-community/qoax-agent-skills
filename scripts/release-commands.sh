@@ -3,8 +3,9 @@
 # commands that make it. "Release after a bump" runs this script. It pushes
 # no tag: an organisation admin runs the printed commands by hand. With
 # OPEN_ISSUE=true, it also opens an issue "Make the release vX.Y.Z" with the
-# commands, unless an open issue has that title, so that the tag is not
-# forgotten.
+# commands, so that the tag is not forgotten. When an open issue has that
+# title (a second bump before the tag), it puts the new commands, for the new
+# commit, in the body of that issue.
 #
 # A person copies the commands into a shell, so each value in them must be
 # safe there. The releases come from upstream/sources.json on main, which a
@@ -92,12 +93,17 @@ echo "Next release: $tag. The job summary has the commands."
 echo "$tag_cmd"
 if [[ ${OPEN_ISSUE:-false} == true ]]; then
   title="Make the release $tag"
-  open=$(gh issue list --repo "$repo" --state open --search "\"$title\" in:title" --json title --jq "[.[] | select(.title == \"$title\")] | length") ||
+  open=$(gh issue list --repo "$repo" --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\") | .number] | first // empty") ||
     { echo "::error::Cannot list the issues."; exit 1; }
-  if [[ $open != 0 ]]; then
-    echo "An open issue \"$title\" is there."
+  [[ -z $open || $open =~ ^[0-9]+$ ]] || { echo "::error::Cannot read the issues."; exit 1; }
+  printf '\n%s\n' "Close this issue when the release is there." >>"$work_body"
+  if [[ -n $open ]]; then
+    # A second bump before the tag: the release must name the new commit,
+    # so the open issue gets the new commands.
+    gh issue edit "$open" --repo "$repo" --body-file "$work_body" >/dev/null ||
+      { echo "::error::Cannot update the issue \"$title\"."; exit 1; }
+    echo "Updated the open issue \"$title\" (#$open) with the commands for $sha."
   else
-    printf '\n%s\n' "Close this issue when the release is there." >>"$work_body"
     gh issue create --repo "$repo" --title "$title" --body-file "$work_body" >/dev/null ||
       { echo "::error::Cannot open the issue \"$title\"."; exit 1; }
     echo "Opened the issue \"$title\"."

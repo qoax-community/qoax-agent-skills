@@ -27,7 +27,14 @@
 // With --root DIR first, the script reads and writes upstream/sources.json,
 // upstream/patches and plugins/ of DIR, and takes the transforms from its own
 // repository. The modern-web-guidance bump of the bot runs a pinned copy of
-// the scripts on a clone of main this way.
+// the scripts on a clone of main this way. sources.json of DIR is data, so
+// the script checks each value before it uses one: the skill, plugin and
+// transform names are plain names ([a-z0-9-]), a patch is a plain file name
+// that ends in .patch, and no path has a ".." part. It imports only the
+// transform of a source that it builds, and only a regular file in
+// upstream/transforms of its own repository. A patch may not make a link, a
+// submodule or another mode than 100644 or 100755, and after the patches and
+// the transform the folder may hold only folders and regular files.
 //
 // Exit status of check: 0 when nothing changed, 3 when an upstream changed, 1 on error.
 // check only reports a change of a source with "check": "report". That change
@@ -41,29 +48,55 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const codeRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const codeRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const argv = process.argv.slice(2);
-const repoRoot = argv[0] === "--root" && argv[1] ? argv.splice(0, 2)[1] : codeRoot;
+// Resolved, so that git apply in a scratch folder finds the patches.
+const repoRoot = resolve(argv[0] === "--root" && argv[1] ? argv.splice(0, 2)[1] : codeRoot);
 const sourcesPath = join(repoRoot, "upstream", "sources.json");
 const sources = JSON.parse(readFileSync(sourcesPath, "utf-8"));
 const base = process.env.UPSTREAM_GIT_BASE ?? "https://github.com/";
+
+// The values of a source that name files or code. A bad value throws.
+const PLAIN = /^[a-z0-9][a-z0-9-]*$/;
+const safePath = (value) =>
+  typeof value === "string" && value !== "" && !value.startsWith("/") && !value.split("/").some((part) => part === ".." || part === ".") && !/[\\\0]/.test(value);
+function checkSource(name, src) {
+  const bad = [];
+  if (!PLAIN.test(name)) bad.push("the name");
+  if (!PLAIN.test(String(src?.plugin))) bad.push("plugin");
+  if (src && "transform" in src && !PLAIN.test(String(src.transform))) bad.push("transform");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(src?.repo))) bad.push("repo");
+  if (!safePath(src?.path)) bad.push("path");
+  if (!safePath(String(src?.licence).replace(/^\//, ""))) bad.push("licence");
+  if (!Array.isArray(src?.files) || !src.files.every(safePath)) bad.push("files");
+  if (!Array.isArray(src?.patches ?? []) || !(src.patches ?? []).every((f) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.patch$/.test(String(f)))) bad.push("patches");
+  if (bad.length) throw new Error(`upstream/sources.json: ${JSON.stringify(name)} has a bad value in: ${bad.join(", ")}`);
+}
+
+// The transform NAME of this repository of the script: a regular file in
+// upstream/transforms, imported only when a build needs it.
 const transforms = {};
-for (const src of Object.values(sources)) {
-  if (src.transform && !transforms[src.transform]) {
-    transforms[src.transform] = (await import(join(codeRoot, "upstream", "transforms", `${src.transform}.mjs`))).default;
+async function transformOf(name) {
+  if (!PLAIN.test(name)) throw new Error(`bad transform name ${JSON.stringify(name)}`);
+  if (!transforms[name]) {
+    const file = join(codeRoot, "upstream", "transforms", `${name}.mjs`);
+    if (!lstatSync(file).isFile()) throw new Error(`upstream/transforms/${name}.mjs is not a regular file`);
+    transforms[name] = (await import(pathToFileURL(file).href)).default;
   }
+  return transforms[name];
 }
 
 const git = (cwd, ...args) =>
@@ -89,22 +122,38 @@ function fetchAt(src, ref, paths) {
   return dir;
 }
 
+// Each regular file under dir. lstat: a link or another file type throws,
+// so that no copy or compare follows a link.
 function listFiles(dir, prefix = "") {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
     const rel = prefix ? `${prefix}/${name}` : name;
-    return statSync(full).isDirectory() ? listFiles(full, rel) : [rel];
+    const stat = lstatSync(full);
+    if (stat.isDirectory()) return listFiles(full, rel);
+    if (!stat.isFile()) throw new Error(`${rel} is a symbolic link or not a regular file`);
+    return [rel];
   });
 }
 
 // Copy one file and keep its mode, so an executable script stays executable.
 function copyFile(from, to) {
+  if (!lstatSync(from).isFile()) throw new Error(`${from} is not a regular file`);
   mkdirSync(dirname(to), { recursive: true });
   copyFileSync(from, to);
-  chmodSync(to, statSync(from).mode & 0o777);
+  chmodSync(to, isExecutable(from) ? 0o755 : 0o644);
 }
 
-const isExecutable = (path) => (statSync(path).mode & 0o111) !== 0;
+const isExecutable = (path) => (lstatSync(path).mode & 0o111) !== 0;
+
+// A patch may change only regular files: no link (120000), no submodule
+// (160000) and no other mode.
+function checkPatch(file) {
+  const text = readFileSync(file, "utf-8");
+  for (const line of text.split(/\r?\n/)) {
+    const mode = /^(?:new file mode|deleted file mode|new mode|old mode) (\d+)$/.exec(line)?.[1] ?? /^index [0-9a-f]+\.\.[0-9a-f]+ (\d+)$/.exec(line)?.[1];
+    if (mode && mode !== "100644" && mode !== "100755") throw new Error(`${file}: the patch has the mode ${mode}; only regular files may change`);
+  }
+}
 
 const licencePathOf = (src) =>
   src.licence.startsWith("/") ? src.licence.slice(1) : `${src.path}/${src.licence}`;
@@ -140,8 +189,10 @@ function writeBlob(dir, entry, to, label) {
 }
 
 // Fetch src at ref and make the skill folder in <dir>/out/<name>: the listed
-// files, the licence as LICENSE, then the local patches. The caller removes dir.
-function build(name, src, ref) {
+// files, the licence as LICENSE, then the local patches and the transform.
+// The caller removes dir.
+async function build(name, src, ref) {
+  const transform = src.transform ? await transformOf(src.transform) : null;
   const licencePath = licencePathOf(src);
   const dir = fetchAt(src, ref, [`/${src.path}/`, `/${licencePath}`]);
   try {
@@ -159,9 +210,13 @@ function build(name, src, ref) {
     for (const file of src.files) writeBlob(dir, entries.get(file), join(out, file), `${src.path}/${file}`);
     writeBlob(dir, entryAt(dir, licencePath), join(out, "LICENSE"), licencePath);
     for (const patch of src.patches ?? []) {
-      git(dir, "apply", `--directory=out/${name}`, join(repoRoot, "upstream", "patches", name, patch));
+      const file = join(repoRoot, "upstream", "patches", name, patch);
+      checkPatch(file);
+      git(dir, "apply", `--directory=out/${name}`, file);
     }
-    if (src.transform) transforms[src.transform]({ name, src: { ...src, commit }, out });
+    if (transform) transform({ name, src: { ...src, commit }, out });
+    // Only folders and regular files, whatever a patch or the transform did.
+    listFiles(out);
     return { dir, out, commit, tree, dropped };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
@@ -191,10 +246,10 @@ function check() {
   process.exit(changed > 0 ? 3 : 0);
 }
 
-function pull(name, ref = "HEAD") {
-  const src = sources[name];
+async function pull(name, ref = "HEAD") {
+  const src = Object.hasOwn(sources, name) ? sources[name] : null;
   if (!src) throw new Error(`no source named ${name} in upstream/sources.json`);
-  const { dir, out, commit, tree, dropped } = build(name, src, ref);
+  const { dir, out, commit, tree, dropped } = await build(name, src, ref);
   try {
     const to = join(repoRoot, "plugins", src.plugin, "skills", name);
     rmSync(to, { recursive: true, force: true });
@@ -225,10 +280,10 @@ function differences(want, have) {
   return found;
 }
 
-function verify() {
+async function verify() {
   let failed = 0;
   for (const [name, src] of Object.entries(sources)) {
-    const { dir, out } = build(name, src, src.commit);
+    const { dir, out } = await build(name, src, src.commit);
     try {
       const found = differences(out, join(repoRoot, "plugins", src.plugin, "skills", name));
       if (found.length === 0) console.log(`ok ${name}`);
@@ -243,9 +298,10 @@ function verify() {
 
 const [command, ...rest] = argv;
 try {
+  for (const [name, src] of Object.entries(sources)) checkSource(name, src);
   if (command === "check") check();
-  else if (command === "verify") verify();
-  else if (command === "pull" && rest[0]) pull(rest[0], rest[1]);
+  else if (command === "verify") await verify();
+  else if (command === "pull" && rest[0]) await pull(rest[0], rest[1]);
   else {
     console.error("usage: sync-upstream.mjs [--root DIR] check | verify | pull NAME [SHA]");
     process.exit(2);

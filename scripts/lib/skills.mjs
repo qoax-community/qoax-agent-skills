@@ -1,11 +1,14 @@
 // Shared code of the skills bot: read skill folders strictly, hash them as the
 // skills CLI does, and compute the lock entries that an update must write.
 // apply-update.mjs and check-staged-update.mjs import it. Neither trusts the
-// build artifact for these values: they read the source checkout.
+// build artifact for these values: they read the source from its git objects
+// at one commit (sourceTree), never from the working tree, so that a
+// symbolic link in the source checkout cannot point them at other files.
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 export const SOURCE_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -61,40 +64,94 @@ export function listFolder(dir) {
 }
 
 // computeSkillFolderHash of skills@1.7.3: SHA-256 over each file, sorted with
-// localeCompare on the relative path, as path then content.
+// localeCompare on the relative path, as path then content. A file of
+// listFolder has its path in abs, a file of sourceSkill its bytes in data.
+export const fileBytes = (file) => file.data ?? readFileSync(file.abs);
 export function folderHash(files) {
   const hash = createHash("sha256");
   for (const path of [...files.keys()].sort((a, b) => a.localeCompare(b))) {
     hash.update(path);
-    hash.update(readFileSync(files.get(path).abs));
+    hash.update(fileBytes(files.get(path)));
   }
   return hash.digest("hex");
 }
 
-// The skillPath of a skill in the source checkout: exactly one
-// plugins/<plugin>/skills/<name>/SKILL.md. null when the source no longer has
-// the skill.
-export function findSkill(sourceDir, name) {
+const git = (dir, args, input) =>
+  execFileSync("git", ["-c", "core.quotePath=false", "-C", dir, ...args], {
+    input,
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" },
+  });
+
+// The plugins/ tree of the source at the HEAD commit of SOURCE_DIR, from the
+// git objects: {dir, commit, entries: Map path -> {mode, type, oid}}.
+// ls-tree goes only through folders of the tree, so a symbolic link is one
+// entry, and nothing behind it is read. A symbolic link, a submodule or any
+// other mode under plugins/ stops the bot, as check-repo.mjs stops it in CI.
+export function sourceTree(sourceDir) {
+  const commit = git(sourceDir, ["rev-parse", "--verify", "HEAD^{commit}"]).toString("utf-8").trim();
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("cannot read the commit of the source checkout");
+  const entries = new Map();
+  for (const line of git(sourceDir, ["ls-tree", "-r", "-t", "-z", "--full-tree", commit, "--", "plugins"]).toString("utf-8").split("\0")) {
+    if (line === "") continue;
+    const tab = line.indexOf("\t");
+    const [mode, type, oid] = line.slice(0, tab).split(" ");
+    const path = line.slice(tab + 1);
+    if (mode === "120000" || mode === "160000") throw new Error(`${path} is a symbolic link or a submodule in the source commit`);
+    if (!(mode === "040000" && type === "tree") && !((mode === "100644" || mode === "100755") && type === "blob")) {
+      throw new Error(`${path} has the mode ${mode} in the source commit`);
+    }
+    entries.set(path, { mode, type, oid });
+  }
+  return { dir: sourceDir, commit, entries };
+}
+
+// The bytes of each blob, with one git cat-file --batch.
+function readBlobs(dir, oids) {
+  const out = new Map();
+  if (oids.length === 0) return out;
+  const buf = git(dir, ["cat-file", "--batch"], `${oids.join("\n")}\n`);
+  let at = 0;
+  for (const oid of oids) {
+    const nl = buf.indexOf(0x0a, at);
+    const [got, type, size] = buf.subarray(at, nl).toString("utf-8").split(" ");
+    if (nl < 0 || got !== oid || type !== "blob" || !/^\d+$/.test(size ?? "")) throw new Error(`cannot read the blob ${oid} of the source`);
+    out.set(oid, buf.subarray(nl + 1, nl + 1 + Number(size)));
+    at = nl + 1 + Number(size) + 1;
+  }
+  return out;
+}
+
+// The skillPath of a skill in the source tree: exactly one
+// plugins/<plugin>/skills/<name>/SKILL.md, a regular file. null when the
+// source no longer has the skill.
+export function findSkill(tree, name) {
   if (!NAME_RE.test(name)) throw new Error(`bad skill name: ${name}`);
   const found = [];
-  for (const plugin of readdirSync(join(sourceDir, "plugins")).sort()) {
-    const path = `plugins/${plugin}/skills/${name}/SKILL.md`;
-    try {
-      if (lstatSync(join(sourceDir, path)).isFile()) found.push(path);
-    } catch {
-      // Not in this plugin.
-    }
+  for (const [path, e] of tree.entries) {
+    const match = /^plugins\/[^/]+\/skills\/([^/]+)\/SKILL\.md$/.exec(path);
+    if (match && match[1] === name && e.type === "blob") found.push(path);
   }
   if (found.length > 1) throw new Error(`${name} is in more than one plugin`);
   return found[0] ?? null;
 }
 
-// The skill of the source for each name: its skillPath, its files and hash.
-// null when the source no longer has the skill.
-export function sourceSkill(sourceDir, name) {
-  const skillPath = findSkill(sourceDir, name);
+// The skill of the source for each name: its skillPath, its files (Map
+// relative path -> {exec, data}) and hash, all from the git objects of the
+// commit. null when the source no longer has the skill.
+export function sourceSkill(tree, name) {
+  const skillPath = findSkill(tree, name);
   if (!skillPath) return null;
-  const files = listFolder(join(sourceDir, dirname(skillPath)));
+  const prefix = skillPath.slice(0, -"SKILL.md".length);
+  const blobs = [...tree.entries].filter(([path, e]) => path.startsWith(prefix) && e.type === "blob");
+  for (const [path] of blobs) {
+    if (path.slice(prefix.length).split("/").some((part) => part === ".git" || part === "node_modules")) {
+      throw new Error(`${path} is in a folder that the hash skips`);
+    }
+  }
+  const data = readBlobs(tree.dir, [...new Set(blobs.map(([, e]) => e.oid))]);
+  const files = new Map(blobs.map(([path, e]) => [path.slice(prefix.length), { exec: e.mode === "100755", data: data.get(e.oid) }]));
   return { skillPath, files, hash: folderHash(files) };
 }
 
@@ -104,7 +161,7 @@ export function sourceSkill(sourceDir, name) {
 // the base text when nothing changed. Else it is the lock as the skills CLI
 // writes it, JSON.stringify with 2 spaces: a field of an entry keeps its
 // value, but other formatting of the base text does not stay.
-export function expectedLock(baseText, source, sourceDir) {
+export function expectedLock(baseText, source, tree) {
   const lock = JSON.parse(baseText);
   if (!lock || typeof lock !== "object" || !lock.skills || typeof lock.skills !== "object") {
     throw new Error("skills-lock.json has no skills");
@@ -118,7 +175,7 @@ export function expectedLock(baseText, source, sourceDir) {
     if (!NAME_RE.test(name)) throw new Error(`bad skill name in skills-lock.json: ${name}`);
     if (entry.sourceType !== "github") throw new Error(`the lock entry ${name} has the source type ${entry.sourceType}`);
     if (entry.ref) throw new Error(`the lock entry ${name} has a ref. The bot updates only entries without one.`);
-    const skill = sourceSkill(sourceDir, name);
+    const skill = sourceSkill(tree, name);
     if (!skill) {
       gone.push(name);
       changes.push({ name, from: String(entry.computedHash ?? "none"), to: "removed" });

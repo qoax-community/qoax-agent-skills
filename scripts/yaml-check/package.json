@@ -1,0 +1,8 @@
+{
+  "name": "qoax-yaml-check",
+  "private": true,
+  "description": "A pinned YAML parser for the test of lib/pin.mjs (test-update-pr.sh). npm ci installs it from package-lock.json. The bot never runs it.",
+  "dependencies": {
+    "yaml": "2.9.1"
+  }
+}

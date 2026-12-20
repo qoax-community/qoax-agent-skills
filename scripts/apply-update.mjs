@@ -6,7 +6,8 @@
 //   BUILD/build.json   {source, commit, lock: {name: lock entry}}
 //   BUILD/skills/NAME/ the skill folders that the CLI installed
 // For each lock entry of the consumer whose source is SOURCE, the script:
-// - finds the skill in the source checkout SOURCE_DIR (the trusted snapshot),
+// - finds the skill in the git objects of the HEAD commit of SOURCE_DIR (the
+//   trusted snapshot; lib/skills.mjs sourceTree), not in its working tree,
 // - requires that the folder of the build has the same files, byte for byte,
 //   and that the CLI computed the same hash as this script,
 // - replaces .agents/skills/NAME with that folder, with the file modes of the
@@ -31,7 +32,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NAME_RE, SOURCE_RE, expectedLock, listFolder, readBuild } from "./lib/skills.mjs";
+import { NAME_RE, SOURCE_RE, expectedLock, listFolder, readBuild, sourceTree } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const opt = {};
@@ -69,8 +70,9 @@ try {
   // code: read without following links (lib/skills.mjs).
   const { dir: buildDir, build } = readBuild(opt.build);
   if (build.source !== opt.source) die(`the build is of ${build.source}, not of ${opt.source}`);
-  const commit = execFileSync("git", ["-C", opt.sourceDir, "rev-parse", "HEAD"], { encoding: "utf-8" }).trim();
-  if (build.commit !== commit) die(`the build is of commit ${build.commit}, but the source checkout is at ${commit}`);
+  // The trusted snapshot: the git objects of the source at its HEAD commit.
+  const tree = sourceTree(opt.sourceDir);
+  if (build.commit !== tree.commit) die(`the build is of commit ${build.commit}, but the source checkout is at ${tree.commit}`);
 
   const lockPath = join(opt.root, "skills-lock.json");
   if (!lstatSync(lockPath).isFile()) die("skills-lock.json is not a regular file");
@@ -78,7 +80,7 @@ try {
   let fd = noFollow(constants.O_RDONLY);
   const base = readFileSync(fd, "utf-8");
   closeSync(fd);
-  const want = expectedLock(base, opt.source, opt.sourceDir);
+  const want = expectedLock(base, opt.source, tree);
   for (const dir of [".agents", ".agents/skills", ".claude", ".claude/skills"]) realDirOrAbsent(join(opt.root, dir));
 
   for (const name of want.names) {
@@ -92,7 +94,7 @@ try {
       die(`the build of ${name} has other files than the source`);
     }
     for (const path of paths) {
-      if (!readFileSync(built.get(path).abs).equals(readFileSync(skill.files.get(path).abs))) {
+      if (!readFileSync(built.get(path).abs).equals(skill.files.get(path).data)) {
         die(`the build of ${name} differs from the source in ${path}`);
       }
     }

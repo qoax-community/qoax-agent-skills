@@ -41,10 +41,26 @@ function closingQuote(text, from, quote) {
 
 const onlyComment = (text) => /^[ ]*(#.*)?$/.test(text);
 
+// The line breaks that YAML 1.1 knows besides \n and \r\n: a lone \r, NEL
+// (U+0085), LS (U+2028) and PS (U+2029). The runner may break a line there,
+// so a file with one of them throws, and so does a byte order mark after the
+// start. The callers give the bytes of the file as latin1, so the check
+// reads the text again as UTF-8 first.
+const OTHER_BREAK = /\r(?!\n)|[\u0085\u2028\u2029]/;
+const BOM = /^(?:\ufeff|\u00ef\u00bb\u00bf)/;
+
 // Returns a Set with the 0-based index of each line that holds the `uses:`
-// key of a step or a job. Lines end with \n; a \r before it is ignored.
+// key of a step or a job. TEXT is the file as latin1 (or as a string with
+// characters above U+00FF, then as it is). Lines end with \n; a \r before it
+// is ignored. A byte order mark at the start is ignored.
 export function usesLines(text) {
-  const lines = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  const bom = BOM.exec(text)?.[0] ?? "";
+  const body = text.slice(bom.length);
+  const decoded = /[^\x00-\xff]/.test(body) ? body : Buffer.from(body, "latin1").toString("utf-8");
+  const other = OTHER_BREAK.exec(decoded);
+  if (other) throw new Error(`line ${decoded.slice(0, other.index).split("\n").length}: a line break that is not \\n or \\r\\n`);
+  if (decoded.includes("\ufeff")) throw new Error("a byte order mark after the start");
+  const lines = body.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const found = new Set();
   const stack = []; // {col, type: "map"|"seq", path, key, open}
   let block = null; // a block scalar: lines with more indent than col, or blank, are its text
@@ -72,6 +88,10 @@ export function usesLines(text) {
       for (let j = 0; j < v.length; j++) {
         const c = v[j];
         if (c === '"' || c === "'") {
+          // A quote starts a quoted scalar only at the start of a scalar:
+          // after [, {, a comma or a colon, and blanks. Inside a plain
+          // scalar (a'b) it is text, which this reader does not follow.
+          if (!/[[{,:]$/.test(v.slice(0, j).trimEnd())) fail(i, "a quote inside a plain scalar of a flow collection");
           j = closingQuote(v, j + 1, c);
           if (j < 0) fail(i, "a flow collection over more than one line");
         } else if (c === "[" || c === "{") depth++;

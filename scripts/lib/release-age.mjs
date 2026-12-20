@@ -75,3 +75,30 @@ export function preparedProblems({ version, tagCommit, integrity, preparedCommit
   }
   return problems;
 }
+
+// What the bump ships comes from the upstream git commit of the tag
+// (sync-upstream.mjs pull), but the gates check the npm tarball. Each shipped
+// file must be in the tarball with the same bytes, so that the gates and the
+// 14-day age of the npm version cover it. gitFiles: Map upstream path ->
+// Buffer; tarFiles: Map tarball path -> Buffer (package/...). Returns a list
+// of problems.
+export function shippedProblems(gitFiles, tarFiles) {
+  const problems = [];
+  for (const [path, data] of gitFiles) {
+    const packed = tarFiles.get(`package/${path}`);
+    if (!packed) problems.push(`${path} of the upstream commit is not in the npm package`);
+    else if (!packed.equals(data)) problems.push(`${path} of the upstream commit differs from the npm package`);
+  }
+  if (gitFiles.size === 0) problems.push("no shipped file to compare");
+  return problems;
+}
+
+// The org rule for the shipped content too: the upstream commit of the tag
+// must be at least COOLDOWN days old (its committer date). A tag that moves
+// to a new commit fails here even when the npm version is old.
+export function commitAgeProblems({ committed, now = Date.now(), cooldown = MIN_AGE_DAYS }) {
+  if (!(cooldown >= MIN_AGE_DAYS)) throw new Error(`the cooldown must be ${MIN_AGE_DAYS} days or more (org rule)`);
+  if (!Number.isFinite(committed)) return ["cannot read the date of the upstream commit"];
+  const age = (now - committed) / DAY;
+  return age >= cooldown ? [] : [`the upstream commit is ${Math.max(0, age).toFixed(1)} days old, less than the cooldown of ${cooldown} days`];
+}

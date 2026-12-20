@@ -22,19 +22,29 @@
 #
 # Usage: bash update-consumers.sh --owner OWNER... --source OWNER/REPO
 #          --source-dir DIR --build DIR [--only OWNER/NAME] [--dry-run]
-#          [--log-names] [--branch NAME]
+#          [--log-names] [--branch NAME] [--release-out FILE]
 # --source-dir is the checkout of SOURCE that the build used, a full clone
 #   with tags: the pin bump reads the latest release from it. The script
 #   stops when the build is of another commit.
 # --only must name exactly one consumer: a repository of the installations
 # with a skills-lock.json that is valid JSON and has a skill from SOURCE.
 # Else the run fails.
+# --release-out FILE writes the release tag vX.Y.Z that each pin moves to
+# (bump-action-pin.mjs --latest on SOURCE_DIR), so that the workflow names
+# its marker after the release that the run really used.
+# Each consumer gets --require-review: publish-update.sh holds a repository
+# whose default branch has no rule that needs an approval of the last push.
 # Environment: SKILLS_BOT_CLIENT_ID and SKILLS_BOT_PRIVATE_KEY (see
-# app-token.mjs).
+# app-token.mjs). The script unsets SKILLS_BOT_PRIVATE_KEY, so that git, gh
+# and publish-update.sh do not get it in their environment. That does not
+# hide the key from code that runs in this job: on Linux a process of the
+# same user can read /proc/PID/environ of this script and of the step shell,
+# which started with the key, and the memory of the runner. So this job may
+# run no code but the pinned scripts, git, gh and node.
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "update-consumers: needs bash 4 or later" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
-owners=() only='' source='' source_dir='' build=''
+owners=() only='' source='' source_dir='' build='' release_out=''
 dry_run=false log_names=false
 publish_args=()
 while (($#)); do
@@ -47,6 +57,7 @@ while (($#)); do
     --branch) publish_args+=(--branch "$2"); shift 2 ;;
     --dry-run) dry_run=true; publish_args+=(--dry-run); shift ;;
     --log-names) log_names=true; shift ;;
+    --release-out) release_out=$2; shift 2 ;;
     *) echo "update-consumers: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -56,7 +67,8 @@ die() { echo "update-consumers: $*" >&2; exit 1; }
 [[ -z $only || $only =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--only needs OWNER/NAME"
 : "${SKILLS_BOT_CLIENT_ID:?update-consumers: set SKILLS_BOT_CLIENT_ID}"
 : "${SKILLS_BOT_PRIVATE_KEY:?update-consumers: set SKILLS_BOT_PRIVATE_KEY}"
-# Only app-token.mjs gets the key.
+# Only app-token.mjs gets the key in its environment (see the note above:
+# this does not keep it from other code of this job).
 app_key=$SKILLS_BOT_PRIVATE_KEY
 unset SKILLS_BOT_PRIVATE_KEY
 app_token() { SKILLS_BOT_PRIVATE_KEY=$app_key node "$here/scripts/app-token.mjs" "$@"; }
@@ -75,6 +87,12 @@ built=$(node -e '
     .catch((error) => { console.error(error.message); process.exit(1); });
 ' "$here/scripts/lib/skills.mjs" "$build") || die "cannot read build.json"
 [[ $built == "$source $commit" ]] || die "the build is not of $source at the commit of the source checkout"
+if [[ -n $release_out ]]; then
+  release=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$source_dir" --latest | sed -n 's/^to=//p') ||
+    die "cannot read the latest release of $source"
+  [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "bad latest release of $source"
+  echo "$release" >"$release_out"
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -166,7 +184,7 @@ while IFS= read -r repo; do
       GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" GIT_TERMINAL_PROMPT=0 \
       git clone -q --no-tags "https://github.com/$repo.git" "$clone" >"$log" 2>&1 &&
       (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
-        --source-dir "$source_dir" --build "$build" --bump-pin --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
+        --source-dir "$source_dir" --build "$build" --bump-pin --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
       [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual)$ ]] || outcome=failed
     fi

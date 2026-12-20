@@ -11,20 +11,26 @@
 # 1. bump-mwg.mjs --apply-only checks the release rules again (14 days,
 #    forward only, a tag upstream), that the tag still names the commit and
 #    npm still gives the integrity, and the registry metadata (no
-#    dependencies, no scripts). Then it makes the change from the npm
-#    registry and the upstream commit. It runs no npm command.
+#    dependencies, no scripts). It downloads the tarball with that integrity
+#    and checks that each file that ships from the upstream commit is in it
+#    with the same bytes, and that the commit is 14 days old too. Then it
+#    makes the change from the npm registry and the upstream commit. It runs
+#    no npm command, and sync-upstream.mjs imports only the transform of the
+#    pinned scripts.
 # 2. check-staged-paths.mjs: only the two plugins, upstream/sources.json and
 #    README.md change, as regular files.
 # 3. The script writes the commit message, the title and the body from the
-#    staged upstream/sources.json, then lib/bot-pr.sh pushes the branch and
+#    staged upstream/sources.json and the staged file list (each added or
+#    removed file with its mode; a removed file is a breaking change), then
+#    lib/bot-pr.sh pushes the branch and
 #    opens or refreshes the pull request. When a person closed the last pull
 #    request of the bot for this version without a merge, the bot does not
 #    open it again. CI runs all checks again on the pull request.
 #
 # Usage: bash publish-mwg.sh --repo OWNER/NAME --version X.Y.Z --commit SHA
-#          --integrity sha512-... [--root DIR] [--branch NAME]
-#          [--gates-url URL] [--dry-run]
-# --gates-url links the run that has the gate results and the package report.
+#          --integrity sha512-... [--root DIR] [--branch NAME] [--dry-run]
+# The body links the public workflow "Check modern-web-guidance" of --repo,
+# which runs the same gates with a public job summary, and no private run.
 # Environment: see lib/bot-pr.sh.
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "publish-mwg: needs bash 4 or later" >&2; exit 2; }
@@ -32,7 +38,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 export bot_name_of_script=publish-mwg
 # shellcheck source=scripts/lib/bot-pr.sh
 . "$here/scripts/lib/bot-pr.sh"
-repo='' version='' commit='' integrity='' gates_url='' root=$here
+repo='' version='' commit='' integrity='' root=$here
 branch=upstream/modern-web-guidance
 dry_run=false
 while (($#)); do
@@ -43,15 +49,14 @@ while (($#)); do
     --integrity) integrity=$2; shift 2 ;;
     --root) root=$2; shift 2 ;;
     --branch) branch=$2; shift 2 ;;
-    --gates-url) gates_url=$2; shift 2 ;;
     --dry-run) dry_run=true; shift ;;
     *) echo "publish-mwg: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $commit =~ ^[0-9a-f]{40}$ && $integrity =~ ^sha512-[A-Za-z0-9+/]+=*$ ]] ||
   { echo "publish-mwg: give --version X.Y.Z, --commit SHA and --integrity sha512-..." >&2; exit 2; }
-[[ -z $gates_url || $gates_url =~ ^https://github\.com/[A-Za-z0-9_./-]+$ ]] || { echo "publish-mwg: bad --gates-url" >&2; exit 2; }
 die() { bot_die "$@"; }
+root=$(cd "$root" && pwd -P) || die "cannot enter $root"
 cd "$root" || die "cannot enter $root"
 [[ $(git rev-parse --show-toplevel 2>/dev/null) == "$(pwd -P)" && -f upstream/sources.json ]] ||
   die "--root must be the top of a clone of this repository"
@@ -92,6 +97,22 @@ read -r old_version old_commit new_version new_commit published < <(node -e '
 [[ $new_version == "$version" && $new_commit == "$commit" && $old_commit =~ ^[0-9a-f]{40}$ &&
   $old_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $published =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] ||
   die "sources.json does not have the version $version, or has a bad value"
+# Each added, removed or changed file of the two skills, with its mode, from
+# the staged tree. A removed file is a breaking change for a reader of it.
+git -c core.quotePath=false diff --cached --no-renames --raw -z "$bot_base_sha" -- plugins/modern-web-guidance plugins/chrome-extensions >"$work/raw" ||
+  die "git diff failed"
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const parts = require("fs").readFileSync(process.argv[1], "utf-8").split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [, from, to, , , status] = /^:(\d+) (\d+) (\S+) (\S+) (\S+)$/.exec(parts[i]) ?? [];
+    const path = parts[i + 1];
+    if (!status || !/^[\w./-]+$/.test(path)) { console.log("? invalid"); continue; }
+    const mode = status === "D" ? from : to;
+    console.log(`${status} ${mode}${status === "M" && from !== to ? ` (was ${from})` : ""} ${path}`);
+  }
+' "$work/raw" >"$work/files" || die "cannot list the changed files"
+grep -q '^? ' "$work/files" && die "a changed file has a name that the body cannot show"
 if bot_declined "$version"; then
   echo "A person closed the pull request of $version without a merge. The bot opens a new one for the next version."
   exit 0
@@ -103,7 +124,12 @@ printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance
   echo "### Description"
   echo "Update \`modern-web-guidance\` and \`chrome-extensions\` from [v$old_version](https://github.com/$up/releases/tag/v$old_version) to [v$version](https://github.com/$up/releases/tag/v$version) (\`${new_commit:0:12}\`, [diff](https://github.com/$up/compare/${old_commit:0:12}...${new_commit:0:12})). npm published $version on ${published:0:10}."
   echo
-  echo "Read the SKILL.md diff$([[ -n $gates_url ]] && echo " and the package report in [the prepare job]($gates_url)") before you merge. After the merge, \"Release after a bump\" names the next patch release and opens an issue with the commands. An organisation admin makes the tag by hand. The bot in qoax-agent-skills-bot finds the new tag and opens the update pull requests in the consumers."
+  echo
+  echo "| Change | Mode | File |"
+  echo "| --- | --- | --- |"
+  awk '{ s = ($1 == "A") ? "added" : ($1 == "D") ? "removed" : ($1 == "M") ? "changed" : $1; m = $2; f = $3; if ($3 ~ /^\(was/) { m = $2 " " $3 " " $4; f = $5 } printf "| %s | %s | `%s` |\n", s, m, f }' "$work/files"
+  echo
+  echo "Read the diff of each file before you merge. The public workflow [Check modern-web-guidance](https://github.com/$repo/actions/workflows/check-modern-web-guidance.yml) runs the same gates on the npm package; its job summary has the gate table and the package report. After the merge, \"Release after a bump\" names the next patch release and opens an issue with the commands. An organisation admin makes the tag by hand. The bot in qoax-agent-skills-bot finds the new tag and opens the update pull requests in the consumers."
   echo
   echo "### Referenced Issue"
   echo "None."
@@ -116,12 +142,21 @@ printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance
   echo "None of these: this is a dependency update."
   echo
   echo "### Breaking Changes"
-  echo "- [x] **No**, this change is fully backwards-compatible and safe to deploy independently."
-  echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+  if grep -q '^D ' "$work/files"; then
+    echo "- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently."
+    echo "- [x] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+    echo
+    echo "The update removes files from a skill (\"removed\" in the table above). A reader of those files no longer finds them."
+  else
+    echo "- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently."
+    echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
+    echo
+    echo "No file is removed. The bot does not check if the new text of a skill changes how agents behave; read the diff."
+  fi
   echo
   echo "### Validation"
   echo "- The prepare job, with no key, ran the static gates of \`scripts/bump-mwg.mjs\` on the npm package, then \`check-repo.mjs\`, \`sync-upstream.mjs verify\` and \`self-test.sh\` on the result."
-  echo "- The job with the App key ran none of these. It made the change again with \`bump-mwg.mjs --apply-only\` from a copy of the scripts pinned by commit. That checks the 14-day age, that the version is newer than the pin and still in the npm registry, that the tag still names \`${commit:0:12}\` and npm still gives the integrity that the gates checked, and that the registry metadata has no dependencies and no scripts. Then \`check-staged-paths.mjs\` checked that only the two plugins, \`upstream/sources.json\` and \`README.md\` changed."
+  echo "- The job with the App key ran none of these. It made the change again with \`bump-mwg.mjs --apply-only\` from a copy of the scripts pinned by commit. That checks the 14-day age of the npm version and of the upstream commit, that the version is newer than the pin and still in the npm registry, that the tag still names \`${commit:0:12}\` and npm still gives the integrity that the gates checked, that the registry metadata has no dependencies and no scripts, and that each shipped file of the commit is in the tarball with that integrity, byte for byte. Then \`check-staged-paths.mjs\` checked that only the two plugins, \`upstream/sources.json\` and \`README.md\` changed."
   echo "- CI runs the checks of this repository on this pull request. Wait for them before the merge."
   echo
   echo "### Additional Context / Visuals"

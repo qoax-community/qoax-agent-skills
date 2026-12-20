@@ -21,6 +21,14 @@
 //      and the signing certificate names the same workflow
 //    - skill-version.txt in the tarball equals --skill-version in SKILL.md
 //    - upstream has no NOTICE file at the root or in the two skill folders
+//    - shipped content: the bump copies the files of the two skills and the
+//      licence from the upstream git commit of the tag, not from the
+//      tarball. Each of them must be a regular file and must be in the
+//      tarball with the same bytes, so that these gates and the age of the
+//      npm version cover what ships (lib/tarball.mjs reads the tarball as
+//      data, lib/release-age.mjs shippedProblems compares)
+//    - the upstream commit is at least --cooldown days old too, so that a tag
+//      moved to a new commit fails
 // 3. Write the release, the commit and the npm data to upstream/sources.json,
 //    run sync-upstream.mjs pull for both skills (the transform makes the local
 //    changes), and change the version values in README.md.
@@ -43,8 +51,14 @@
 //   of step 3, with no other gate, no report and no npm command. It reads
 //   the npm registry with fetch. The tag of the version must still name
 //   --commit, and npm must still give --integrity: the values that the
-//   prepare job checked. The publish job, which has the App key, runs it
-//   after the prepare job ran the gates.
+//   prepare job checked. It also downloads the tarball (fetch, sha512 must be
+//   --integrity), and checks the shipped content and the commit age as
+//   above. The publish job, which has the App key, runs it after the prepare
+//   job ran the gates.
+// Both modes need the shape that the bump knows: both sources from
+// GoogleChrome/modern-web-guidance at skills/NAME, the licence /LICENSE, the
+// transform "modern-web-guidance" and no patches. sources.json comes from a
+// clone of main, so the bump checks it.
 // Exit status: 0 when done or when there is nothing to bump (then --out has
 // no files), 1 when a gate fails or on an error, 2 on bad usage.
 
@@ -54,7 +68,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MIN_AGE_DAYS, compareVersions as compare, metadataProblems, pickVersion, preparedProblems } from "./lib/release-age.mjs";
+import { MIN_AGE_DAYS, commitAgeProblems, compareVersions as compare, metadataProblems, pickVersion, preparedProblems, shippedProblems } from "./lib/release-age.mjs";
+import { readTgz } from "./lib/tarball.mjs";
 
 const codeRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = "modern-web-guidance";
@@ -100,6 +115,28 @@ const sourcesPath = join(root, "upstream", "sources.json");
 const sources = JSON.parse(readFileSync(sourcesPath, "utf-8"));
 const mwg = sources[pkg];
 const ext = sources["chrome-extensions"];
+// The shape that this script knows. Another transform, patches or paths
+// would ship content that the comparison with the tarball does not cover.
+for (const [name, src] of [[pkg, mwg], ["chrome-extensions", ext]]) {
+  const problems = [];
+  if (!src || typeof src !== "object") problems.push("no entry");
+  else {
+    if (src.repo !== repo) problems.push(`repo ${JSON.stringify(src.repo)}`);
+    if (src.path !== `skills/${name}`) problems.push(`path ${JSON.stringify(src.path)}`);
+    if (src.licence !== "/LICENSE") problems.push(`licence ${JSON.stringify(src.licence)}`);
+    if (src.transform !== "modern-web-guidance") problems.push(`transform ${JSON.stringify(src.transform)}`);
+    if ((src.patches ?? []).length !== 0) problems.push("patches");
+    if (!Array.isArray(src.files)) problems.push("files");
+  }
+  if (problems.length) {
+    console.error(`bump-mwg: upstream/sources.json: ${name} has an unexpected ${problems.join(", ")}. The bump knows only the transform "modern-web-guidance", no patches and the folder skills/${name}.`);
+    process.exit(1);
+  }
+}
+if (!/^\d+\.\d+\.\d+$/.test(mwg.npm?.version ?? "")) {
+  console.error("bump-mwg: upstream/sources.json has no npm version for modern-web-guidance");
+  process.exit(1);
+}
 const current = mwg.npm.version;
 
 // 1. The release. The registry document has the publish times and the
@@ -122,16 +159,54 @@ const version = pick.version;
 const commit = tags.get(version);
 console.log(`Release: ${pkg}@${version}, v${version} = ${commit}, published ${times[version]}`);
 
-async function upstreamSkillVersion() {
-  const url = `https://raw.githubusercontent.com/${repo}/${commit}/skills/modern-web-guidance/SKILL.md`;
-  return /--skill-version (\S+)/.exec(await (await fetch(url)).text())?.[1];
+// The upstream commit of the tag, fetched once with its blobs: each path
+// with its mode, the bytes of a regular file, and the committer date.
+let upstreamRepo = null;
+function upstream() {
+  if (upstreamRepo) return upstreamRepo;
+  const dir = join(work, "tree");
+  run("git", ["init", "-q", dir]);
+  run("git", ["-C", dir, "fetch", "-q", "--depth", "1", "--no-tags", `${process.env.UPSTREAM_GIT_BASE ?? "https://github.com/"}${repo}.git`, commit]);
+  const entries = new Map();
+  for (const line of execFileSync("git", ["-C", dir, "ls-tree", "-r", "-z", commit], { maxBuffer: 256 * 1024 * 1024 }).toString("utf-8").split("\0")) {
+    if (line === "") continue;
+    const tab = line.indexOf("\t");
+    const [mode, , oid] = line.slice(0, tab).split(" ");
+    entries.set(line.slice(tab + 1), { mode, oid });
+  }
+  const blob = (path) => {
+    const entry = entries.get(path);
+    if (!entry) throw new Error(`upstream has no ${path} at ${commit}`);
+    if (entry.mode !== "100644" && entry.mode !== "100755") throw new Error(`${path} is not a regular file upstream (mode ${entry.mode})`);
+    return execFileSync("git", ["-C", dir, "cat-file", "blob", entry.oid], { maxBuffer: 256 * 1024 * 1024 });
+  };
+  const committed = Number(run("git", ["-C", dir, "log", "-1", "--format=%ct", commit]).trim()) * 1000;
+  upstreamRepo = { paths: [...entries.keys()], entries, blob, committed };
+  return upstreamRepo;
 }
-// Only the trees: a blob-free fetch of the commit lists every path.
-function upstreamPaths() {
-  const tree = join(work, "tree");
-  run("git", ["init", "-q", tree]);
-  run("git", ["-C", tree, "fetch", "-q", "--depth", "1", "--filter=blob:none", `https://github.com/${repo}.git`, commit]);
-  return run("git", ["-C", tree, "ls-tree", "-r", "--name-only", commit]).split("\n").filter(Boolean);
+const upstreamSkillVersion = () => /--skill-version (\S+)/.exec(upstream().blob(`skills/${pkg}/SKILL.md`).toString("utf-8"))?.[1];
+const extPrefix = "skills/chrome-extensions/";
+const extFilesOf = (paths) => paths.filter((p) => p.startsWith(extPrefix)).map((p) => p.slice(extPrefix.length)).sort();
+// The files that sync-upstream.mjs pull copies from the commit: the listed
+// files of modern-web-guidance, each file of chrome-extensions, the licence.
+function shippedFiles() {
+  const up = upstream();
+  const out = new Map();
+  for (const file of mwg.files) out.set(`skills/${pkg}/${file}`, up.blob(`skills/${pkg}/${file}`));
+  for (const file of extFilesOf(up.paths)) out.set(`${extPrefix}${file}`, up.blob(`${extPrefix}${file}`));
+  out.set("LICENSE", up.blob("LICENSE"));
+  return out;
+}
+// Each problem of the shipped content against the tarball, and of the age of
+// the commit. A file that is not a regular file upstream is a problem too.
+function shippedContentProblems(tarball) {
+  let problems;
+  try {
+    problems = shippedProblems(shippedFiles(), readTgz(tarball));
+  } catch (error) {
+    problems = [error.message];
+  }
+  return problems;
 }
 
 // 3. The change. The integrity is the npm value: the gate compared it with
@@ -155,8 +230,7 @@ function applyChange(integrity, wanted, paths) {
     pattern.lastIndex = 0;
     readme = readme.replace(pattern, value);
   }
-  const extPrefix = "skills/chrome-extensions/";
-  const extFiles = paths.filter((p) => p.startsWith(extPrefix)).map((p) => p.slice(extPrefix.length)).sort();
+  const extFiles = extFilesOf(paths);
   const extAdded = extFiles.filter((f) => !ext.files.includes(f));
   const extRemoved = ext.files.filter((f) => !extFiles.includes(f));
   sources[pkg] = { ...mwg, release: `v${version}`, npm: { ...mwg.npm, version, integrity, published: times[version] } };
@@ -185,9 +259,19 @@ if (opt.applyOnly) {
   // The values that the gates of the prepare job checked must not have changed.
   const changed = preparedProblems({ version, tagCommit: commit, integrity, preparedCommit: opt.commit, preparedIntegrity: opt.integrity });
   if (changed.length) throw new Error(changed.join(", and "));
-  const wanted = await upstreamSkillVersion();
+  // What ships: the commit must be old enough, and each shipped file must be
+  // in the tarball that has the checked integrity.
+  const age = commitAgeProblems({ committed: upstream().committed, now, cooldown: opt.cooldown });
+  if (age.length) throw new Error(age.join(", and "));
+  const url = meta.dist?.tarball ?? "";
+  if (!url.startsWith(`https://registry.npmjs.org/${pkg}/-/`)) throw new Error(`npm gives the tarball URL ${url}`);
+  const tarball = Buffer.from(await (await fetch(url)).arrayBuffer());
+  if (`sha512-${createHash("sha512").update(tarball).digest("base64")}` !== opt.integrity) throw new Error("the tarball does not have the integrity that the prepare job checked");
+  const shipped = shippedContentProblems(tarball);
+  if (shipped.length) throw new Error(`the shipped content is not the checked npm package: ${shipped.join("; ")}`);
+  const wanted = upstreamSkillVersion();
   if (!wanted) throw new Error("the upstream SKILL.md has no --skill-version");
-  applyChange(integrity, wanted, upstreamPaths());
+  applyChange(integrity, wanted, upstream().paths);
   console.log(`Applied ${pkg} ${current} to ${version}.`);
   process.exit(0);
 }
@@ -245,11 +329,16 @@ if (slsa) {
 }
 gate("provenance", provenanceOk, provenance);
 
-const wanted = await upstreamSkillVersion();
+const wanted = upstreamSkillVersion();
 const shipped = readFileSync(join(next.files, "skills", "modern-web-guidance", "skill-version.txt"), "utf-8").trim();
 gate("skill version", Boolean(wanted) && wanted === shipped, `SKILL.md ${wanted}, tarball ${shipped}`);
 
-const paths = upstreamPaths();
+const shippedContent = shippedContentProblems(readFileSync(next.tgz));
+gate("shipped files are the npm files", shippedContent.length === 0, shippedContent.length ? shippedContent.join("; ") : `${shippedFiles().size} files of the commit, byte for byte in the tarball`);
+const commitAge = commitAgeProblems({ committed: upstream().committed, now, cooldown: opt.cooldown });
+gate("upstream commit age", commitAge.length === 0, commitAge.length ? commitAge.join("; ") : `committed ${new Date(upstream().committed).toISOString()}`);
+
+const paths = upstream().paths;
 const notices = paths.filter((p) => /^(skills\/(modern-web-guidance|chrome-extensions)\/)?NOTICE[^/]*$/i.test(p));
 gate("no upstream NOTICE", notices.length === 0, notices.length ? notices.join(", ") : "none");
 

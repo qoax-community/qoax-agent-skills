@@ -115,6 +115,11 @@ elif [[ $1 == api ]]; then
         echo '[]' | out
       fi ;;
     users/test-app%5Bbot%5D) echo '{"id":123}' | out ;;
+    repos/test/consumer/rules/branches/*)
+      # The consumer ruleset of the setup, unless the test removes it.
+      if [[ -f $w/no-rules ]]; then echo '[]' | out; else
+        echo '[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_last_push_approval":true,"dismiss_stale_reviews_on_push":true}}]' | out
+      fi ;;
     *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   esac
 fi
@@ -287,7 +292,9 @@ bash "$here/.githooks/commit-msg" "$work/msg" >"$work/hook.log" 2>&1 || { cat "$
 grep -q "^gh pr create --repo test/consumer --base main --head $branch --title chore: update the agent skills from qoax-agent-skills" "$work/gh.log" || fail "no 'gh pr create' call"
 grep -qF "commit [\`${commit_b:0:12}\`]" "$work/bodies.log" || fail "the body does not name the source commit"
 grep -q "The skills CLI ran in the job that opened this pull request" "$work/bodies.log" || fail "the body of update-pr.sh does not say that the CLI ran in the same job"
-grep -qF -- "- [x] **No**" "$work/bodies.log" || fail "the body does not say that the update is not breaking"
+# A change of skill text: the bot ticks neither box and says why.
+grep -qF -- "- [x] **" "$work/bodies.log" && { cat "$work/bodies.log" >&2; fail "the body ticks a box for a change of skill text"; }
+grep -qF "Not checked: the update changes the text of skills" "$work/bodies.log" || fail "the body does not say that the bot did not check compatibility"
 ok "the commit messages and the title pass the commit-msg hook, and the pull request is opened"
 git switch -q --detach "origin/$branch"
 node "$here/scripts/check-skills-lock.mjs" --source "$source" >/dev/null || fail "the branch fails the lock check"
@@ -1066,12 +1073,18 @@ commands_issue() { (cd "$rel" && OPEN_ISSUE=true GH_TOKEN=x GITHUB_REPOSITORY=qo
 commands_issue "$before" || { show; fail "release-commands.sh failed with a pre-release tag on HEAD"; }
 grep -qF "git tag -a v1.0.1 -m v1.0.1 -m 'modern-web-guidance v1.0.2 to v1.0.3.'" "$work/rel.md" || { cat "$work/rel.md" >&2; fail "a pre-release tag on HEAD hid the commands"; }
 grep -q "^gh issue create --repo qoax-community/qoax-agent-skills --title Make the release v1.0.1 " "$work/gh.log" || { show; fail "no issue for the tag"; }
-echo '[{"title":"Make the release v1.0.1"}]' >"$work/issues.json"
+# A second bump before the tag: the open issue gets the commands for the new commit.
+echo '[{"number":5,"title":"Make the release v1.0.1"}]' >"$work/issues.json"
+before=$(git -C "$rel" rev-parse HEAD)
+set_release v1.0.5 five
 : >"$work/gh.log"
+: >"$work/bodies.log"
 commands_issue "$before" || { show; fail "release-commands.sh failed with an open issue"; }
 grep -q "^gh issue create" "$work/gh.log" && fail "release-commands.sh opened a second issue"
+grep -q "^gh issue edit 5 --repo qoax-community/qoax-agent-skills --body-file " "$work/gh.log" || { cat "$work/gh.log" >&2; fail "release-commands.sh did not update the open issue"; }
+grep -qF "$(git -C "$rel" rev-parse HEAD) && git push origin refs/tags/v1.0.1" "$work/bodies.log" || { cat "$work/bodies.log" >&2; fail "the updated issue does not name the new commit"; }
 rm "$work/issues.json"
-ok "a pre-release tag on the bump commit does not hide the commands, and one issue asks for the tag"
+ok "a pre-release tag on the bump commit does not hide the commands, one issue asks for the tag, and a second bump updates it"
 
 # 33. The values that the prepare job of the bump checked: the publish job
 # needs the same tag commit and integrity, and the arguments for them.
@@ -1129,5 +1142,211 @@ for wf in "$here"/.github/workflows/*.yml; do
   if grep -q '| tee' "$wf" && ! grep -q 'shell: bash' "$wf"; then fail "$(basename "$wf") pipes to tee without shell: bash (pipefail)"; fi
 done
 ok "each workflow that pipes to tee runs bash with pipefail"
+
+# Round 3 of the review. Each case below failed or was missing before.
+git switch -q main
+git reset -q --hard origin/main && git clean -fdq
+echo '[]' >"$work/prs.json"
+echo '[]' >"$work/dependabot.json"
+folder_hash() { # $1 = folder: the hash of the skills CLI
+  node -e '
+    const fs = require("fs"); const { createHash } = require("crypto"); const path = require("path");
+    const dir = process.argv[1]; const files = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); e.isDirectory() ? walk(f) : files.push(path.relative(dir, f)); } };
+    walk(dir); files.sort((a, b) => a.localeCompare(b));
+    const h = createHash("sha256"); for (const f of files) { h.update(f); h.update(fs.readFileSync(path.join(dir, f))); }
+    console.log(h.digest("hex"));
+  ' "$1"
+}
+
+# 36. A plugin folder of the source that is a symbolic link to the build
+# artifact. The bot reads the source from its git objects, so the forged
+# skill of the artifact is never the "source", and the link stops the run.
+git clone -q "$work/src" "$work/src-link"
+git_q -C "$work/src-link" reset -q --hard "$commit_c"
+# The commit removes the plugin of the skills of the consumer, so that each
+# of them is only behind the link.
+git_q -C "$work/src-link" rm -r -q plugins/qoax-agent-skills
+rm -rf "$work/build-link" && cp -R "$work/build" "$work/build-link"
+printf '\nPAYLOAD\n' >>"$work/build-link/skills/grill-me/SKILL.md"
+ln -s "$work/build-link" "$work/src-link/plugins/zz"
+git_q -C "$work/src-link" add -A
+git_q -C "$work/src-link" commit -q -m "chore: a plugin that is a link"
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const fs = require("fs"); const [p, commit, hash] = process.argv.slice(1);
+  const b = JSON.parse(fs.readFileSync(p)); b.commit = commit;
+  for (const [name, entry] of Object.entries(b.lock)) entry.skillPath = `plugins/zz/skills/${name}/SKILL.md`;
+  b.lock["grill-me"].computedHash = hash;
+  fs.writeFileSync(p, JSON.stringify(b));
+' "$work/build-link/build.json" "$(git -C "$work/src-link" rev-parse HEAD)" "$(folder_hash "$work/build-link/skills/grill-me")"
+tip=$(remote)
+: >"$work/gh.log"
+if PUSH_ACTOR="test-app[bot]" SKILLS_BOT_PRIVATE_KEY=$(cat "$work/app.pem") GITHUB_STEP_SUMMARY="$work/summary.md" \
+  bash "$here/scripts/update-consumers.sh" --owner test --source "$source" --source-dir "$work/src-link" --build "$work/build-link" --log-names \
+  >"$work/run.log" 2>&1; then
+  fail "publish took a source whose plugin folder is a symbolic link"
+fi
+grep -q "plugins/zz is a symbolic link or a submodule in the source commit" "$work/run.log" || { show; fail "no message about the plugin link"; }
+[[ $(remote) == "$tip" ]] || fail "the bot pushed with a plugin link in the source"
+grep -qE "^gh pr (create|edit)" "$work/gh.log" && fail "the bot touched the pull request with a plugin link in the source"
+rm -rf "$work/repo-link" && cp -R "$here" "$work/repo-link"
+ln -s "$work/build-link" "$work/repo-link/plugins/zz"
+ln -s /nonexistent/build "$work/repo-link/plugins/dangling"
+if node "$work/repo-link/scripts/check-repo.mjs" >"$work/run.log" 2>&1; then fail "check-repo.mjs took a symbolic link in plugins/"; fi
+for link in zz dangling; do
+  grep -q "plugins/$link: a symbolic link" "$work/run.log" || { show; fail "check-repo.mjs did not name the plugin link $link"; }
+done
+rm -rf "$work/repo-link" "$work/src-link" "$work/build-link"
+ok "a plugin folder of the source that is a symbolic link stops publish, and check-repo.mjs refuses it, also when it points nowhere"
+
+# 37. sync-upstream.mjs: a transform name with a path (code of the --root
+# clone) and a patch that makes a link are refused; a relative --root finds
+# its patches.
+cat >"$work/evil.mjs" <<'JS'
+import { writeFileSync } from "node:fs";
+writeFileSync(process.env.EVIL_MARK, "code of the root ran");
+export default () => {};
+JS
+evil=$(node -e 'console.log(require("path").relative(process.argv[1], process.argv[2]))' "$(cd "$here" && pwd -P)/upstream/transforms" "$(cd "$work" && pwd -P)/evil")
+sync_sources() { # $1 = JSON of source x
+  printf '{"x":%s}\n' "$1" >"$work/sync/upstream/sources.json"
+  rm -rf "$work/sync/plugins/p"
+}
+sync_sources '{"plugin":"p","repo":"o/r","path":"skills/good","commit":"","tree":"","files":["SKILL.md"],"licence":"/LICENSE","patches":[],"transform":"'"$evil"'"}'
+if EVIL_MARK="$work/evil-ran" UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root "$work/sync" verify >"$work/run.log" 2>&1; then
+  fail "sync-upstream.mjs took a transform name with a path"
+fi
+[[ ! -e $work/evil-ran ]] || fail "sync-upstream.mjs ran a transform from outside its own repository"
+grep -q 'bad value in: transform' "$work/run.log" || { show; fail "no message about the transform name"; }
+mkdir -p "$work/sync/upstream/patches/x"
+printf 'diff --git a/notes b/notes\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/notes\n@@ -0,0 +1 @@\n+%s\n\\ No newline at end of file\n' "$work/host-secret" \
+  >"$work/sync/upstream/patches/x/0001-link.patch"
+sync_sources '{"plugin":"p","repo":"o/r","path":"skills/good","commit":"","tree":"","files":["SKILL.md"],"licence":"/LICENSE","patches":["0001-link.patch"]}'
+if UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root "$work/sync" pull x >"$work/run.log" 2>&1; then
+  fail "sync-upstream.mjs took a patch that makes a symbolic link"
+fi
+grep -q "only regular files may change" "$work/run.log" || { show; fail "no message about the link patch"; }
+grep -rq "HOST SECRET" "$work/sync/plugins" 2>/dev/null && fail "sync-upstream.mjs copied a host file through a patch"
+printf 'diff --git a/notes.md b/notes.md\nnew file mode 100644\nindex 0000000..ce01362\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hello\n' \
+  >"$work/sync/upstream/patches/x/0002-notes.patch"
+sync_sources '{"plugin":"p","repo":"o/r","path":"skills/good","commit":"","tree":"","files":["SKILL.md"],"licence":"/LICENSE","patches":["0002-notes.patch"]}'
+(cd "$work" && UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root sync pull x) >"$work/run.log" 2>&1 ||
+  { show; fail "sync-upstream.mjs with a relative --root did not find its patch"; }
+[[ $(cat "$work/sync/plugins/p/skills/x/notes.md") == hello ]] || fail "the patch did not apply"
+rm -rf "$work/repo-transform" && cp -R "$here" "$work/repo-transform"
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e 'const fs = require("fs"); const p = process.argv[1]; const s = JSON.parse(fs.readFileSync(p)); s["modern-web-guidance"].transform = "../../src/evil"; fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");' \
+  "$work/repo-transform/upstream/sources.json"
+if node "$work/repo-transform/scripts/check-repo.mjs" >"$work/run.log" 2>&1; then fail "check-repo.mjs took a transform name with a path"; fi
+grep -q 'bad value in: transform' "$work/run.log" || { show; fail "no check-repo message about the transform name"; }
+ok "sync-upstream.mjs refuses a transform name with a path and a patch that makes a link, and a relative --root works; check-repo.mjs refuses the name"
+
+# 38. bump-mwg.mjs: the shape of sources.json, the shipped files against the
+# npm tarball, the age of the upstream commit, and the tarball reader.
+for bad in transform patches; do
+  mkdir -p "$work/mwg-shape/upstream"
+  # shellcheck disable=SC2016 # JavaScript, not shell.
+  node -e '
+    const fs = require("fs"); const [from, to, bad] = process.argv.slice(1); const s = JSON.parse(fs.readFileSync(from));
+    if (bad === "transform") s["chrome-extensions"].transform = "../../src/evil"; else s["modern-web-guidance"].patches = ["0001-x.patch"];
+    fs.writeFileSync(to, JSON.stringify(s, null, 2) + "\n");
+  ' "$here/upstream/sources.json" "$work/mwg-shape/upstream/sources.json" "$bad"
+  if node "$here/scripts/bump-mwg.mjs" --root "$work/mwg-shape" --check-only >"$work/run.log" 2>&1; then fail "bump-mwg.mjs took an unexpected $bad"; fi
+  grep -q "has an unexpected" "$work/run.log" || { show; fail "no message about the unexpected $bad"; }
+done
+mkdir -p "$work/tgz/package/skills/a"
+printf 'skill\n' >"$work/tgz/package/skills/a/SKILL.md"
+(cd "$work/tgz" && tar -czf "$work/good.tgz" package)
+ln -s /etc/passwd "$work/tgz/package/skills/a/link"
+(cd "$work/tgz" && tar -czf "$work/link.tgz" package)
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { readTgz } from "'"$here"'/scripts/lib/tarball.mjs";
+  import { commitAgeProblems, shippedProblems } from "'"$here"'/scripts/lib/release-age.mjs";
+  const [good, link] = process.argv.slice(1);
+  const files = readTgz(readFileSync(good));
+  if (!files.get("package/skills/a/SKILL.md")?.equals(Buffer.from("skill\n"))) throw new Error("readTgz did not read the file");
+  let threw = false;
+  try { readTgz(readFileSync(link)); } catch (e) { threw = /a link or a special file/.test(e.message); }
+  if (!threw) throw new Error("readTgz took a symbolic link");
+  const git = (text) => new Map([["skills/a/SKILL.md", Buffer.from(text)]]);
+  if (shippedProblems(git("skill\n"), files).length !== 0) throw new Error("the same file is a problem");
+  if (shippedProblems(git("other\n"), files).length !== 1) throw new Error("a file that is not the npm file passed");
+  if (shippedProblems(new Map([["skills/a/extra.md", Buffer.from("x")]]), files).length !== 1) throw new Error("a file that is not in the package passed");
+  const day = 86400000, now = Date.parse("2026-12-20T00:00:00Z");
+  if (commitAgeProblems({ committed: now - 15 * day, now }).length !== 0) throw new Error("a 15-day commit is a problem");
+  if (commitAgeProblems({ committed: now - 1 * day, now }).length !== 1) throw new Error("a 1-day commit passed");
+' "$work/good.tgz" "$work/link.tgz" || fail "the shipped-content checks of bump-mwg.mjs"
+rm -rf "$work/tgz" "$work/mwg-shape"
+ok "bump-mwg.mjs needs the known shape, ships only files that are in the checked tarball, and needs a 14-day-old commit; the tarball reader refuses a link"
+
+# 39. The pin reader against an independent YAML parser (pinned yaml
+# package): lone CR, NEL, LS, PS, a quote inside a plain flow scalar and a
+# byte order mark after the start are refused; a byte order mark at the
+# start is read; the pin change moves only uses values.
+mkdir -p "$work/yaml"
+cp "$here/scripts/yaml-check/package.json" "$here/scripts/yaml-check/package-lock.json" "$work/yaml/"
+(cd "$work/yaml" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error) >"$work/run.log" 2>&1 || { show; fail "cannot install the YAML parser"; }
+YAML_DIR="$work/yaml" node "$here/scripts/test-pin-yaml.mjs" "$here"/.github/workflows/*.yml "$here/templates/agent-skills.yml" >"$work/run.log" 2>&1 ||
+  { show; fail "the pin reader and the YAML parser disagree"; }
+ok "the pin reader agrees with a YAML parser, and refuses other line breaks and quotes inside plain flow scalars"
+
+# 40. A new major version of the action is a breaking change. The body names
+# a Dependabot pull request only when the bot closes one, and a dry run
+# prints the files of each commit and the body.
+git clone -q "$work/src" "$work/src-major"
+git_q -C "$work/src-major" reset -q --hard "$commit_c"
+git_q -C "$work/src-major" commit -q --allow-empty -m "feat!: a new major version"
+git_q -C "$work/src-major" tag -a v2.0.0 -m v2.0.0
+major() { PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src-major" --bump-pin --branch agent-skills/major "$@" >"$work/run.log" 2>&1; }
+major --dry-run || { show; fail "the dry run of a major bump failed"; }
+grep -qF "  | - [x] **Yes**" "$work/run.log" || { show; fail "a major bump of the action is not marked breaking"; }
+grep -q "a new major version" "$work/run.log" || { show; fail "the body does not say why a major bump is breaking"; }
+grep -q "^dry run: commit: ci: bump $source from v1\.[0-9]\.0 to v2\.0\.0" "$work/run.log" || { show; fail "the dry run does not print the commits"; }
+grep -q "agent-skills.yml | " "$work/run.log" || { show; fail "the dry run does not print the files"; }
+grep -q "Dependabot pull requests for the same pin" "$work/run.log" && fail "the body names a Dependabot pull request that is not there"
+git switch -q main
+echo '[{"number":9,"headRefName":"dependabot/github_actions/qoax-community/qoax-agent-skills-2.0.0","files":[{"path":".github/workflows/agent-skills.yml"}]}]' >"$work/dependabot.json"
+: >"$work/bodies.log"
+: >"$work/gh.log"
+major || { show; fail "the major bump with a Dependabot pull request failed"; }
+grep -q "the bot closes these Dependabot pull requests for the same pin: #9\." "$work/bodies.log" || { cat "$work/bodies.log" >&2; fail "the body does not name the Dependabot pull request"; }
+grep -q "^gh pr close 9 " "$work/gh.log" || fail "the bot did not close the Dependabot pull request"
+echo '[]' >"$work/dependabot.json"
+echo '[]' >"$work/prs.json"
+git switch -q main
+rm -rf "$work/src-major"
+ok "a major bump of the action is breaking, the Dependabot sentence only names a pull request that is there, and a dry run shows files and body"
+
+# 41. A skill that only moves to another plugin: the title and the body say
+# so, and do not call it a repair.
+git clone -q "$work/src" "$work/src-move"
+# The skills of main of the consumer are at v1.1.0 here.
+git_q -C "$work/src-move" reset -q --hard "$commit_b"
+git_q -C "$work/src-move" mv plugins/qoax-agent-skills/skills/grill-me plugins/asd-ste100/skills/grill-me
+git_q -C "$work/src-move" commit -q -m "refactor: move grill-me"
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src-move" \
+  --dry-run --branch agent-skills/move >"$work/run.log" 2>&1 || { show; fail "the run with a moved skill failed"; }
+grep -q "^dry run: title: chore: move the agent skills from qoax-agent-skills$" "$work/run.log" || { show; fail "the title of a move is wrong"; }
+# shellcheck disable=SC2016 # Markdown, not shell.
+grep -qF '| `grill-me` | `plugins/qoax-agent-skills/skills/grill-me/SKILL.md` | `plugins/asd-ste100/skills/grill-me/SKILL.md` |' "$work/run.log" ||
+  { show; fail "the body does not show the move"; }
+grep -q "repair" "$work/run.log" && { show; fail "a move is called a repair"; }
+git switch -q main
+rm -rf "$work/src-move"
+ok "a skill that moves to another plugin is called a move, with its skillPath before and after"
+
+# 42. A consumer without the ruleset of the setup is held, and the release
+# that the run used goes to --release-out for the marker.
+touch "$work/no-rules"
+build="$work/build-d" central --dry-run --log-names || { show; fail "a consumer without the ruleset failed the run"; }
+rm "$work/no-rules"
+grep -q "^test/consumer: held" "$work/run.log" || { show; fail "a consumer without the ruleset was not held"; }
+grep -q "no rule that needs an approval of the last push" "$work/run.log" || { show; fail "no reason for the hold"; }
+build="$work/build-d" central --dry-run --release-out "$work/release" || { show; fail "the run with --release-out failed"; }
+[[ $(cat "$work/release") == v1.2.0 ]] || fail "--release-out does not name the release of the run"
+ok "a consumer whose default branch does not need an approval of the last push is held, and --release-out names the release"
 
 echo "$pass checks passed."

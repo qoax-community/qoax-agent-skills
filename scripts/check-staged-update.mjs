@@ -6,8 +6,9 @@
 //
 // The index may differ from BASE only in these paths:
 // - .agents/skills/NAME/..., for each lock entry NAME of SOURCE. The folder
-//   in the index must have the same files as the skill in SOURCE_DIR, byte
-//   for byte, with mode 100644 or 100755 as in the source. No symbolic link,
+//   in the index must have the same files as the skill in the git objects of
+//   the HEAD commit of SOURCE_DIR (not its working tree), byte for byte,
+//   with mode 100644 or 100755 as in the source. No symbolic link,
 //   no submodule and no other file type.
 // - .claude/skills/NAME: a symbolic link to ../../.agents/skills/NAME. Files
 //   of a former folder .claude/skills/NAME/ may go.
@@ -25,7 +26,8 @@
 // clone has the same bytes and the lock check passes there too.
 // The diff runs with --no-renames, so a rename shows its source path too.
 // The working tree must equal the index, with no untracked or ignored file.
-// Then the lock check runs, local and against SOURCE_DIR.
+// Then the lock check runs, local and against the plugins/ folder of that
+// commit (git archive).
 //
 // Usage: node check-staged-update.mjs --root DIR --base SHA --source OWNER/REPO
 //          --source-dir DIR [--tag vX.Y.Z --commit SHA]
@@ -38,7 +40,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePin, pinnedLine, usesLines } from "./lib/pin.mjs";
-import { SOURCE_RE, expectedLock } from "./lib/skills.mjs";
+import { SOURCE_RE, expectedLock, sourceTree } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const opt = {};
@@ -59,6 +61,7 @@ if (!opt.root || !opt.sourceDir || !/^[0-9a-f]{40}$/.test(opt.base ?? "") || !SO
 
 const problems = [];
 let expectedNames = 0;
+let sourceCommit = null;
 const bad = (message) => problems.push(message);
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" };
 const git = (...gitArgs) =>
@@ -150,7 +153,9 @@ try {
   const index = indexEntries();
   const baseLock = base.get("skills-lock.json");
   if (!baseLock) throw new Error("the base has no skills-lock.json");
-  const lock = expectedLock(blob(baseLock.oid).toString("utf-8"), opt.source, opt.sourceDir);
+  const tree = sourceTree(opt.sourceDir);
+  sourceCommit = tree.commit;
+  const lock = expectedLock(blob(baseLock.oid).toString("utf-8"), opt.source, tree);
   const names = new Set(lock.names);
   const gone = new Set(lock.gone);
   expectedNames = names.size;
@@ -209,7 +214,7 @@ try {
       if (e.mode !== "100644" && e.mode !== "100755") bad(`${path}: mode ${e.mode} is not a regular file`);
       else if (!file) bad(`${path}: is not in the source`);
       else if (e.mode !== (file.exec ? "100755" : "100644")) bad(`${path}: mode ${e.mode} is not the mode in the source`);
-      else if (!blob(e.oid).equals(readFileSync(file.abs))) bad(`${path}: differs from the source`);
+      else if (!blob(e.oid).equals(file.data)) bad(`${path}: differs from the source`);
     }
     const link = index.get(`.claude/skills/${name}`);
     if (!link || link.mode !== "120000" || blob(link.oid).toString("utf-8") !== `../../.agents/skills/${name}`) {
@@ -270,7 +275,20 @@ if (problems.length === 0 && expectedNames > 0) {
     bad(`git ls-files failed: ${error.message}`);
   }
   lockCheck(...allow);
-  lockCheck("--upstream", opt.sourceDir);
+  // Against the plugins/ folder of the source commit, from git archive, not
+  // against the working tree of SOURCE_DIR. sourceTree refused any link in it.
+  const snapshot = mkdtempSync(join(tmpdir(), "check-staged-source-"));
+  try {
+    execFileSync("tar", ["-x", "-C", snapshot], {
+      input: execFileSync("git", ["-C", opt.sourceDir, "archive", "--format=tar", sourceCommit, "--", "plugins"], { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }),
+      stdio: ["pipe", "ignore", "pipe"],
+    });
+    lockCheck("--upstream", snapshot);
+  } catch (error) {
+    bad(`cannot export the source commit: ${error.message}`);
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true });
+  }
 }
 
 if (problems.length > 0) {
