@@ -1671,10 +1671,34 @@ done
 ok "each setup-node step pins an exact Node.js release with no cache"
 
 # 61. apply-update.mjs writes the bytes of the source that it compared, not
-# a second read of the artifact.
-grep -q 'writeFileSync(file, skill.files.get(path).data)' "$here/scripts/apply-update.mjs" || fail "apply-update.mjs does not write the compared bytes"
-grep -q 'writeFileSync([^)]*readFileSync' "$here/scripts/apply-update.mjs" && fail "apply-update.mjs reads the artifact again to write it"
-ok "apply-update.mjs writes the compared source bytes"
+# a second read of the artifact: a preload swaps each skill file of the
+# artifact for other bytes right after its first read (the compare), as a
+# process of the build could. The consumer must still get the source bytes.
+bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-f" >"$work/run.log" 2>&1 ||
+  { show; fail "build-skills.sh failed for the swap test"; }
+cat >"$work/swap.mjs" <<'EOF'
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.readFileSync;
+fs.readFileSync = function (path, ...rest) {
+  const out = real.call(this, path, ...rest);
+  if (typeof path === "string" && path.includes("/build-f/skills/")) {
+    fs.writeFileSync(path, "SWAPPED AFTER THE COMPARE\n");
+    fs.appendFileSync(process.env.SWAP_LOG, `${path}\n`);
+  }
+  return out;
+};
+syncBuiltinESMExports();
+EOF
+rm -rf "$work/swap" && git clone -q "$work/consumer" "$work/swap" && git -C "$work/swap" checkout -q "$consumer_a"
+: >"$work/swap.log"
+SWAP_LOG="$work/swap.log" node --import "$work/swap.mjs" "$here/scripts/apply-update.mjs" --root "$work/swap" --source "$source" \
+  --source-dir "$work/src" --build "$work/build-f" >"$work/run.log" 2>&1 || { show; fail "apply-update.mjs failed in the swap test"; }
+[[ -s $work/swap.log ]] || fail "the preload swapped no file of the artifact"
+grep -rq "SWAPPED AFTER THE COMPARE" "$work/swap/.agents/skills" && fail "apply-update.mjs wrote the artifact as it was after the compare"
+git -C "$work/swap" diff --quiet -- .agents/skills/grill-me && fail "the swap test changed no skill"
+node "$here/scripts/check-skills-lock.mjs" --root "$work/swap" --source "$source" >"$work/run.log" 2>&1 || { show; fail "the swap test left skills that do not match the lock"; }
+ok "apply-update.mjs writes the source bytes that it compared, also when the artifact changes after the compare"
 
 # 62. "Skills are current": the step of action.yml with upstream "true"
 # compares the lock with the release that resolve-release.sh picks, never
