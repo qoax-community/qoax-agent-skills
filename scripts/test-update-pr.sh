@@ -1424,6 +1424,33 @@ rm "$rr/fail"
 echo '{"status":"ahead"}' >"$rr/api/compare-$(sha 11).json"
 ok "resolve-release.sh exits 3 when no release passes, and 1 when the API fails"
 
+# 50b. The one-job update (update-pr.sh, the action with update "true"):
+# with no release that is 3 days old it has nothing to do and passes with a
+# notice, without a pull request; an API failure still fails it. It needs
+# gh and jq, and says so when one is missing.
+echo '{"status":"behind"}' >"$rr/api/compare-$(sha 11).json"
+: >"$rr/summary"
+status=0
+(cd "$work" && PATH="$rr/bin:$PATH" RR=$rr GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$rr/summary" \
+  bash "$here/scripts/update-pr.sh" --repo test/consumer --source "$source") >"$work/run.log" 2>&1 || status=$?
+[[ $status == 0 ]] || { show; fail "update-pr.sh gave $status, not 0, when no release is 3 days old"; }
+grep -q "^::notice::$source has no release vX.Y.Z on main that is at least 3 days old" "$work/run.log" ||
+  { show; fail "update-pr.sh gave no notice when no release is 3 days old"; }
+grep -q "no release vX.Y.Z on main" "$rr/summary" || fail "update-pr.sh wrote no job summary when no release is 3 days old"
+touch "$rr/fail"
+status=0
+(cd "$work" && PATH="$rr/bin:$PATH" RR=$rr bash "$here/scripts/update-pr.sh" --repo test/consumer --source "$source") >"$work/run.log" 2>&1 || status=$?
+rm "$rr/fail"
+[[ $status == 1 ]] || { show; fail "update-pr.sh gave $status, not 1, when the API failed"; }
+grep -q "cannot read the releases of $source" "$work/run.log" || { show; fail "update-pr.sh did not name the API failure"; }
+echo '{"status":"ahead"}' >"$rr/api/compare-$(sha 11).json"
+mkdir -p "$work/only-gh" && ln -sf "$rr/bin/gh" "$work/only-gh/gh"
+status=0
+PATH="$work/only-gh" "$BASH" "$here/scripts/update-pr.sh" --repo test/consumer >"$work/run.log" 2>&1 || status=$?
+[[ $status == 2 ]] || { show; fail "update-pr.sh gave $status, not 2, without jq"; }
+grep -q "needs bash 4 or later, gh and jq; jq is missing" "$work/run.log" || { show; fail "update-pr.sh did not say that jq is missing"; }
+ok "update-pr.sh passes with a notice when no release is 3 days old, fails on an API error, and names a missing jq"
+
 # 51. update-consumers.sh and publish-update.sh stop when the source checkout
 # is not at the commit of the release that they name.
 if central --dry-run --release v1.1.0; then fail "update-consumers.sh took a source checkout at another commit than the release"; fi
@@ -1782,5 +1809,36 @@ GIT_COMMITTER_DATE=$(at 1) git_q -C "$cur" tag -f -a v2.1.0 -m v2.1.0 main >/dev
 if current; then show; fail "\"Skills are current\" took a clone of a tag that names another commit than the API"; fi
 grep -q "names another commit than" "$work/run.log" || { show; fail "no message about the moved tag"; }
 ok "\"Skills are current\" fails when the API fails or the clone of the tag is at another commit"
+
+# Only the upstream check gets the token: the default check runs offline
+# (also on pull_request) and has no GH_TOKEN.
+awk '/^    - name: Check agent skills against skills-lock.json$/ { found = 1; next } found && /^    - name: / { exit } found' "$here/action.yml" >"$work/check-step.yml"
+[[ $(grep -c 'GH_TOKEN' "$work/check-step.yml") == 1 ]] || fail "the check step of action.yml sets GH_TOKEN more than once"
+grep -qxF "        GH_TOKEN: \${{ inputs.upstream == 'true' && github.token || '' }}" "$work/check-step.yml" ||
+  fail "the check step of action.yml gives GH_TOKEN also to the offline check: $(grep GH_TOKEN "$work/check-step.yml")"
+ok "the check step of action.yml gives the token only to the upstream check"
+
+# The upstream check needs bash 4, gh and jq, and names what is missing,
+# instead of "Cannot read the releases".
+mkdir -p "$work/empty-bin"
+upstream_bare() { # $1 = PATH, $2 = bash
+  (
+    cd "$work/cc"
+    PATH=$1 GH_TOKEN=x SOURCE=$source ALLOW='' CLAUDE_LINKS=true UPSTREAM=true OTHER_SOURCES=off GITHUB_ACTION_PATH=$here \
+      GITHUB_WORKSPACE="$work/cc" RUNNER_TEMP="$work/rt" GITHUB_STEP_SUMMARY="$work/summary" "$2" --noprofile --norc -eo pipefail "$work/current.sh"
+  ) >"$work/run.log" 2>&1
+}
+if upstream_bare "$work/empty-bin" "$BASH"; then show; fail "the upstream check passed without gh and jq"; fi
+grep -q "::error::The upstream check needs bash 4 or later, gh and jq on the runner. Missing: gh jq." "$work/run.log" ||
+  { show; fail "the upstream check did not name gh and jq as missing"; }
+if upstream_bare "$work/only-gh" "$BASH"; then show; fail "the upstream check passed without jq"; fi
+grep -q "Missing: jq\.$" "$work/run.log" || { show; fail "the upstream check did not name jq as missing"; }
+grep -q "Cannot read the releases" "$work/run.log" && { show; fail "the upstream check still blames the releases"; }
+# A bash older than 4 (the /bin/bash of macOS) only where there is one.
+if [[ -x /bin/bash ]] && (($(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"') < 4)); then
+  if upstream_bare "$cr/bin:$PATH" /bin/bash; then show; fail "the upstream check passed with bash 3"; fi
+  grep -q "Missing: bash-4-or-later" "$work/run.log" || { show; fail "the upstream check did not name the old bash"; }
+fi
+ok "the upstream check names a missing gh, jq or bash 4"
 
 echo "$pass checks passed."

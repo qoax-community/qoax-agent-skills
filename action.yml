@@ -17,7 +17,9 @@ inputs:
       (scripts/resolve-release.sh), never the head of main. Fails when that release has
       another version of a skill than the lock; passes with a notice while no release is
       3 days old. Needs github.com, and reads the releases with the API and the token of
-      the workflow (GITHUB_TOKEN, contents read is enough).
+      the workflow (GITHUB_TOKEN, contents read is enough). Needs bash 4 or later, gh
+      and jq on the runner: GitHub-hosted runners have them, a self-hosted runner may
+      not. Only this mode gets the token; the default check gets none.
     default: "false"
   other-sources:
     description: >-
@@ -31,6 +33,8 @@ inputs:
       least 3 days old (never the head of main), and open or refresh one pull
       request on the branch agent-skills/update. Do not combine it with upstream. The
       skills CLI runs in the same job as the token, so give a token for this repository only.
+      Needs bash 4 or later, gh and jq on the runner, as upstream does. Passes with a
+      notice while no release is 3 days old.
     default: "false"
   bump-pin:
     description: >-
@@ -59,7 +63,9 @@ runs:
         CLAUDE_LINKS: ${{ inputs.claude-links }}
         UPSTREAM: ${{ inputs.upstream }}
         OTHER_SOURCES: ${{ inputs.other-sources }}
-        GH_TOKEN: ${{ github.token }}
+        # Only the upstream check reads the API. The default check runs
+        # offline, also on pull_request, and gets no token.
+        GH_TOKEN: ${{ inputs.upstream == 'true' && github.token || '' }}
       run: |
         args=()
         [ -n "$SOURCE" ] && args+=(--source "$SOURCE")
@@ -69,6 +75,15 @@ runs:
         if [ "$UPSTREAM" = "true" ]; then
           if [ -z "$SOURCE" ]; then
             echo "::error::The upstream check needs a source repository."
+            exit 1
+          fi
+          # resolve-release.sh needs bash 4, gh and jq. Without them it could
+          # only say that it cannot read the releases.
+          missing=''
+          ((BASH_VERSINFO[0] >= 4)) || missing="$missing bash-4-or-later (this is bash $BASH_VERSION)"
+          for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+          if [ -n "$missing" ]; then
+            echo "::error::The upstream check needs bash 4 or later, gh and jq on the runner. Missing:$missing."
             exit 1
           fi
           # The release that the update pull requests take, never the head

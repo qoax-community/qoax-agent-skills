@@ -447,7 +447,11 @@ review it and merge it. So the job does not fail while a new release waits
 its 3 days, or while `main` has skill changes that no release has. While no
 release is 3 days old, it passes with a notice and compares nothing. It
 reads the releases with the API and `GITHUB_TOKEN` of the workflow, and
-clones the tag from github.com, as the old check cloned `main`.
+clones the tag from github.com, as the old check cloned `main`. Only this
+mode (`upstream: "true"`) gets the token: the default check runs offline,
+also on `pull_request`, with no token. The upstream mode needs bash 4 or
+later, `gh` and `jq` on the runner. GitHub-hosted runners have them; on a
+runner without one, the check fails and names what is missing.
 
 ## Update pull requests
 
@@ -705,7 +709,9 @@ bot (`scripts/resolve-release.sh`: the newest `vX.Y.Z` on `main` that is at
 least 3 days old), clones this repository and checks out the commit of that
 release (file content only for the checkout), runs `build-skills.sh` in a
 subshell without the token, and then runs `publish-update.sh` with the same
-checks as the central bot. But the
+checks as the central bot. While no release is 3 days old, it passes
+with a notice and changes nothing; an error of the API fails it. Like the
+upstream check, it needs bash 4 or later, `gh` and `jq` on the runner. The
 skills CLI runs in the same job as the token, and a process of the same job
 can read it. The token can write only to this one repository. With the token
 of an App, set the `bot-login` input to `SLUG[bot]`.

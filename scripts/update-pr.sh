@@ -20,9 +20,15 @@
 # Usage: bash update-pr.sh --repo OWNER/NAME [--source OWNER/REPO]
 #          [--source-dir DIR [--release vX.Y.Z]] [--branch NAME] [--dry-run]
 # --source-dir is for tests: a checkout of SOURCE, used as it is.
-# Environment: see publish-update.sh.
+# Environment: see publish-update.sh. Needs bash 4 or later, git, gh, jq and
+# node.
+# Exit status: 0 also when SOURCE has no release that is 3 days old yet
+# (a notice, nothing to do); 1 on an error; 2 on bad usage.
 set -euo pipefail
-((BASH_VERSINFO[0] >= 4)) || { echo "update-pr: needs bash 4 or later" >&2; exit 2; }
+((BASH_VERSINFO[0] >= 4)) || { echo "update-pr: needs bash 4 or later, gh and jq (this is bash $BASH_VERSION)" >&2; exit 2; }
+for tool in gh jq; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "update-pr: needs bash 4 or later, gh and jq; $tool is missing" >&2; exit 2; }
+done
 here=$(cd "$(dirname "$0")/.." && pwd)
 repo='' source_dir='' release=''
 source=qoax-community/qoax-agent-skills
@@ -45,7 +51,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [[ -z $source_dir ]]; then
   [[ -z $release ]] || { echo "update-pr: --release needs --source-dir" >&2; exit 2; }
-  picked=$(bash "$here/scripts/resolve-release.sh" --source "$source") || { echo "update-pr: no release of $source to update to" >&2; exit 1; }
+  status=0
+  picked=$(bash "$here/scripts/resolve-release.sh" --source "$source") || status=$?
+  if ((status == 3)); then
+    # No release is 3 days old yet: nothing to do, not an error.
+    msg="$source has no release vX.Y.Z on main that is at least 3 days old, so there is no update to make."
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then echo "::notice::$msg"; else echo "update-pr: $msg" >&2; fi
+    [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
+  ((status == 0)) || { echo "update-pr: cannot read the releases of $source (resolve-release.sh exit $status)" >&2; exit 1; }
   release=$(sed -n 's/^tag=//p' <<<"$picked")
   commit=$(sed -n 's/^commit=//p' <<<"$picked")
   source_dir=$work/source
