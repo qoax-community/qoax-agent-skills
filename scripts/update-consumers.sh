@@ -2,7 +2,13 @@
 # The publish job of the skills bot: run publish-update.sh in each consumer.
 # A consumer is a repository where the App is installed, on one of the
 # owners, and whose skills-lock.json has a skill from SOURCE. One failing
-# repository does not stop the others.
+# repository does not stop the others. A repository whose setup needs a fix
+# (needs-setup) is reported and does not fail the run.
+#
+# Exit status: 0 when each consumer was tried and none failed, 3 when each
+# consumer was tried and at least one failed, 1 when the run stopped before
+# it tried each consumer, 2 on bad usage. The workflow writes the marker of
+# the release for 0 and 3, so that a failure waits for the weekly run.
 #
 # The script makes each token itself with app-token.mjs:
 # - one token for each owner with metadata=read only, to list the
@@ -224,5 +230,6 @@ if [[ -n $only ]] && ((consumers != 1)); then
 fi
 if ((failed)); then
   [[ $log_names == true ]] || echo "update-consumers: $failed consumer(s) failed. Run again with --log-names in a private place to see why." >&2
-  exit 1
+  [[ -n $only ]] && exit 1
+  exit 3
 fi

@@ -65,11 +65,17 @@ cat >"$work/bin/gh" <<'EOF'
 w=$FAKE_WORK
 echo "gh $*" >>"$w/gh.log"
 echo "${GH_TOKEN:-none} $1 $2" >>"$w/gh-tokens.log"
+# One failing edit of a pull request, as after a push when GitHub fails.
+if [[ $1 == pr && $2 == edit && -f $w/fail-edit-once ]]; then
+  rm -f "$w/fail-edit-once"
+  echo "gh: Something went wrong (HTTP 502)" >&2
+  exit 1
+fi
 jq_expr=
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ ${args[i]} == --jq ]] && jq_expr=${args[i+1]}
-  [[ ${args[i]} == --body-file ]] && { echo "--- $1 $2" >>"$w/bodies.log"; cat "${args[i+1]}" >>"$w/bodies.log"; }
+  [[ ${args[i]} == --body-file ]] && { echo "--- $1 $2" >>"$w/bodies.log"; cat "${args[i+1]}" >>"$w/bodies.log"; cp "${args[i+1]}" "$w/last-body"; }
 done
 out() { if [[ -n $jq_expr ]]; then jq -r "$jq_expr"; else cat; fi; }
 if [[ $1 == pr && $2 == list ]]; then
@@ -78,7 +84,11 @@ if [[ $1 == pr && $2 == list ]]; then
   [[ " $* " == *" --author "* ]] && file="$w/dependabot.json"
   out <"$file"
 elif [[ $1 == pr && $2 == view ]]; then
-  jq '.[0] | {body: (.body // "Text of the bot.")}' "$w/prs.json" | out
+  # The body of the pull request: its own body in prs.json, else the last
+  # body that the bot wrote.
+  last="Text of the bot."
+  [[ -f $w/last-body ]] && last=$(cat "$w/last-body")
+  jq --arg last "$last" '.[0] | {body: (.body // $last)}' "$w/prs.json" | out
 elif [[ $1 == issue && $2 == list ]]; then
   if [[ -f $w/issues.json ]]; then out <"$w/issues.json"; else echo '[]' | out; fi
 elif [[ $1 == issue && $2 == create ]]; then
@@ -133,6 +143,17 @@ cat >"$work/bin/git" <<EOF
 real="$real_git"
 EOF
 cat >>"$work/bin/git" <<'EOF'
+# Each commit message that a script gives with -F, for the check of the
+# commit-msg hook at the end.
+if [[ " $* " == *" commit "* ]]; then
+  args=("$@")
+  for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+    if [[ ${args[i]} == -F && -f ${args[i+1]} ]]; then
+      mkdir -p "$FAKE_WORK/messages"
+      cp "${args[i+1]}" "$FAKE_WORK/messages/$(find "$FAKE_WORK/messages" -type f | wc -l | tr -d ' ')"
+    fi
+  done
+fi
 push=false
 for arg in "$@"; do [[ $arg == push ]] && { push=true; break; }; done
 [[ $push == true && -d $FAKE_WORK/origin.git ]] || exec "$real" "$@"
@@ -488,17 +509,19 @@ grep -q -- "--delete-branch" "$work/gh.log" && fail "the bot deleted the branch"
 [[ -n $(remote) ]] || fail "the branch is gone after the close"
 ok "after the merge: no update, and the stale pull request is closed without a branch delete"
 
-# 12. Without the -text attribute, the update stops.
+# 12. Without the -text attribute, the update stops. The bot reports it as
+# needs-setup and does not fail.
 git_q switch -q -c no-attributes
 git_q rm -q .gitattributes
 git_q commit -q -m "chore: remove the attributes"
 if sh "$here/scripts/update-skills.sh" >"$work/run.log" 2>&1; then fail "update-skills.sh ran without the -text attribute"; fi
 grep -q "Add the line '/.agents/skills/\*\* -text'" "$work/run.log" || fail "no message about the -text attribute"
 git_q switch -q -C main-no-attr no-attributes
-if PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" >"$work/run.log" 2>&1; then
-  fail "the bot ran without the -text attribute"
-fi
-grep -q "Add the line '/.agents/skills/\*\* -text'" "$work/run.log" || { show; fail "no message about the -text attribute from the bot"; }
+: >"$work/gh.log"
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" >"$work/run.log" 2>&1 ||
+  { show; fail "a missing -text attribute failed the bot"; }
+grep -q "needs a fix of its setup.*Add the line '/.agents/skills/\*\* -text'" "$work/run.log" || { show; fail "no message about the -text attribute from the bot"; }
+grep -qE "^gh pr (create|edit)" "$work/gh.log" && fail "the bot opened a pull request without the -text attribute"
 git switch -q main
 ok "without the -text attribute, the update stops"
 
@@ -932,7 +955,7 @@ grep -qF "$(git -C "$rel" rev-parse HEAD) && git push origin refs/tags/v1.0.1" "
 rm "$work/issues.json"
 ok "a pre-release tag on the bump commit does not hide the commands, one issue asks for the tag, and a second bump updates it"
 
-# 33. The values that the prepare job of the bump checked: the publish job
+# 33. The values that the gates job of the bump checked: the publish job
 # needs the same tag commit and integrity, and the arguments for them.
 # shellcheck disable=SC2016 # JavaScript, not shell.
 node --input-type=module -e '
@@ -944,7 +967,7 @@ node --input-type=module -e '
 ' || fail "the prepared values of the bump"
 if node "$here/scripts/bump-mwg.mjs" --apply-only --version 1.0.4 >/dev/null 2>&1; then fail "bump-mwg.mjs --apply-only ran without the prepared values"; fi
 if bash "$here/scripts/publish-mwg.sh" --repo qoax-community/qoax-agent-skills --version 1.0.4 >/dev/null 2>&1; then fail "publish-mwg.sh ran without the prepared values"; fi
-ok "the bump publish needs the tag commit and the integrity that the prepare job checked"
+ok "the bump publish needs the tag commit and the integrity that the gates job checked"
 
 # 34. sync-upstream.mjs reads upstream files from the git objects. A listed
 # file, the licence or a folder on the way that is a symbolic link, or a
@@ -1274,7 +1297,8 @@ ok "a consumer without the link of a skill needs setup, and no script moves the 
 # fake gh: v1.4.0 is a lightweight tag with no release (no time to check),
 # v1.3.0 was released 1 day ago, v1.2.1 is not on main, v1.2.0 has a release
 # of 5 days ago but a tagger date of 2 days ago, and v1.1.0 was released 5
-# days ago. So the release is v1.1.0.
+# days ago. v1.5.0 is an annotated tag of 10 days ago whose GitHub release
+# is a pre-release. So the release is v1.1.0.
 rr=$work/rr && mkdir -p "$rr/bin" "$rr/api"
 cat >"$rr/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -1311,16 +1335,17 @@ jq -n --arg a "$(ago 1)" --arg b "$(ago 10)" --arg c "$(ago 5)" --arg d "$(ago 5
   {tag_name: "v1.2.0", published_at: $c, draft: false, prerelease: false},
   {tag_name: "v1.1.0", published_at: $d, draft: false, prerelease: false},
   {tag_name: "v1.5.0", published_at: $b, draft: false, prerelease: true}]' >"$rr/api/releases.json"
-jq -n --arg t13 "$(sha 13)" --arg c121 "$(sha 121)" --arg t12 "$(sha 12)" --arg c11 "$(sha 11)" --arg c14 "$(sha 14)" --arg c15 "$(sha 15)" '[
+jq -n --arg t13 "$(sha 13)" --arg c121 "$(sha 121)" --arg t12 "$(sha 12)" --arg c11 "$(sha 11)" --arg c14 "$(sha 14)" --arg c15 "$(sha 15)" --arg t15 "$(sha 150)" '[
   {ref: "refs/tags/v1.1.0", object: {type: "commit", sha: $c11}},
   {ref: "refs/tags/v1.2.0", object: {type: "tag", sha: $t12}},
   {ref: "refs/tags/v1.2.1", object: {type: "commit", sha: $c121}},
   {ref: "refs/tags/v1.3.0", object: {type: "tag", sha: $t13}},
   {ref: "refs/tags/v1.4.0", object: {type: "commit", sha: $c14}},
-  {ref: "refs/tags/v1.5.0", object: {type: "commit", sha: $c15}},
+  {ref: "refs/tags/v1.5.0", object: {type: "tag", sha: $t15}},
   {ref: "refs/tags/v1.6.0-rc.1", object: {type: "commit", sha: $c15}}]' >"$rr/api/tags.json"
 jq -n --arg c "$(sha 120)" --arg d "$(ago 2)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 12).json"
 jq -n --arg c "$(sha 130)" --arg d "$(ago 9)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 13).json"
+jq -n --arg c "$(sha 15)" --arg d "$(ago 10)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 150).json"
 for c in 11 120 130 14 15; do echo '{"status":"ahead"}' >"$rr/api/compare-$(sha "$c").json"; done
 echo '{"status":"diverged"}' >"$rr/api/compare-$(sha 121).json"
 echo "{\"ref\":\"refs/tags/v1.1.0\",\"object\":{\"type\":\"commit\",\"sha\":\"$(sha 11)\"}}" >"$rr/api/ref-v1.1.0.json"
@@ -1331,7 +1356,7 @@ for why in "skip v1.4.0: no GitHub release and no tagger date" "skip v1.3.0: rel
   "skip v1.2.1: its commit is not on main (diverged)" "skip v1.2.0: released $(ago 2), less than 3 days ago"; do
   grep -qF "$why" "$rr/err" || { cat "$rr/err" >&2; fail "resolve-release.sh did not say: $why"; }
 done
-grep -qF "skip v1.5.0: no GitHub release" "$rr/err" || fail "a tag with only a pre-release counted as a release"
+grep -qF "skip v1.5.0: its GitHub release is a pre-release" "$rr/err" || { cat "$rr/err" >&2; fail "a tag whose GitHub release is a pre-release counted as a release"; }
 grep -q "v1.6.0" "$rr/err" && fail "a tag that is not vX.Y.Z was read"
 [[ $(resolve --min-age-days 1 | head -1) == tag=v1.3.0 ]] || fail "with one day, v1.3.0 (tagger date 9 days ago, release 1 day ago) is not the release"
 resolve --check v1.1.0 "$(sha 11)" >/dev/null || { cat "$rr/err" >&2; fail "the check of a good release failed"; }
@@ -1352,5 +1377,134 @@ if PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh"
   --release v1.1.0 --dry-run >"$work/run.log" 2>&1; then fail "publish-update.sh took a source at another commit than the release"; fi
 grep -q "the source is not at the commit of the release v1.1.0" "$work/run.log" || { show; fail "no message about the release of publish-update.sh"; }
 ok "the bot stops when the source is not at the commit of the release it names"
+
+# 52. A push passes and the edit of the body fails: the retry finds the
+# branch current, sees that the body does not name the commit of the branch
+# (bot_tip_marker), and writes the body again. A body with both markers
+# stays as it is, also when a person changed its text.
+git switch -q main
+release v1.4.0
+f2=agent-skills/f2
+run_f2() {
+  PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" \
+    --branch "$f2" >"$work/run.log" 2>&1
+}
+f2_tip() { git ls-remote origin "refs/heads/$f2" | cut -f1; }
+open_pr
+echo '[]' >"$work/closed.json"
+rm -f "$work/last-body"
+touch "$work/fail-edit-once"
+if run_f2; then fail "the run passed when the edit of the pull request failed"; fi
+tip=$(f2_tip)
+[[ -n $tip && ! -e $work/fail-edit-once ]] || { show; fail "the push and the failed edit did not happen"; }
+: >"$work/gh.log"
+run_f2 || { show; fail "the run after a failed edit failed"; }
+[[ $(f2_tip) == "$tip" ]] || fail "the retry pushed again"
+grep -q "Done: updated" "$work/run.log" || { show; fail "the retry did not write the body again"; }
+grep -q "^gh pr edit 7 " "$work/gh.log" || fail "the retry did not edit the pull request"
+grep -qxF "<!-- skills-bot-tip: $tip -->" "$work/last-body" || { cat "$work/last-body" >&2; fail "the body does not name the commit of the branch"; }
+: >"$work/gh.log"
+run_f2 || { show; fail "the run after the fix of the body failed"; }
+grep -q "Done: current" "$work/run.log" || { show; fail "a body with both markers was written again"; }
+grep -q "^gh pr edit " "$work/gh.log" && fail "the bot edited a current body"
+human=$(printf 'A person wrote this.\n\n%s\n' "$(grep '^<!-- skills-bot' "$work/last-body")")
+jq --arg b "$human" '.[0].body = $b' "$work/prs.json" >"$work/prs.tmp" && mv "$work/prs.tmp" "$work/prs.json"
+: >"$work/gh.log"
+run_f2 || { show; fail "the run with a body of a person failed"; }
+grep -q "Done: current" "$work/run.log" || { show; fail "the bot did not keep the body of a person"; }
+grep -q "^gh pr edit " "$work/gh.log" && fail "the bot wrote over the body of a person"
+open_pr
+ok "after a push whose body edit failed, the retry writes the body again; a current body stays, also one that a person changed"
+
+# 53. Like Dependabot, the bot does not push only because the default branch
+# moved: the open pull request still gives the update, so its approvals and
+# checks stay. On a conflict with the default branch it makes the branch
+# again.
+printf 'More notes.\n' >>docs/notes.md
+git_q commit -q -am "docs: more notes"
+git push -q origin main
+: >"$work/gh.log"
+run_f2 || { show; fail "the run after a move of main failed"; }
+[[ $(f2_tip) == "$tip" ]] || fail "the bot pushed only because main moved"
+grep -q "still gives this update on the default branch, so the bot does not push" "$work/run.log" || { show; fail "no message about the skipped push"; }
+grep -q "Done: current" "$work/run.log" || { show; fail "the pull request is not current after a move of main"; }
+grep -q "^gh pr edit " "$work/gh.log" && fail "the bot edited the pull request after a move of main"
+printf '\nA local line.\n' >>.agents/skills/grill-me/SKILL.md
+git_q commit -q -am "docs: a local line in grill-me"
+git push -q origin main
+: >"$work/gh.log"
+run_f2 || { show; fail "the run after a conflicting change of main failed"; }
+[[ $(f2_tip) != "$tip" ]] || { show; fail "the bot did not make the branch again on a conflict"; }
+git fetch -q origin
+git merge-base --is-ancestor origin/main "$(f2_tip)" || fail "the new branch is not on the new main"
+grep -q "Done: updated" "$work/run.log" || { show; fail "the pull request was not updated after the conflict"; }
+grep -qxF "<!-- skills-bot-tip: $(f2_tip) -->" "$work/last-body" || fail "the body does not name the new commit of the branch"
+ok "a move of the default branch alone makes no push; a conflict makes the branch again"
+
+# 54. A lock entry with a ref, or .agents as a symbolic link, is a setup
+# problem of the consumer: the outcome is needs-setup and nothing changes.
+for setup in ref agents-link; do
+  git_q switch -q -c "main-$setup" main
+  case $setup in
+    ref)
+      # shellcheck disable=SC2016 # JavaScript, not shell.
+      node -e '
+        const fs = require("fs"); const lock = JSON.parse(fs.readFileSync("skills-lock.json", "utf-8"));
+        lock.skills["grill-me"].ref = "main";
+        fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
+      ' && why="has a ref" ;;
+    agents-link) git_q mv .agents .agents-real && ln -s .agents-real .agents && why=".agents is not a folder in the default branch" ;;
+  esac
+  git_q add -A && git_q commit -q -m "chore: setup $setup"
+  : >"$work/gh.log"
+  rm -f "$work/outcome"
+  PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/publish-update.sh" --repo test/consumer --source "$source" \
+    --source-dir "$work/src" --build "$work/build-d" --branch "agent-skills/$setup" --outcome "$work/outcome" >"$work/run.log" 2>&1 ||
+    { show; fail "a setup problem ($setup) failed publish-update.sh"; }
+  [[ $(cat "$work/outcome") == needs-setup ]] || { show; fail "a setup problem ($setup) is not needs-setup"; }
+  grep -q "$why" "$work/run.log" || { show; fail "no reason for needs-setup ($setup)"; }
+  grep -qE "^gh pr (create|edit)" "$work/gh.log" && fail "the bot opened a pull request with a setup problem ($setup)"
+  [[ -z $(git ls-remote origin "refs/heads/agent-skills/$setup") ]] || fail "the bot pushed with a setup problem ($setup)"
+  git switch -q -f main
+done
+ok "a lock entry with a ref and .agents as a symbolic link are needs-setup, not a failure"
+
+# 55. update-consumers.sh tries each consumer and then exits 3 when one
+# failed, so that the workflow still writes the marker of the release and
+# leaves the failure to the weekly run. With --only it exits 1.
+bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-e" >"$work/run.log" 2>&1 ||
+  { show; fail "build-skills.sh failed for v1.4.0"; }
+touch "$work/api-fail-write"
+: >"$work/summary.md"
+status=0
+release_tag=v1.4.0 build="$work/build-e" central --log-names || status=$?
+((status == 3)) || { show; fail "a failed consumer gave the exit status $status, not 3"; }
+grep -q "| failed | 1 |" "$work/summary.md" || { show; fail "no summary after a failed consumer"; }
+status=0
+release_tag=v1.4.0 build="$work/build-e" central --log-names --only test/consumer || status=$?
+((status == 1)) || { show; fail "a failed consumer with --only gave the exit status $status, not 1"; }
+rm "$work/api-fail-write"
+status=0
+release_tag=v1.4.0 build="$work/build-e" central --dry-run || status=$?
+((status == 0)) || { show; fail "a dry run with no failure gave the exit status $status"; }
+ok "update-consumers.sh exits 3 after it tried each consumer and one failed, and 1 with --only"
+
+# 56. Each commit message that the scripts wrote in this test passes the
+# commit-msg hook, also the long paths of a move (test 41).
+count=0
+for msg in "$work"/messages/*; do
+  COMMIT_MSG_REPORT_ONLY=1 bash "$here/.githooks/commit-msg" "$msg" >"$work/hook.log" 2>&1 ||
+    { cat "$msg" "$work/hook.log" >&2; fail "the commit-msg hook rejects a message of the bot"; }
+  count=$((count + 1))
+done
+((count >= 10)) || fail "only $count commit messages were checked"
+grep -lq "from and to:" "$work"/messages/* || fail "the message of the move was not checked"
+ok "each of the $count commit messages of the bot passes the commit-msg hook"
+
+# 61. apply-update.mjs writes the bytes of the source that it compared, not
+# a second read of the artifact.
+grep -q 'writeFileSync(file, skill.files.get(path).data)' "$here/scripts/apply-update.mjs" || fail "apply-update.mjs does not write the compared bytes"
+grep -q 'writeFileSync([^)]*readFileSync' "$here/scripts/apply-update.mjs" && fail "apply-update.mjs reads the artifact again to write it"
+ok "apply-update.mjs writes the compared source bytes"
 
 echo "$pass checks passed."

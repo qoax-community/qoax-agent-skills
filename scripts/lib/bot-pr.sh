@@ -18,11 +18,22 @@
 # person who wants the bot back closes the pull request and deletes the
 # branch. The bot never deletes a branch.
 #
-# Each body of the bot ends with a marker that names the update (bot_marker).
-# When the newest closed pull request of the bot on the branch has the marker
-# of the same update and no merge, and the branch of the bot is still there,
-# a person declined that update, and the bot does not open it again
-# (bot_declined). A person who deletes the branch gets the update again.
+# Each body of the bot ends with a marker that names the update (bot_marker)
+# and a marker of the commit that the bot published on the branch
+# (bot_tip_marker). When the newest closed pull request of the bot on the
+# branch has the marker of the same update and no merge, and the branch of
+# the bot is still there, a person declined that update, and the bot does
+# not open it again (bot_declined). A person who deletes the branch gets the
+# update again.
+#
+# Like Dependabot, the bot does not push again while its branch still gives
+# the same update on the default branch: a new commit on the default branch
+# alone does not make a push (bot_push), so approvals and checks of the
+# pull request stay. When the body of the open pull request lacks either
+# marker of this run, for example because a push passed and the edit of the
+# body failed, the bot writes the title and the body again
+# (bot_pull_request). A body with both markers stays as it is, also when a
+# person changed its text.
 # When the bot closes its own pull request because the default branch has
 # the change, it first adds a second marker to the body (bot_closed_marker),
 # so that this close is not a decline.
@@ -117,7 +128,8 @@ bot_commit() {
     commit -q --no-verify -F "$message" "$@" || bot_die "git commit failed"
 }
 
-# bot_marker KEY: the last line of a body of the bot.
+# bot_marker KEY: the line near the end of a body of the bot that names the
+# update. bot_pull_request adds bot_tip_marker after it.
 bot_marker() { echo "<!-- skills-bot: $bot_branch $1 -->"; }
 
 # bot_declined KEY: true when no pull request of the bot is open, the branch
@@ -133,13 +145,31 @@ bot_declined() {
   [[ $body == *"$(bot_marker "$1")"* && $body != *"$bot_closed_marker"* ]]
 }
 
-# Pushes HEAD to the branch, unless the branch has the same tree on the same
-# base. Sets bot_pushed.
+# Pushes HEAD to the branch, unless the branch already gives this update:
+# - the branch has the same tree on the same base, or
+# - the branch merges into the base with no conflict, and the result is the
+#   tree of HEAD: the merge of the pull request gives this update. Then a
+#   new commit on the default branch alone makes no push.
+# Sets bot_pushed and bot_tip, the commit of the branch after this run.
 bot_push() {
+  local head_tree merged
   bot_pushed=false
-  if [[ -n $bot_remote_sha ]] && [[ $(git rev-parse "origin/$bot_branch^{tree}") == $(git rev-parse "HEAD^{tree}") ]] &&
-    git merge-base --is-ancestor "$bot_base_sha" "origin/$bot_branch"; then
-    return 0
+  bot_tip=$(git rev-parse HEAD) || bot_die "git rev-parse failed"
+  if [[ -n $bot_remote_sha ]]; then
+    head_tree=$(git rev-parse "HEAD^{tree}") || bot_die "git rev-parse failed"
+    if [[ $(git rev-parse "origin/$bot_branch^{tree}") == "$head_tree" ]] &&
+      git merge-base --is-ancestor "$bot_base_sha" "origin/$bot_branch"; then
+      bot_tip=$bot_remote_sha
+      return 0
+    fi
+    # merge-tree fails on a conflict, or with no merge base (a shallow
+    # clone): then the bot pushes.
+    if merged=$(git merge-tree --write-tree "$bot_base_sha" "origin/$bot_branch" 2>/dev/null) &&
+      [[ ${merged%%$'\n'*} == "$head_tree" ]]; then
+      echo "The branch still gives this update on the default branch, so the bot does not push."
+      bot_tip=$bot_remote_sha
+      return 0
+    fi
   fi
   if [[ $bot_dry_run == true ]]; then
     echo "dry run: git push --force-with-lease"
@@ -150,14 +180,28 @@ bot_push() {
   bot_pushed=true
 }
 
+# bot_tip_marker SHA: the line after bot_marker.
+bot_tip_marker() { echo "<!-- skills-bot-tip: $1 -->"; }
+
 # bot_pull_request TITLE BODY_FILE: opens the pull request, or refreshes its
-# title and body after a push. With no push, the open pull request stays as
-# it is, also a title or body that a person changed. Sets bot_outcome.
+# title and body after a push. BODY_FILE ends with bot_marker; this function
+# adds bot_tip_marker. With no push, the open pull request stays as it is,
+# also a title or body that a person changed, while its body has both
+# markers. Else the function writes the title and the body again. Sets
+# bot_outcome.
 bot_pull_request() {
-  local title=$1 body=$2
+  local title=$1 body=$2 current marker
+  bot_tip_marker "$bot_tip" >>"$body"
   if [[ -n $bot_pr && $bot_pushed != true ]]; then
-    bot_outcome=current
-  elif [[ -n $bot_pr ]]; then
+    current=$(gh pr view "$bot_pr" --repo "$bot_repo" --json body --jq '.body // ""') || bot_die "cannot read the pull request"
+    marker=$(grep -m1 '^<!-- skills-bot: ' "$body") || bot_die "the body has no marker"
+    if [[ $current == *"$marker"* && $current == *"$(bot_tip_marker "$bot_tip")"* ]]; then
+      bot_outcome=current
+      return 0
+    fi
+    echo "The body of the pull request does not name this update or the commit of the branch, so the bot writes it again."
+  fi
+  if [[ -n $bot_pr ]]; then
     bot_gh_change pr edit "$bot_pr" --repo "$bot_repo" --title "$title" --body-file "$body" ||
       bot_die "cannot edit the pull request"
     bot_outcome=updated

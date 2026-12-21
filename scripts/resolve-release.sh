@@ -5,12 +5,13 @@
 #
 # The release is the newest tag vX.Y.Z of SOURCE that is at least
 # --min-age-days old (default 3) and whose commit is on main:
+# - A tag whose GitHub release is a pre-release does not count.
 # - Its age counts from the later of two times: published_at of its GitHub
-#   release (not a draft, not a pre-release), and the tagger date of an
-#   annotated tag. GitHub sets published_at; the tagger sets the tagger date,
-#   so the later one is the stricter. A tag with neither (a lightweight tag
-#   with no release) has no time that the script can check, and does not
-#   count.
+#   release (not a draft), and the tagger date of an annotated tag. GitHub
+#   sets published_at; the tagger sets the tagger date, so the later one is
+#   the stricter. A tag with neither (a lightweight tag with no release) has
+#   no time that the script can check, and does not count. The repository
+#   activity API has no time for a tag push.
 # - Its commit must be main or an ancestor of main (the compare API): a tag
 #   on another branch does not count.
 # A newer tag that is too young or not on main is skipped, and an older one
@@ -53,9 +54,9 @@ epoch() { jq -rn --arg t "$1" '$t | sub("\\.[0-9]+"; "") | fromdateiso8601'; }
 main=$(gh api "repos/$source/git/ref/heads/main" --jq .object.sha) || die "cannot read main of $source"
 [[ $main =~ ^[0-9a-f]{40}$ ]] || die "cannot read main of $source"
 
-# Each release that is not a draft or a pre-release: "tag<TAB>published_at".
+# Each published release (not a draft): "tag<TAB>published_at<TAB>prerelease".
 releases=$(gh api --paginate "repos/$source/releases?per_page=100" \
-  --jq '.[] | select((.draft | not) and (.prerelease | not) and .published_at != null) | [.tag_name, .published_at] | @tsv') ||
+  --jq '.[] | select((.draft | not) and .published_at != null) | [.tag_name, .published_at, (.prerelease | tostring)] | @tsv') ||
   die "cannot list the releases of $source"
 
 # Each tag vX.Y.Z, newest version first: "tag<TAB>type<TAB>sha".
@@ -80,7 +81,9 @@ while IFS=$'\t' read -r tag type sha; do
   done
   if [[ $type != commit || ! $sha =~ ^[0-9a-f]{40}$ ]]; then skip "$tag" "it does not name a commit"; continue; fi
   if [[ -n $check_tag && $sha != "$check_commit" ]]; then die "the tag $tag names $sha now, not $check_commit"; fi
-  published=$(awk -F '\t' -v t="$tag" '$1 == t { print $2; exit }' <<<"$releases")
+  read -r published prerelease < <(awk -F '\t' -v t="$tag" '$1 == t { print $2, $3; exit }' <<<"$releases") || true
+  # A person marked the release of this tag as not ready.
+  if [[ $prerelease == true ]]; then skip "$tag" "its GitHub release is a pre-release"; continue; fi
   time=0 released=''
   for value in "$published" "$tagged"; do
     [[ -n $value ]] || continue

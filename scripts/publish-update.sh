@@ -33,7 +33,9 @@
 # --release names the release tag of SOURCE whose commit SOURCE_DIR is at.
 # The script stops when the tag in SOURCE_DIR names another commit.
 # --outcome writes one word: opened, updated, current, closed, none, held,
-# declined, manual.
+# declined, manual, needs-setup. needs-setup: the setup of the repository
+# needs a fix by a person (the -text attribute, a link in .claude/skills,
+# a lock entry with a ref, .agents as a link); the bot changes nothing.
 # --require-review holds the repository (outcome held, no change) unless the
 # rules of its default branch need a pull request with at least one approval
 # and the approval of the last push. update-consumers.sh sets it, so that a
@@ -100,13 +102,25 @@ needs_setup() {
   exit 0
 }
 
-[[ -f skills-lock.json && ! -L skills-lock.json ]] || die "no skills-lock.json, or it is not a regular file"
-names=$(node "$here/scripts/check-skills-lock.mjs" --root . --source "$source" --names) || die "$names"
+[[ -f skills-lock.json && ! -L skills-lock.json ]] || needs_setup "skills-lock.json is missing or not a regular file."
+names=$(node "$here/scripts/check-skills-lock.mjs" --root . --source "$source" --names) ||
+  needs_setup "skills-lock.json is not a lock with a skill of $source that the lock check can read."
+# A lock entry of SOURCE with a ref: the bot updates only entries without one.
+jq -e --arg s "$source" '[.skills[]? | select(.source == $s and .ref != null)] | length == 0' skills-lock.json >/dev/null ||
+  needs_setup "a lock entry of $source has a ref. Remove the ref, or update that skill by hand."
+# .agents and .agents/skills must be real folders (or absent) in the default
+# branch: the update writes there.
+for dir in .agents .agents/skills; do
+  entry=$(git ls-tree HEAD -- "$dir") || die "git ls-tree failed"
+  [[ -z $entry || $entry == "040000 tree "* ]] || needs_setup "$dir is not a folder in the default branch (a symbolic link?)."
+done
 for name in $names; do
+  entry=$(git ls-tree HEAD -- ".agents/skills/$name") || die "git ls-tree failed"
+  [[ -z $entry || $entry == "040000 tree "* ]] || needs_setup ".agents/skills/$name is not a folder in the default branch (a symbolic link?)."
   # Without -text, git can change the line endings of a skill file.
   case $(git check-attr text -- ".agents/skills/$name/SKILL.md") in
     *": text: unset") ;;
-    *) die "git can change the line endings in .agents/skills. Add the line '/.agents/skills/** -text' to .gitattributes." ;;
+    *) needs_setup "git can change the line endings in .agents/skills. Add the line '/.agents/skills/** -text' to .gitattributes." ;;
   esac
   # The update changes only .agents/skills and skills-lock.json, so the link
   # of each skill in .claude/skills must be in the default branch already.
@@ -200,6 +214,9 @@ else
   at="commit $short"
   at_md="commit [\`$short\`](https://github.com/$source/commit/$source_commit)"
 fi
+# Each line of a message must pass the commit-msg hook (at most 100
+# characters, unless it is one word): fold wraps the prose at 72, and each
+# path of a move gets a line of its own.
 wrap() { fold -s -w 72 <<<"$1" | sed 's/ *$//'; }
 if [[ -s $work/table ]]; then
   title="chore: update the agent skills from $name"
@@ -210,7 +227,7 @@ elif [[ -s $work/moves ]]; then
   title="chore: move the agent skills from $name"
   printf '%s\n\n%s\n\n%s\n' "$title" \
     "$(wrap "Update skillPath in skills-lock.json to $at of $source, where these skills are in another plugin. Their files did not change.")" \
-    "$(awk '{ printf "- %s: %s to %s\n", $1, $2, $3 }' "$work/moves")" >"$work/message"
+    "$(awk '{ printf "- %s, from and to:\n  %s\n  %s\n", $1, $2, $3 }' "$work/moves")" >"$work/message"
 else
   title="chore: repair the agent skills from $name"
   printf '%s\n\n%s\n' "$title" \
@@ -242,7 +259,7 @@ fi
     echo "The skills come from the release tag \`$release\`, not from the head of \`main\`."
   fi
   echo
-  echo "The bot makes this branch again from the default branch at each run. If a person pushes to the branch, or opens another pull request on it, the bot leaves the branch alone. To give the branch back to the bot, close the pull request and delete the branch. To decline this update, close the pull request and keep the branch: the bot opens a new one only for another update, or after a person deletes the branch."
+  echo "The bot pushes to this branch again only for another update, or when the branch no longer gives this update on the default branch (a conflict); then it makes the branch again from the default branch. A new commit on the default branch alone does not make a push. If a person pushes to the branch, or opens another pull request on it, the bot leaves the branch alone. To give the branch back to the bot, close the pull request and delete the branch. To decline this update, close the pull request and keep the branch: the bot opens a new one only for another update, or after a person deletes the branch."
   echo
   echo "### Referenced Issue"
   echo "None."
