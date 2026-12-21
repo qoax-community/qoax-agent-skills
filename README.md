@@ -77,8 +77,13 @@ Local changes to third-party skills:
   `set-allow-origin-trials` and `set-allow-volatile-features`. These commands
   install skills without a pin, or write `.mwgrc` into the repository.
 - `modern-web-guidance`: the transform replaces the "Attribution" item of
-  Step 3, which tells the agent to mention Modern Web Guidance in each
-  summary. The agent names a guide id only where it explains a choice.
+  Step 3 with a "Reply (local change)" item. Upstream tells the agent to
+  mention Modern Web Guidance in its summary when retrieved guides shaped
+  the code. The local item suppresses that credit: the agent does not
+  mention Modern Web Guidance in the reply. It names a guide id only where
+  it explains a choice. The transform replaces the full list item, also its
+  continuation lines and nested content. It stops with an error when the
+  item is missing, is there more than one time or is not in Step 3.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
@@ -599,10 +604,12 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   4. Run `node scripts/sync-upstream.mjs verify`. It builds each skill again
      at its pinned commit and compares it with `plugins/`.
 - Before a pull request, run `node scripts/check-repo.mjs`,
-  `sh scripts/self-test.sh` and `bash scripts/test-update-pr.sh`. The
-  self-test installs every skill with the skills CLI and compares the
-  hashes. The update test runs the bot on a scratch repository with a fake
-  `gh`. It needs bash 4 or later and `jq`.
+  `sh scripts/self-test.sh`, `bash scripts/test-update-pr.sh` and
+  `node --test scripts/test-mwg.mjs`. The self-test installs every skill
+  with the skills CLI and compares the hashes. The update test runs the bot
+  on a scratch repository with a fake `gh`. It needs bash 4 or later and
+  `jq`. `test-mwg.mjs` tests the modern-web-guidance transform, with no
+  network.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance

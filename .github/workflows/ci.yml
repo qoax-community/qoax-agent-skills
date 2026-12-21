@@ -21,6 +21,8 @@ jobs:
         run: node scripts/check-repo.mjs
       - name: Build each third-party skill at its pin and compare
         run: node scripts/sync-upstream.mjs verify
+      - name: Run the modern-web-guidance tests, with no network
+        run: node --test scripts/test-mwg.mjs
       - name: Install the skills with the skills CLI and check the hashes
         run: sh scripts/self-test.sh
         env:
