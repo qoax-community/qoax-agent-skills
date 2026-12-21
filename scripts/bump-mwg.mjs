@@ -5,9 +5,10 @@
 // provenance attestation and the files in the tarball.
 //
 // 1. Pick the release: the highest vX.Y.Z tag upstream whose npm version is
-//    at least --cooldown days old (default 7). npm lets a publisher unpublish
-//    a version in its first 72 hours. With no --force, skip the bump while the
-//    pinned version is less than --min-interval days old (default 28).
+//    at least --cooldown days old (default and minimum 14, the org rule).
+//    npm lets a publisher unpublish a version in its first 72 hours. With no
+//    --force, skip the bump while the pinned version is less than
+//    --min-interval days old (default 28).
 // 2. Gates. Each must pass:
 //    - npm view: no dependencies of any kind and no scripts
 //    - the tarball has the sha512 that npm gives as dist.integrity
@@ -46,7 +47,7 @@ const workflow = ".github/workflows/publish.yml";
 const day = 24 * 60 * 60 * 1000;
 
 const args = process.argv.slice(2);
-const opt = { cooldown: 7, minInterval: 28, force: false, checkOnly: false, version: null, out: null };
+const opt = { cooldown: 14, minInterval: 28, force: false, checkOnly: false, version: null, out: null };
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--version") opt.version = args[++i];
@@ -60,8 +61,8 @@ for (let i = 0; i < args.length; i++) {
     process.exit(2);
   }
 }
-if (!(opt.cooldown >= 3) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version))) {
-  console.error("bump-mwg: --cooldown must be 3 days or more, --version must be X.Y.Z");
+if (!(opt.cooldown >= 14) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version))) {
+  console.error("bump-mwg: --cooldown must be 14 days or more (org rule), --version must be X.Y.Z");
   process.exit(2);
 }
 

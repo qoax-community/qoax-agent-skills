@@ -608,8 +608,8 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   `node --test scripts/test-mwg.mjs`. The self-test installs every skill
   with the skills CLI and compares the hashes. The update test runs the bot
   on a scratch repository with a fake `gh`. It needs bash 4 or later and
-  `jq`. `test-mwg.mjs` tests the modern-web-guidance transform, with no
-  network.
+  `jq`. `test-mwg.mjs` tests the modern-web-guidance transform and the
+  cooldown of `bump-mwg.mjs`, with no network.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
@@ -628,8 +628,10 @@ version starts with `2026_12_03`, so update before 2027-02-01.
 The workflow runs each Monday and by hand:
 
 1. `scripts/bump-mwg.mjs` takes the newest release that npm published at
-   least 7 days before. npm lets a publisher unpublish a version in its
-   first 72 hours.
+   least 14 days before. The org rule forbids an outside release that is
+   less than 14 days old. 14 days is the default and the minimum of
+   `--cooldown`, also for a bump with `--version`. npm lets a publisher
+   unpublish a version in its first 72 hours.
 2. The script examines the npm package of the release. It does not run the
    package. Each gate must pass:
    - The package has no dependencies and no scripts.
