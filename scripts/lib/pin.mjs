@@ -448,7 +448,8 @@ export function parsePin(line, source) {
 // person, with a warning.
 function loose(text) {
   return text
-    .replace(/\\\r?\n[ \t]*|\0/g, "")
+    .replace(/\0/g, "")
+    .replace(/\\(?:\r\n|[\r\n\u0085\u2028\u2029])[\s\u0085\u2028\u2029]*/g, "")
     .replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([^]))/g, (all, x, u, big, other) => {
       if (other !== undefined) return other;
       const code = parseInt(x ?? u ?? big, 16);

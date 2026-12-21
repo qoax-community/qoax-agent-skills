@@ -222,6 +222,14 @@ const cases = [
   ["W26 \\x73 in the repository name", "warn", `${job}    steps:\n      - uses: "qoax-community/qoax-agent-skill\\x73@${old}" # v1.0.0\n      - uses: ${pin}\n`, 6],
   ["W27 \\u0061 in the commit", "warn", `${job}    steps:\n      - uses: "${source}@\\u0061${old.slice(1)}" # v1.0.0\n`, 6],
   ["escaped line break inside the source", "warn", `${job}    steps:\n      - uses: "qoax-community/qoax-\\\n          agent-skills@${old}" # v1.0.0\n`, 6],
+  // Every YAML escaped line break counts, not only \n: a lone CR, NEL, LS
+  // or PS, and \n followed by empty lines. A file whose only mention of the
+  // source is split so must warn, not be skipped.
+  ["Y01 escaped lone CR inside the source", "warn", `on: push\njobs:\n  x:\n    uses: "qoax-community/qoax-agent-sk\\\r  ills@${old}" # v1.0.0\n`, 4],
+  ["Y02 escaped NEL inside the source", "warn", `on: push\njobs:\n  x:\n    uses: "qoax-community/qoax-agent-sk\\\u0085  ills@${old}" # v1.0.0\n`, 4],
+  ["Y03 escaped LS inside the source", "warn", `on: push\njobs:\n  x:\n    uses: "qoax-community/qoax-agent-sk\\\u2028  ills@${old}" # v1.0.0\n`, 4],
+  ["Y04 escaped PS inside the source", "warn", `on: push\njobs:\n  x:\n    uses: "qoax-community/qoax-agent-sk\\\u2029  ills@${old}" # v1.0.0\n`, 4],
+  ["Y07 escaped line break and an empty line inside the source", "warn", `on: push\njobs:\n  x:\n    uses: "qoax-community/qoax-agent-sk\\\n\n      ills@${old}" # v1.0.0\n`, 4],
   // A pin that the reader reads as no pin line: a step or a job as a flow
   // mapping, steps as a flow list, a uses: value in a block scalar, a uses:
   // key in another spelling or outside a step or a job, a path in the
