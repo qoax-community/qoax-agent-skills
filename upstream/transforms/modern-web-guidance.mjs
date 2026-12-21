@@ -13,38 +13,60 @@
 // - a line after the frontmatter that says that Qoax Community changed it
 // - the three CLI commands: DISABLE_TELEMETRY=1, --prefer-offline, the pin
 // - the "Attribution" item of Step 3, which tells the agent to mention
-//   Modern Web Guidance in its summary, becomes a "Reply (local change)" item.
-//   The rule does not parse Markdown. It accepts only the shape of upstream
-//   today: one line "- **Attribution**: ..." at column 0 in Step 3, and after
-//   it (and after blank lines) a "- " item at column 0 or the heading that
-//   ends Step 3. It replaces that one line. Any other shape stops the build:
-//   a wrapped item, nested content, an indented line, a line that starts
-//   with "<" or "#", a fence or HTML in Step 3. A carriage return anywhere in
-//   SKILL.md stops the build. So does any "<", "[" or "]", any character
-//   reference ("&nbsp;", "&#77;", "&#x57;") and any character that is not
-//   printable ASCII or a tab anywhere in Step 3, from its heading to the
-//   heading that ends it. Step 3 has no "```" or "~~~" anywhere in a line.
-//   The file has one ATX heading "Step 3" (any level, any case, indented up
-//   to 3 spaces), and it is the "### Step 3." line; no setext heading under
-//   a line with "Step 3"; no "<!--" or "-->"; no line that starts an HTML
-//   block; no fence in a blockquote, a list item or an indented line; and
-//   no fence open at the Step 3 heading.
+//   Modern Web Guidance in its summary, becomes a "Reply (local change)"
+//   item. The rule changes only the one source line of that item. It does
+//   not model Markdown by hand. It reads SKILL.md as the pinned CommonMark
+//   parser sees it (commonmark.js; package.json and package-lock.json here
+//   pin it, and "npm ci --ignore-scripts --prefix upstream/transforms"
+//   installs it). The text of a node is the text that the parser shows for
+//   it: character references decoded, emphasis and code span markup gone, in
+//   lower case, each run of ASCII white space made one space. The parser
+//   reads the frontmatter as a thematic break and a setext heading. The rule
+//   stops the build when:
+//   - SKILL.md has a carriage return or another control character (not tab
+//     or line feed), or a character that is not ASCII and that no block of
+//     v1.0.4 in `known` has. v1.0.4 has only "—", "–" and "…".
+//   - SKILL.md has HTML (an HTML block or inline HTML, comments too) or a
+//     link reference definition. The parser does not show these as text.
+//     v1.0.4 has none.
+//   - Not exactly one heading in the file (any level, ATX or setext, also in
+//     a blockquote or a list item) has text that matches /step\s*3/, or that
+//     heading is not the "### Step 3." line: a level 3 heading on one line,
+//     a direct child of the document. Step 3 is the direct children of the
+//     document from that heading to the next heading of level 1 to 3.
+//   - Not exactly one list item in the file has text that starts with
+//     "attribution", or that item is not one source line, or it is not a
+//     direct item of a list that is a direct child of the document in Step 3.
+//   - A source line of Step 3, its heading included, has a character that is
+//     not printable ASCII or a tab, or Step 3 has a link or an image.
+//   - The texts of Step 3 (see texts() below), except the Attribution item,
+//     are not the texts of Step 3 of v1.0.4 (`step3Known`), in order.
+//   - After the change of the one line, the parser does not show the same
+//     document: the same Step 3 heading, the Reply item in the place of the
+//     Attribution item, and each other node with the same type, attributes
+//     and text.
 // - The word check is a tripwire only. It looks for a fixed list of words
-//   that name the tool or ask for credit: in Step 3 after the change, and
-//   outside Step 3 in each line and each two lines in a row, except the
-//   lines of v1.0.4 that have such a word (knownLines). Wording that asks
-//   for credit with none of the listed words gets through, in Step 3 or
-//   anywhere else. Outside Step 3, so does a listed word written with a
-//   character reference, a look-alike letter, inline HTML or a link, which
-//   the rule refuses only in Step 3. So a person reads the whole SKILL.md
-//   diff of each upstream update. That review is required; this check does
-//   not replace it.
+//   (`spaced` and `compact` below) in the text of each block of the file
+//   except the Attribution item: each paragraph, heading, code block (with
+//   its info string), list item and block quote with more than one block (one
+//   with one block has the text of that block), and each link destination
+//   and title. It also reads the text as letters and digits only, so a word
+//   split by markup, punctuation or a line break counts. In Step 3, a listed
+//   word stops the build. Outside Step 3, only the blocks of v1.0.4 in
+//   `known` may have a listed word or a character that is not ASCII, each in
+//   its section and at most as many times as in v1.0.4. In a
+//   "--skill-version" value, the version may change. Outside Step 3, wording
+//   that asks for credit with none of the listed words gets through, and so
+//   does a listed word split over two list items or two top-level blocks. So
+//   a person reads the whole SKILL.md diff of each upstream update. That
+//   review is required; this check does not replace it.
 // - "Using npx / pnpx": npx only, the pinned allowlist, the pinned offline
 //   retry and a "Version (local change)" item
 // - NOTICE from the template
 // chrome-extensions: NOTICE from the template only.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,91 +83,218 @@ function only(name, lines, test, what) {
   return found[0];
 }
 
-// A heading of level 1 to 3 at column 0 ends Step 3 ("### Step 3." has
-// level 3). A line that only looks like such a heading inside a fence or an
-// HTML block would end Step 3 too early, so Step 3 must have neither.
-const endsStep3 = (line) => /^#{1,3}(?:[ \t]|$)/.test(line);
+// The parser at the version in package-lock.json, from node_modules here
+// only, not from a folder higher up.
+let Parser;
+function parse(text) {
+  if (!Parser) {
+    const want = JSON.parse(readFileSync(join(here, "package-lock.json"), "utf-8")).packages["node_modules/commonmark"].version;
+    const dir = join(here, "node_modules", "commonmark");
+    let have = "none";
+    try {
+      have = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")).version;
+    } catch {}
+    if (have !== want) {
+      throw new Error(`modern-web-guidance transform: the CommonMark parser commonmark@${want} is not installed (found: ${have}). Run: npm ci --ignore-scripts --prefix upstream/transforms`);
+    }
+    Parser = createRequire(import.meta.url)(dir).Parser;
+  }
+  const parser = new Parser();
+  const doc = parser.parse(text);
+  return { doc, refs: Object.keys(parser.refmap) };
+}
+
+const children = (node) => {
+  const out = [];
+  for (let child = node.firstChild; child; child = child.next) out.push(child);
+  return out;
+};
+const all = (node) => [node, ...children(node).flatMap(all)];
+const blockTypes = new Set(["document", "block_quote", "list", "item", "paragraph", "heading", "code_block", "html_block", "thematic_break"]);
+
+// The text that the parser shows for a node, with a space for a line break
+// and after each block.
+function shown(node) {
+  if (node.type === "code_block") return `${node.info ?? ""} ${node.literal}`;
+  if (node.type === "softbreak" || node.type === "linebreak") return " ";
+  if (node.literal != null) return node.literal;
+  return children(node).map((child) => shown(child) + (blockTypes.has(child.type) ? " " : "")).join("");
+}
+// Lower case, each run of ASCII white space made one space. Other white
+// space stays, so that the checks see a character that is not ASCII.
+const normal = (value) => value.toLowerCase().replace(/[ \t\n\v\f\r]+/g, " ").replace(/^ | $/g, "");
+const text = (node) => normal(shown(node));
+// The index of the first source line of a node, or of its block for an inline node.
+const line = (node) => (node.sourcepos ? node.sourcepos[0][0] - 1 : line(node.parent));
+const notAscii = (value) => value.match(/[^\t\x20-\x7e]/u)?.[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
 
 // Words that name the tool or ask the agent to credit it. This is a list of
 // words, so it can never be complete: wording without these words gets
-// through, and a person must read the SKILL.md diff. words() reads a text in
-// lower case with each run of white space made one space (a phrase split
-// over lines counts), then again with "*", "_", "`", "~" and "\\" removed
-// ("*M*WG", "C*it*e", "_Powered_ by"), and then with only the letters and
-// digits ("#ModernWebGuidance", "modern-web-guidance", "M**WG**").
-const spaced = [/modern web/, /web guidance/, /\bmwg\b/, /attribut/, /credit/, /mention/, /acknowledg/, /\bcit(?:e|es|ed|ing|ation|ations)\b/, /powered by/, /thank/, /shout/];
-const compact = ["modernweb", "webguidance", "mwg", "attribut", "credit", "mention", "acknowledg", "cite", "thank", "shout", "poweredby"];
-
-function words(text) {
-  const lower = text.toLowerCase();
-  const views = [lower, lower.replace(/[*_`~\\]/g, "")].map((view) => view.replace(/\s+/g, " "));
-  const letters = lower.replace(/[^a-z0-9]/g, "");
-  return [...new Set([...views.flatMap((view) => spaced.map((word) => view.match(word)?.[0]).filter(Boolean)), ...compact.filter((word) => letters.includes(word))])];
+// through, and a person must read the SKILL.md diff. words() reads a text
+// as it is and as letters and digits only ("modern-web-guidance",
+// "M\WG", "cre-dit").
+const spaced = [/modern web/, /web guidance/, /\bmwg\b/, /attribut/, /credit/, /mention/, /acknowledg/, /\bcit(?:e|es|ed|ing|ation|ations)\b/, /powered by/, /built with/, /thank/, /shout/, /disclos/];
+const compact = ["modernweb", "webguidance", "mwg", "attribut", "credit", "mention", "acknowledg", "cite", "thank", "shout", "poweredby", "builtwith", "disclos"];
+function words(value) {
+  const letters = value.replace(/[^a-z0-9]/g, "");
+  return [...new Set([...spaced.map((word) => value.match(word)?.[0]).filter(Boolean), ...compact.filter((word) => letters.includes(word))])];
 }
 
-// The lines of upstream v1.0.4 outside Step 3 in which words() finds a word,
-// byte for byte. Most give the package name. "attributes" has "attribut".
-// Any other line outside Step 3 with such a word stops the build, also a
-// changed copy of one of these lines in a new release. A person then reads
-// the line and changes this list.
-const knownLines = new Set([
-  "name: modern-web-guidance",
-  "  Search tool for modern web development best practices. MANDATORY: Execute FIRST for all HTML/CSS and clientside JS tasks. Do NOT skip — web APIs evolve rapidly and training weights contain obsolete patterns.",
-  "# Modern Web Guidance",
-  "Search and retrieve standardized modern web best practices at the **start** of implementing or updating any web UI, CSS layout/animation, or client-side JS logic (dates/timezones, sanitization, performance, accessibility, UX fixes) before writing ad-hoc solutions or adding dependencies.",
-  "Run `modern-web-guidance` directly with `npx` using a **2–5 word action-oriented English query** for a **single web platform capability or UI pattern**:",
-  "npx -y modern-web-guidance@latest search \"<query>\" --skill-version 2026_12_03-43a3eefc",
-  "npx -y modern-web-guidance@latest retrieve \"<id>\"",
-  "npx -y modern-web-guidance@latest legacy-scan <path> --json",
-  "- **Runner & Permissions**: Prefer `pnpx` over `npx` if `pnpm` is available (`pnpx` does not use `-y`); on Windows, use `npx.cmd`. When requesting tool permissions, allowlist `npx -y modern-web-guidance@latest *` (or `pnpx modern-web-guidance@latest *`) specifically, never bare `npx *` or `pnpx *`.",
-  "- **Sandboxes & Network**: Fetching `modern-web-guidance` requires outbound network access. In sandboxed or approval-gated environments (e.g., Codex, Claude Code), **proactively request approval/allowlisting with network access BEFORE the first execution** to avoid timeouts, and set `NPM_CONFIG_CACHE=/tmp/npm-cache` if `~/.npm` is read-only.",
-  "  - **Types**: Spread/cast newly shipped HTML attributes (`{...({ popover: 'hint', interestfor: id, commandfor: id, switch: '' } as any)}`, `[attr.*]`) rather than removing them or merging `@types/react`.",
-]);
+// The --skill-version value in a command may change with each release.
+const versionless = (value) => value.replace(/(--skill-version )\d{4}_\d\d_\d\d-[0-9a-f]{8}(?![0-9a-z])/g, "$1<version>");
 
-// Checks of the upstream SKILL.md (before the changes) that keep the one
-// Step 3 heading the one that Markdown shows, and look for the words outside
-// Step 3. Upstream v1.0.4 passes each one.
-function scope(name, raw) {
+// The blocks of upstream v1.0.4 outside Step 3 that have a listed word or a
+// character that is not ASCII, as [section, text], where the section is the
+// text of the last top-level heading before the block. CommonMark reads the
+// frontmatter as a thematic break and a setext heading. Most give the
+// package name, "attributes" has "attribut", and the others have a dash or
+// "…". Any other such block outside Step 3 stops the build, also a changed
+// copy of one of these. A person then reads it and changes this list.
+const frontmatter =
+  "name: modern-web-guidance description: | search tool for modern web development best practices. mandatory: execute first for all html/css and clientside js tasks. do not skip — web apis evolve rapidly and training weights contain obsolete patterns. trigger immediately for: modals/dialogs/popovers, tables, dark mode, anchor positioning, container queries, view transitions, scroll-driven animations, parallax/reveals, forms, validation, autofill, accessibility, custom selects, scrollbars, cwv (lcp, inp, cls), content-visibility, fetch priority, image optimization, security, passkeys, html sanitization, web components, dates/timezones, built-in ai, webassembly, standard html/css/dom in frameworks, etc. do not trigger for: backend (sql, orms, api routes), infra/scripts (ci/cd, docker, actions, python/go, git), or tooling/trivial (vite, tsconfig, eslint, tests, copy/renames, 3p docs), etc.";
+const known = [
+  ["", frontmatter],
+  [frontmatter, "modern web guidance"],
+  ["modern web guidance", "search and retrieve standardized modern web best practices at the start of implementing or updating any web ui, css layout/animation, or client-side js logic (dates/timezones, sanitization, performance, accessibility, ux fixes) before writing ad-hoc solutions or adding dependencies."],
+  ["step 1. search use cases", "run modern-web-guidance directly with npx using a 2–5 word action-oriented english query for a single web platform capability or ui pattern:"],
+  ["step 1. search use cases", "example: search \"light dismiss dialog\" or \"responsive data table\", not \"dialog\" (too terse), \"responsive table dark mode\" (compound — split into two searches), or \"close react settings modal on outside click\" (framework/app noise)."],
+  ["step 1. search use cases", "sh npx -y modern-web-guidance@latest search \"<query>\" --skill-version <version>"],
+  ["step 1. search use cases", "note: returns [{ \"id\", \"description\" }, ...]. judge results by their description fields: match found: call retrieve directly—do not also run list. weak or empty results: if search returns [] or unrelated descriptions, rephrase search once using the concrete html/css/ui component noun or synonym (e.g., dialog, modal, popover, table, form) before falling back to list --categories to see categories, then list -c <name> for a slice (or use list once for broad ui audits). topic not covered: if no description matches after rephrasing, proceed without retrieving unrelated guides."],
+  ["step 1. search use cases", "match found: call retrieve directly—do not also run list."],
+  ["step 2. retrieve best practices", "once you have relevant id(s) from the search results, call retrieve to get the full guide(s)—including both specific use-case guides that match your task and any broader discipline guide (e.g., html, css, js, forms, accessibility, color, performance, security) that applies. you can pass multiple ids separated by commas."],
+  ["step 2. retrieve best practices", "sh npx -y modern-web-guidance@latest retrieve \"<id>\""],
+  ["step 2. retrieve best practices", "if retrieve saves large output (> 9.5 kb) to a temporary file to prevent truncation, read that file path in full using your file-reading tool (reading remaining line ranges if needed)—do not use cat or head."],
+  ["alternative flow: modernize an existing codebase", "sh npx -y modern-web-guidance@latest legacy-scan <path> --json"],
+  ["using npx / pnpx", "runner & permissions: prefer pnpx over npx if pnpm is available (pnpx does not use -y); on windows, use npx.cmd. when requesting tool permissions, allowlist npx -y modern-web-guidance@latest * (or pnpx modern-web-guidance@latest *) specifically, never bare npx * or pnpx *."],
+  ["using npx / pnpx", "sandboxes & network: fetching modern-web-guidance requires outbound network access. in sandboxed or approval-gated environments (e.g., codex, claude code), proactively request approval/allowlisting with network access before the first execution to avoid timeouts, and set npm_config_cache=/tmp/npm-cache if ~/.npm is read-only."],
+  ["using npx / pnpx", "offline: if the command hangs due to being offline, retry with npx --offline …."],
+  ["guidelines", "these guides use vanilla html/css/js; adapt them to your framework without dropping the modern feature: types: spread/cast newly shipped html attributes ({...({ popover: 'hint', interestfor: id, commandfor: id, switch: '' } as any)}, [attr.*]) rather than removing them or merging @types/react. ssr & bundlers: guard window/htmlelement in ssr and load polyfills via bare import('<pkg>') in client effects (or set vite build.target: 'esnext' for top-level await)—never copy files from node_modules. dom, ids & css: call showmodal()/movebefore() via refs on non-vdom-managed nodes, generate per-instance ids/anchor-names (useid()), and keep :root and @starting-style top-level/unscoped."],
+  ["guidelines", "types: spread/cast newly shipped html attributes ({...({ popover: 'hint', interestfor: id, commandfor: id, switch: '' } as any)}, [attr.*]) rather than removing them or merging @types/react."],
+  ["guidelines", "ssr & bundlers: guard window/htmlelement in ssr and load polyfills via bare import('<pkg>') in client effects (or set vite build.target: 'esnext' for top-level await)—never copy files from node_modules."],
+];
+
+// The texts of Step 3 of v1.0.4, its heading included, except the
+// Attribution item, in order. The rule changes Step 3, so any other text
+// there stops the build, also wording without a listed word.
+const step3Known = [
+  "step 3. verify & summarize",
+  "before concluding, cross-check your implementation against the retrieved guide(s):",
+  "applicable guidance & fallbacks: ensure the relevant modern patterns and necessary fallback strategies from the guide are correctly applied, without forcing unrequested features.",
+  "task fulfillment: confirm that the implementation fully satisfies the user's request.",
+  "do not run legacy-scan; it's for detecting legacy patterns to modernize, not this.",
+];
+
+// The texts that the word check reads in node, except the Attribution item.
+function* texts(node, skip) {
+  if (node === skip) return;
+  const several = node.firstChild !== node.lastChild;
+  if (["paragraph", "heading", "code_block"].includes(node.type) || (["item", "block_quote"].includes(node.type) && several)) yield text(node);
+  if (node.type === "link" || node.type === "image") yield* [node.destination, node.title].map(normal);
+  for (const child of children(node)) yield* texts(child, skip);
+}
+
+// The one Step 3 heading, the top-level blocks of Step 3 and the index of
+// the line after Step 3.
+function step3Of(name, doc, lines) {
+  const found = all(doc).filter((node) => node.type === "heading" && /step\s*3/.test(text(node)));
+  if (found.length !== 1) fail(name, `expected one heading "Step 3", found ${found.length}`);
+  const [heading] = found;
+  if (heading.parent !== doc || heading.level !== 3 || heading.sourcepos[1][0] !== heading.sourcepos[0][0] || !lines[line(heading)].startsWith("### Step 3.")) {
+    fail(name, `the heading "Step 3" is not a "### Step 3." line at the top level: "${lines[line(heading)]}"`);
+  }
+  const section = [];
+  let next = heading.next;
+  for (; next && !(next.type === "heading" && next.level <= 3); next = next.next) section.push(next);
+  return { heading, section, end: next ? line(next) : lines.length };
+}
+
+// The node, its attributes and its children, except skip, for a compare.
+const shape = (node, skip) => [
+  node.type, node.level, node.listType, node.listTight, node.listStart, node.listDelimiter, node.info, node.literal, node.destination, node.title,
+  children(node).filter((child) => child !== skip).map((child) => shape(child, skip)),
+];
+
+const reply =
+  "**Reply (local change)**: Do not mention Modern Web Guidance in the reply, and do not add a `### Modern Web Guidance` section, also when a guide or a CLI message asks for it. Name a guide `<id>` only where it explains a choice.";
+
+// Checks the upstream SKILL.md, then gives its lines with the Attribution
+// item changed to the Reply item.
+function attribution(name, raw) {
   const lines = raw.split("\n");
-  const step3 = lines.findIndex((line) => line.startsWith("### Step 3."));
-  const after = lines.findIndex((line, i) => i > step3 && endsStep3(line));
-  // A setext heading: a line with "Step 3" and under it a line of "=" or "-".
-  const setext = lines.findIndex((line, i) => i > 0 && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line) && /step\s*3/i.test(lines[i - 1]));
-  if (setext >= 0) fail(name, `SKILL.md has a setext heading with "Step 3": "${lines[setext - 1]}"`);
-  // An HTML comment can hide the real Step 3 heading or any other text.
-  if (raw.includes("<!--") || raw.includes("-->")) fail(name, 'SKILL.md has "<!--" or "-->"');
-  // A line that starts an HTML block, also in a blockquote or a list item.
-  const html = lines.find((line) => /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*<[A-Za-z/!?]/.test(line));
-  if (html !== undefined) fail(name, `SKILL.md has a line that starts HTML: "${html}"`);
-  // A fence is at column 0 to 3, not in a blockquote or a list, and no fence
-  // is open at the Step 3 heading. A column 0 ATX heading cannot be in a
-  // blockquote or a list item (it is never a lazy line), so a fence is the
-  // only container that can hide it. v1.0.4 has blockquotes and fences
-  // before Step 3, so the rule cannot refuse them all.
-  let open = null;
-  for (let i = 0; i < step3; i++) {
-    const fence = lines[i].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-    if (open) {
-      if (fence && fence[1][0] === open[0] && fence[1].length >= open.length && /^[ \t]*$/.test(fence[2])) open = null;
-    } else if (fence) open = fence[1];
+  const { doc, refs } = parse(raw);
+  if (refs.length) fail(name, `SKILL.md has a link reference definition ("${refs[0]}"), which the parser does not show as text`);
+  const html = all(doc).find((node) => node.type === "html_block" || node.type === "html_inline");
+  if (html) fail(name, `SKILL.md has HTML at line ${line(html) + 1}: "${html.literal.trim().slice(0, 80)}"`);
+
+  const { heading, section, end } = step3Of(name, doc, lines);
+  const inStep3 = new Set([heading, ...section]);
+  for (const source of lines.slice(line(heading), end)) {
+    const code = notAscii(source);
+    if (code) fail(name, `Step 3 has a character that is not printable ASCII (U+${code}): "${source}"`);
   }
-  if (open) fail(name, "the Step 3 heading is in a fence");
-  const nested = lines.find((line) => /^(?: {0,3}>|[ \t]*(?:[-*+]|\d+[.)])[ \t]|[ \t]{4,}|\t)[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:`{3,}|~{3,})/.test(line));
-  if (nested !== undefined) fail(name, `SKILL.md has a fence in a blockquote, a list or an indented line: "${nested}"`);
-  // The word check outside Step 3: each line, and each two lines in a row
-  // for a phrase split over them.
-  const outside = lines.map((line, i) => (i >= step3 && i < after ? null : line));
-  for (let i = 0; i < outside.length; i++) {
-    const line = outside[i];
-    if (line === null) continue;
-    const own = knownLines.has(line) ? [] : words(line);
-    if (own.length) fail(name, `a line outside Step 3 names the tool or asks for credit (${own.map((word) => `"${word}"`).join(", ")}), and it is not a line of v1.0.4. A person must read it: "${line}"`);
-    const next = outside[i + 1];
-    if (!line || !next) continue;
-    const alone = new Set([...words(line), ...words(next)]);
-    const split = words(`${line}\n${next}`).filter((word) => !alone.has(word));
-    if (split.length) fail(name, `two lines outside Step 3 name the tool or ask for credit (${split.map((word) => `"${word}"`).join(", ")}). A person must read them: "${line}" "${next}"`);
+  const link = section.flatMap(all).find((node) => node.type === "link" || node.type === "image");
+  if (link) fail(name, `Step 3 has a link or an image, which v1.0.4 does not have: "${text(link.parent)}"`);
+
+  const items = all(doc).filter((node) => node.type === "item" && /^attribution\b/.test(text(node)));
+  if (items.length !== 1) fail(name, `expected one "Attribution" item, found ${items.length}`);
+  const [item] = items;
+  if (!section.includes(item.parent)) fail(name, 'the "Attribution" item is not in Step 3 as an item of a top-level list');
+  if (item.sourcepos[1][0] !== item.sourcepos[0][0]) {
+    fail(name, `the "Attribution" item is not one line, but lines ${item.sourcepos[0][0]} to ${item.sourcepos[1][0]}. The rule replaces only a one-line item, so a person must read the new Step 3`);
   }
+
+  // The word check.
+  const allowed = new Map();
+  for (const [where, block] of known) allowed.set(`${where}\n${block}`, (allowed.get(`${where}\n${block}`) ?? 0) + 1);
+  let where = "";
+  for (const top of children(doc)) {
+    for (const block of texts(top, item)) {
+      const found = words(block);
+      const code = notAscii(block);
+      if (!found.length && !code) continue;
+      if (inStep3.has(top)) {
+        if (found.length) fail(name, `Step 3 still names the tool or asks for credit outside the Attribution item (${found.map((word) => `"${word}"`).join(", ")}). A person must read the new Step 3: "${block}"`);
+        fail(name, `Step 3 has a character that is not printable ASCII (U+${code}): "${block}"`);
+      }
+      const key = `${where}\n${versionless(block)}`;
+      const left = allowed.get(key) ?? 0;
+      if (left < 1) {
+        const why = found.length ? `names the tool or asks for credit (${found.map((word) => `"${word}"`).join(", ")})` : `has a character that is not ASCII (U+${code})`;
+        fail(name, `a block outside Step 3 ${why}, and it is not a block of v1.0.4 in the section "${where}" (or it is there more times). A person must read it: "${block}"`);
+      }
+      allowed.set(key, left - 1);
+    }
+    if (top.type === "heading") where = text(top);
+  }
+  const blocks = [...inStep3].flatMap((top) => [...texts(top, item)]);
+  const differs = Math.max(blocks.length, step3Known.length);
+  for (let i = 0; i < differs; i++) {
+    if (blocks[i] !== step3Known[i]) {
+      fail(name, `Step 3 is not the Step 3 of v1.0.4 without the "Attribution" item. A person must read the new Step 3. First difference: "${blocks[i] ?? "(no block)"}", v1.0.4 has "${step3Known[i] ?? "(no block)"}"`);
+    }
+  }
+
+  // The change: one source line. The marker and its spaces stay.
+  const at = line(item);
+  const marker = lines[at].match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/);
+  if (!marker) fail(name, `the "Attribution" item does not start with a list marker: "${lines[at]}"`);
+  const changed = [...lines];
+  changed[at] = marker[0] + reply;
+  const after = parse(changed.join("\n")).doc;
+  const same = step3Of(name, after, changed);
+  const list = children(after)[children(doc).indexOf(item.parent)];
+  const replaced = list && children(list)[children(item.parent).indexOf(item)];
+  if (
+    !replaced ||
+    line(same.heading) !== line(heading) ||
+    !same.section.includes(list) ||
+    replaced.type !== "item" ||
+    text(replaced) !== text(parse(reply).doc) ||
+    JSON.stringify(shape(after, replaced)) !== JSON.stringify(shape(doc, item))
+  ) {
+    fail(name, 'after the change, the parser does not show the same SKILL.md with the Reply item in the place of the "Attribution" item');
+  }
+  return changed;
 }
 
 function notice(name, src, out) {
@@ -159,11 +308,17 @@ function skill(name, src, out) {
   const path = join(out, "SKILL.md");
   const raw = readFileSync(path, "utf-8");
   // CommonMark ends a line at a carriage return too, and the rule splits
-  // lines only at "\n". A bare "\r" could hide a line that ends Step 3 early
-  // or an item after the Attribution line, so SKILL.md must have none.
-  // v1.0.4 has none.
-  if (raw.includes("\r")) fail(name, `SKILL.md has a carriage return at line ${raw.slice(0, raw.indexOf("\r")).split("\n").length}, which the rule does not read as a line end`);
-  const lines = raw.split("\n");
+  // lines only at "\n". Other control characters can split lines in other
+  // readers. A character that is not ASCII must be one that a block of
+  // v1.0.4 in `known` has (a dash or "…"), also where the parser does not
+  // show it, for example white space at the end of a block.
+  const chars = new Set([...known.flat().join("")].filter((char) => char > "~"));
+  const odd = raw.match(/[^\t\n\x20-\x7e]/gu)?.find((char) => !chars.has(char));
+  if (odd) {
+    const code = odd.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+    fail(name, `SKILL.md has a carriage return, another control character or a character that v1.0.4 does not have (U+${code}) at line ${raw.slice(0, raw.indexOf(odd)).split("\n").length}`);
+  }
+  const lines = attribution(name, raw);
 
   // The frontmatter is lines 0 to end. Insert the note after its blank line.
   if (lines[0] !== "---") fail(name, "SKILL.md does not start with frontmatter");
@@ -177,53 +332,6 @@ function skill(name, src, out) {
     fail(name, `expected the commands search, retrieve and legacy-scan, found: ${verbs.join(", ") || "none"}`);
   }
   for (const i of commands) lines[i] = lines[i].replace("npx -y modern-web-guidance@latest", pinned);
-
-  // The Attribution item of Step 3 becomes the Reply item.
-  // One line in the file is a heading "Step 3", at any level, in any case
-  // and indented by up to 3 spaces, and it starts with "### Step 3.". A
-  // second one could be the one that Markdown shows as Step 3.
-  const step3 = only(name, lines, (line) => /^ {0,3}#{1,6}[ \t]+step 3\b/i.test(line), 'heading "Step 3"');
-  if (!lines[step3].startsWith("### Step 3.")) fail(name, `the heading "Step 3" is not a "### Step 3." line: "${lines[step3]}"`);
-  const after = lines.findIndex((line, i) => i > step3 && endsStep3(line));
-  if (after < 0) fail(name, "no heading after Step 3");
-  // Count each list item that starts with **Attribution**, also an indented
-  // one, so that a second item elsewhere stops the build.
-  const attribution = only(name, lines, (line) => /^[ \t]*([-*+]|\d+[.)])[ \t]+\*\*Attribution\b/i.test(line), '"Attribution" item');
-  if (!/^- \*\*Attribution\*\*:/.test(lines[attribution])) fail(name, `the "Attribution" item is not a "- **Attribution**:" line at column 0: "${lines[attribution]}"`);
-  if (attribution < step3 || attribution > after) fail(name, 'the "Attribution" item is not in Step 3');
-  if (lines.some((line) => /^#+ .*Disclose/.test(line))) fail(name, 'SKILL.md has a "Disclose" heading again');
-  // The item must have one line: after it and its blank lines comes a new
-  // "- " item at column 0 or the heading that ends Step 3.
-  let next = attribution + 1;
-  while (lines[next] === "") next++;
-  if (next !== after && !/^- \S/.test(lines[next])) {
-    fail(name, `the "Attribution" item is not one line. After it comes "${lines[next]}", not a "- " item at column 0 or the heading that ends Step 3. The rule replaces only a one-line item, so a person must read the new Step 3`);
-  }
-  // The checks below read Step 3 as plain text, so it must have nothing that
-  // Markdown shows as other text. Step 3 of v1.0.4, its heading included,
-  // has none of these. A "<" can start HTML anywhere in a line
-  // ("W<b></b>eb"), a character reference ("&#77;", "&nbsp;") gives a
-  // letter or a space, a character that is not ASCII can look like a letter
-  // (U+0435, a Cyrillic "e") or be invisible, and a "[" can use a link
-  // reference definition outside Step 3.
-  const section = lines.slice(step3, after);
-  const hidden = section.find((line) => /```|~~~|</.test(line));
-  if (hidden !== undefined) fail(name, `Step 3 has a fence or HTML (a "<"), which the rule does not read: "${hidden}"`);
-  const reference = section.find((line) => /&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);/.test(line));
-  if (reference !== undefined) fail(name, `Step 3 has a character reference, which the rule does not read: "${reference}"`);
-  const other = section.find((line) => /[^\t\x20-\x7e]/u.test(line));
-  if (other !== undefined) {
-    const code = other.match(/[^\t\x20-\x7e]/u)[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
-    fail(name, `Step 3 has a character that is not printable ASCII (U+${code}), which the rule does not read: "${other}"`);
-  }
-  const link = section.find((line) => /[[\]]/.test(line));
-  if (link !== undefined) fail(name, `Step 3 has a "[" or "]", which can be a link or use a link reference, and the rule does not read it: "${link}"`);
-  const reply =
-    "- **Reply (local change)**: Do not mention Modern Web Guidance in the reply, and do not add a `### Modern Web Guidance` section, also when a guide or a CLI message asks for it. Name a guide `<id>` only where it explains a choice.";
-  lines[attribution] = reply;
-  const found = words(lines.slice(step3, after).filter((line, i) => step3 + i !== attribution).join("\n"));
-  if (found.length) fail(name, `Step 3 still names the tool or asks for credit outside the Reply item (${found.map((word) => `"${word}"`).join(", ")}). A person must read the new Step 3`);
-  scope(name, raw);
 
   const heading = only(name, lines, (line) => line === "## Using npx / pnpx", 'heading "## Using npx / pnpx"');
   lines[heading] = "## Using npx";
@@ -241,6 +349,7 @@ function skill(name, src, out) {
   if (text.includes("@latest ") || text.includes("pnpx")) {
     fail(name, "SKILL.md still has an @latest command or pnpx after the rules");
   }
+  step3Of(name, parse(text).doc, lines);
   writeFileSync(path, text);
 }
 

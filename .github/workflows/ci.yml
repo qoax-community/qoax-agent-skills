@@ -19,6 +19,11 @@ jobs:
           node-version: "22"
       - name: Check the marketplace, plugins and skills
         run: node scripts/check-repo.mjs
+      # The modern-web-guidance transform reads SKILL.md with this pinned
+      # CommonMark parser. npm ci installs the versions and integrity of the
+      # lock file and runs no install scripts.
+      - name: Install the parser of the modern-web-guidance transform
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix upstream/transforms
       - name: Build each third-party skill at its pin and compare
         run: node scripts/sync-upstream.mjs verify
       - name: Run the modern-web-guidance tests, with no network

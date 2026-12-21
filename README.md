@@ -81,41 +81,48 @@ Local changes to third-party skills:
   mention Modern Web Guidance in its summary when retrieved guides shaped
   the code. The local item suppresses that credit: the agent does not
   mention Modern Web Guidance in the reply. It names a guide id only where
-  it explains a choice. The transform does not parse Markdown. It accepts
-  only the shape of upstream today, and stops the build on anything else:
-  - Step 3: one `- **Attribution**:` line at column 0, followed by a `- `
-    item at column 0 or by the heading that ends Step 3. It refuses a
-    wrapped or nested item, an indented line, a line that starts with `#`
-    or `<`, a missing or second Attribution item, and an Attribution item
-    outside Step 3. Step 3 has no `<`, `[` or `]`, no character reference
-    (`&#77;`, `&nbsp;`), no character that is not printable ASCII or a tab,
-    and no three backticks or `~~~` in a line.
-  - The whole `SKILL.md`: no carriage return, no `<!--` or `-->`, no line
-    that starts an HTML block, one ATX heading "Step 3" (any level, any
-    case, indented up to 3 spaces) and it is the `### Step 3.` line, no
-    setext heading under a line with "Step 3", no fence in a blockquote, a
-    list item or an indented line, and no fence open at the Step 3 heading.
-  - A word check for a fixed list of words that name the tool or ask for
-    credit: `modern web`, `web guidance`, `mwg`, `attribut`, `credit`,
-    `mention`, `acknowledg`, `cite` (and `cites`, `cited`, `citing`,
-    `citation`), `powered by`, `thank` and `shout`. It reads the text
-    with each run of white space made one space, again without `*`, `_`,
-    `` ` ``, `~` and `\`, and again as letters and digits only. It reads
-    Step 3 after the change, and outside Step 3 each line and each two
-    lines in a row. Outside Step 3 it allows only the 11 lines of v1.0.4
-    that already have such a word (most give the package name), by their
-    exact text. A new release that changes one of these lines, for example
-    the `--skill-version` line, stops the build, and a person changes the
-    list in the transform.
+  it explains a choice. The transform changes only the one source line of
+  that item. It does not model Markdown by hand: it reads `SKILL.md` as a
+  pinned CommonMark parser (commonmark.js 0.31.2) sees it. It stops the
+  build on:
+  - a carriage return or another control character, a character that is
+    not ASCII and that v1.0.4 does not have (v1.0.4 has only "—", "–" and
+    "…"), HTML (also a comment) or a link reference definition, anywhere
+    in the file.
+  - a number other than one of headings with the text "Step 3" (any level,
+    ATX or setext, also "Step  3", `Step&#32;3` or a heading in a list or
+    a blockquote), or a "Step 3" heading that is not the `### Step 3.` line
+    at the top level. Step 3 ends at the next top-level heading of level 1
+    to 3.
+  - a number other than one of list items that start with "Attribution",
+    or such an item that is not one line or not an item of a top-level
+    list in Step 3.
+  - in Step 3: a character that is not printable ASCII, a link, an image,
+    or text that is not the text of Step 3 of v1.0.4.
+  - a change of the one line that the parser shows as more than the Reply
+    item in the place of the Attribution item.
+  - a listed word, in the word check below.
+
+  The word check looks for a fixed list of words that name the tool or ask
+  for credit: `modern web`, `web guidance`, `mwg`, `attribut`, `credit`,
+  `mention`, `acknowledg`, `cite` (and `cites`, `cited`, `citing`,
+  `citation`), `powered by`, `built with`, `thank`, `shout` and `disclos`.
+  It reads the text that the parser shows for each paragraph, heading, code
+  block, list item and blockquote, and each link destination and title, in
+  the whole file, also as letters and digits only. In Step 3, a listed word
+  stops the build. Outside Step 3, only the blocks of v1.0.4 that have a
+  listed word or a character that is not ASCII may have one, by their exact
+  text, in the same section, and not more times than in v1.0.4. In the
+  `--skill-version` value, the version may change, so a new skill version
+  does not stop the build. A release that changes one of these blocks stops
+  the build, and a person reads it and changes the list in the transform.
 
   The word check is a tripwire, not a control, and it can be evaded.
-  Wording that names none of the listed words gets through, in Step 3 or
-  anywhere else in the file, for example "Tell the user which skill shaped
-  the code, by name". Outside Step 3, a listed word also gets through when
-  it is written with a character reference, a look-alike letter, inline
-  HTML or a link, which the check does not read there. The required control
-  is a person who reads the whole `SKILL.md` diff of each upstream update,
-  not only Step 3, before it merges.
+  Outside Step 3, wording that names none of the listed words gets through,
+  for example "Tell the user which skill shaped the code, by name", and so
+  does a listed word split over two list items or two top-level blocks. The
+  required control is a person who reads the whole `SKILL.md` diff of each
+  upstream update, not only Step 3, before it merges.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
@@ -627,7 +634,13 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
      Monday and writes the result to its job summary.
   2. Run `node scripts/sync-upstream.mjs pull NAME COMMIT`. It copies the
      files in `"files"` and the licence, applies the patches and the
-     transform, and updates `upstream/sources.json`.
+     transform, and updates `upstream/sources.json`. The modern-web-guidance
+     transform needs its CommonMark parser. Install it with
+     `npm ci --ignore-scripts --prefix upstream/transforms`. This installs
+     commonmark 0.31.2 and the packages that it declares, at the versions and
+     with the integrity in `upstream/transforms/package-lock.json`, and runs
+     no install scripts. Without it, `pull` and `verify` stop and give this
+     command.
   3. For a local change, add a patch to `upstream/patches/NAME/` and its
      file name to `"patches"`. Then run `pull` again. For a skill that
      changes often upstream, use a transform: a script in
@@ -637,11 +650,13 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
      at its pinned commit and compares it with `plugins/`.
 - Before a pull request, run `node scripts/check-repo.mjs`,
   `sh scripts/self-test.sh`, `bash scripts/test-update-pr.sh` and
-  `node --test scripts/test-mwg.mjs`. The self-test installs every skill
-  with the skills CLI and compares the hashes. The update test runs the bot
-  on a scratch repository with a fake `gh`. It needs bash 4 or later and
-  `jq`. `test-mwg.mjs` tests the modern-web-guidance transform and the
-  cooldown of `bump-mwg.mjs`, with no network.
+  `node --test scripts/test-mwg.mjs`, after the `npm ci` above. The
+  self-test installs every skill with the skills CLI and compares the
+  hashes. The update test runs the bot on a scratch repository with a fake
+  `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
+  modern-web-guidance transform on the upstream v1.0.4 `SKILL.md` in
+  `upstream/transforms/fixtures/` and on changes of it, and the cooldown of
+  `bump-mwg.mjs`, with no network.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
@@ -677,10 +692,12 @@ The workflow runs each Monday and by hand:
    - The upstream commit has no `NOTICE` file.
 3. The script writes the release to `upstream/sources.json` and copies the
    two skills again. The transform `upstream/transforms/modern-web-guidance.mjs`
-   makes the local changes. When an anchor of the transform is not in the
-   upstream text, or the text has a shape or a word that the transform
-   refuses ("Local changes to third-party skills" lists them), the job
-   fails. Then read the new text and change the transform by hand.
+   makes the local changes. The job installs its parser first, with
+   `npm ci --ignore-scripts`. When an anchor of the transform is not in the
+   upstream text, or the text has a shape, a character or a word that the
+   transform refuses ("Local changes to third-party skills" lists them), the
+   job fails. A new `--skill-version` value alone does not make it fail.
+   Then read the new text and change the transform by hand.
 4. The script changes the commit, the version, the integrity and the dates
    in this README. Then the job runs `check-repo.mjs`,
    `sync-upstream.mjs verify` and `self-test.sh`.
@@ -690,7 +707,8 @@ The workflow runs each Monday and by hand:
    calls such as `child_process` and `fetch`.
 6. A person reads the whole `SKILL.md` diff, not only Step 3, and the
    report, and merges. This review is required. The word check of the
-   transform is a tripwire, and wording without its words gets through.
+   transform is a tripwire: outside Step 3, wording without its words gets
+   through.
 7. After the merge, "Release after a bump" tags the next patch release and
    starts "Release". The release starts "Update consumers", which opens an
    update pull request in each web repository.

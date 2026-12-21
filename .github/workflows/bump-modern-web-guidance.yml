@@ -4,10 +4,11 @@
 # makes the next patch release.
 #
 # Two jobs, so that the job with the App key runs no npm command:
-# - prepare: no token that can write. scripts/bump-mwg.mjs picks the release
-#   after the cooldown, runs the static gates on the npm package without
-#   running it, and makes the change. Then the checks of this repository run.
-#   The job keeps the change as a patch.
+# - prepare: no token that can write. npm ci --ignore-scripts installs the
+#   pinned CommonMark parser of the transform. scripts/bump-mwg.mjs picks
+#   the release after the cooldown, runs the static gates on the npm package
+#   without running it, and makes the change. Then the checks of this
+#   repository run. The job keeps the change as a patch.
 # - publish: an App token for this repository only. publish-pr.sh applies the
 #   patch to a new checkout of main, checks each path, then pushes the branch
 #   and opens the pull request.
@@ -48,6 +49,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+      # The transform reads SKILL.md with this pinned CommonMark parser.
+      - name: Install the parser of the modern-web-guidance transform
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix upstream/transforms
       - name: Bump and check
         env:
           VERSION: ${{ inputs.version }}

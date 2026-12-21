@@ -1,0 +1,8 @@
+{
+  "name": "qoax-upstream-transforms",
+  "private": true,
+  "description": "The pinned CommonMark parser that upstream/transforms/modern-web-guidance.mjs uses. Install it with: npm ci --ignore-scripts --prefix upstream/transforms",
+  "dependencies": {
+    "commonmark": "0.31.2"
+  }
+}
