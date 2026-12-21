@@ -489,13 +489,17 @@ the rule of 14 days. The rules fail closed:
   does not count.
 - The age counts from the latest of the publish time of the GitHub release,
   the tagger date and the committer date of the commit. A tag that moved
-  to a new commit waits its 3 days again.
+  to a new commit with honest dates waits its 3 days again.
 - A tag whose commit is not on `main` does not count.
 
-An older release can then be the newest one that counts. One gap stays: an
-organisation admin who moves a tag, on a release whose target is the name
-of a branch, to a commit or tag object with a forged date equal to the date
-of the release. Only admins can push release tags; do not move one.
+An older release can then be the newest one that counts. One gap stays:
+an admin moves a tag to a commit on `main` with backdated dates (a tagger
+or committer date set in the past). The age rests on these dates. If
+GitHub keeps the date of the release, backdated dates equal to it pass. If
+GitHub dates the release again from the moved tag, any backdated date at
+least 3 days old passes, and the bot takes the moved tag at once. On a
+release whose target is a commit SHA, the target check still refuses the
+move. Only admins can push release tags; do not move one.
 
 The first job of a run resolves the release to one commit. The build, the
 publish job, the commit message, the body and the marker of the run all use

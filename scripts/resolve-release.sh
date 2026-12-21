@@ -20,17 +20,19 @@
 #     the release has another date.
 # - Its age counts from the latest of: published_at of the release, the
 #   tagger date and the committer date of its commit. A tag that moved to a
-#   new commit then waits again, also if GitHub gave the release the date of
-#   the new tag.
+#   new commit with honest dates then waits again, also if GitHub gave the
+#   release the date of the new tag.
 # - Its commit must be main or an ancestor of main (the compare API): a tag
 #   on another branch does not count.
 # A newer tag that fails a rule is skipped, and an older one can be the
 # release. 3 days is the cooldown for releases of this organisation; packages
 # from outside keep the org rule of 14 days.
-# What the API cannot prove: an admin (only admins push release tags) who
-# moves a tag to a commit or tag object with a forged date equal to the date
-# of the release, on a release whose target_commitish is a branch name. Do
-# not move or delete a release tag.
+# What the API cannot prove: an admin (only admins push release tags) moves
+# a tag to a commit on main with backdated dates. If GitHub keeps created_at,
+# dates equal to it pass; if GitHub dates the release again from the moved
+# tag, any date at least --min-age-days old passes, at once. Only a release
+# whose target_commitish is a commit SHA still refuses the move. Do not move
+# or delete a release tag.
 #
 # --check TAG COMMIT checks one release again, for the job that publishes:
 # the tag must still name COMMIT and pass each rule above. Each refusal
