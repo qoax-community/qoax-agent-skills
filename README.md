@@ -109,8 +109,20 @@ Local changes to third-party skills:
   `citation`), `powered by`, `built with`, `thank`, `shout` and `disclos`.
   It reads the text that the parser shows for each paragraph, heading, code
   block, list item and blockquote, and each link destination and title, in
-  the whole file, also as letters and digits only. In Step 3, a listed word
-  stops the build. Outside Step 3, only the blocks of v1.0.4 that have a
+  the whole file. The parser decodes character references in text and info
+  strings, keeps them as written in code spans and code blocks, and gives a
+  link or image destination percent-encoded (`Modern%20Web`). So the check
+  reads each of these texts twice: as the parser shows it, and decoded. To
+  decode, it percent-decodes each run of `%XX` (bytes that are not UTF-8
+  become U+FFFD, and it never fails), then decodes each character reference
+  (numeric, hexadecimal and named, as the parser decodes them in text),
+  repeats both until the text does not change (at most 8 rounds), and then
+  makes each character that is not a letter or digit a space (a backslash,
+  other punctuation, white space or a character that is not ASCII). A code
+  span keeps `&#77;odern` as written for the reader, but the check reads
+  "modern". It also reads both forms as letters and digits only. A
+  character that is not ASCII counts in both forms, before the last step of
+  the decoding. In Step 3, a listed word stops the build. Outside Step 3, only the blocks of v1.0.4 that have a
   listed word or a character that is not ASCII may have one, by their exact
   text, in the same section, and not more times than in v1.0.4. In the
   `--skill-version` value, the version may change, so a new skill version

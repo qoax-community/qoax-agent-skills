@@ -19,8 +19,9 @@
 //   parser sees it (commonmark.js; package.json and package-lock.json here
 //   pin it, and "npm ci --ignore-scripts --prefix upstream/transforms"
 //   installs it). The text of a node is the text that the parser shows for
-//   it: character references decoded, emphasis and code span markup gone, in
-//   lower case, each run of ASCII white space made one space. The parser
+//   it: emphasis and code span markup gone, character references decoded in
+//   text and info strings but kept as written in code spans and code blocks,
+//   in lower case, each run of ASCII white space made one space. The parser
 //   reads the frontmatter as a thematic break and a setext heading. The rule
 //   stops the build when:
 //   - SKILL.md has a carriage return or another control character (not tab
@@ -50,9 +51,20 @@
 //   except the Attribution item: each paragraph, heading, code block (with
 //   its info string), list item and block quote with more than one block (one
 //   with one block has the text of that block), and each link destination
-//   and title. It also reads the text as letters and digits only, so a word
-//   split by markup, punctuation or a line break counts. In Step 3, a listed
-//   word stops the build. Outside Step 3, only the blocks of v1.0.4 in
+//   and title (the parser gives a destination percent-encoded, for example
+//   "Modern%20Web"). It reads each of these texts in two forms: as the
+//   parser shows it, and decoded: each run of %XX percent-decoded (bytes
+//   that are not UTF-8 give U+FFFD, and it never throws), then each character
+//   reference decoded (numeric, hexadecimal and named, as the parser decodes
+//   them in text), both again until the text does not change (at most 8
+//   rounds), and then each character that is not a letter or digit (a
+//   backslash, other punctuation, white space or a character that is not
+//   ASCII) made a space. So a code span keeps "&#77;odern" as written for the
+//   reader, but the check reads "modern". It also reads each form as letters
+//   and digits only, so a word split by markup, punctuation or a line break
+//   counts. A character that is not ASCII counts in the shown text and in
+//   the decoded text before the last step. In Step 3, a listed word stops
+//   the build. Outside Step 3, only the blocks of v1.0.4 in
 //   `known` may have a listed word or a character that is not ASCII, each in
 //   its section and at most as many times as in v1.0.4. In a
 //   "--skill-version" value, the version may change. Outside Step 3, wording
@@ -87,6 +99,11 @@ function only(name, lines, test, what) {
 // only, not from a folder higher up.
 let Parser;
 function parse(text) {
+  const parser = new (loaded())();
+  const doc = parser.parse(text);
+  return { doc, refs: Object.keys(parser.refmap) };
+}
+function loaded() {
   if (!Parser) {
     const want = JSON.parse(readFileSync(join(here, "package-lock.json"), "utf-8")).packages["node_modules/commonmark"].version;
     const dir = join(here, "node_modules", "commonmark");
@@ -99,9 +116,7 @@ function parse(text) {
     }
     Parser = createRequire(import.meta.url)(dir).Parser;
   }
-  const parser = new Parser();
-  const doc = parser.parse(text);
-  return { doc, refs: Object.keys(parser.refmap) };
+  return Parser;
 }
 
 const children = (node) => {
@@ -120,25 +135,65 @@ function shown(node) {
   if (node.literal != null) return node.literal;
   return children(node).map((child) => shown(child) + (blockTypes.has(child.type) ? " " : "")).join("");
 }
-// Lower case, each run of ASCII white space made one space. Other white
-// space stays, so that the checks see a character that is not ASCII.
-const normal = (value) => value.toLowerCase().replace(/[ \t\n\v\f\r]+/g, " ").replace(/^ | $/g, "");
+// Each run of ASCII white space made one space. Other white space stays,
+// so that the checks see a character that is not ASCII. normal() also
+// makes the text lower case.
+const spaces = (value) => value.replace(/[ \t\n\v\f\r]+/g, " ").replace(/^ | $/g, "");
+const normal = (value) => spaces(value).toLowerCase();
 const text = (node) => normal(shown(node));
 // The index of the first source line of a node, or of its block for an inline node.
 const line = (node) => (node.sourcepos ? node.sourcepos[0][0] - 1 : line(node.parent));
 const notAscii = (value) => value.match(/[^\t\x20-\x7e]/u)?.[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
 
+// A text as an agent may still read it. The parser keeps character
+// references in a code span and a code block as written, so "&#77;odern"
+// stays there for the reader, and it gives a link or image destination
+// percent-encoded ("Modern%20Web"). decoded() decodes each run of %XX (bytes
+// that are not UTF-8 give U+FFFD; it never throws), then each character
+// reference (numeric, hexadecimal and named, as the parser decodes them in
+// text), and does both again until the text does not change (at most 8
+// rounds). It reads every text that the word check reads, not only code and
+// destinations.
+const percent = (value) => value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => new TextDecoder().decode(Buffer.from(run.replaceAll("%", ""), "hex")));
+function references(value) {
+  if (!value.includes("&")) return value;
+  // Each ASCII punctuation character except "&", "#" and ";" escaped, so
+  // that the parser reads no markup and decodes only character references.
+  const source = `x ${spaces(value).replace(/[!"$%'()*+,\-./:<=>?@[\\\]^_\x60{|}~]/g, "\\$&")}`;
+  const paragraph = parse(source).doc.firstChild;
+  return shown(paragraph).slice(2);
+}
+function decoded(value) {
+  for (let round = 0; round < 8; round++) {
+    const next = references(percent(value));
+    if (next === value) break;
+    value = next;
+  }
+  return value;
+}
+
 // Words that name the tool or ask the agent to credit it. This is a list of
 // words, so it can never be complete: wording without these words gets
 // through, and a person must read the SKILL.md diff. words() reads a text
-// as it is and as letters and digits only ("modern-web-guidance",
-// "M\WG", "cre-dit").
+// in two forms, as the parser shows it and decoded (see decoded()) with each
+// character that is not a letter or digit (a backslash, other punctuation,
+// white space or a character that is not ASCII) made a space
+// ("Powered\by\Modern\Web", "Modern%20Web", "&#77;odern" in code), both in
+// lower case, and each form also as letters and digits only
+// ("modern-web-guidance", "M\WG", "cre-dit").
 const spaced = [/modern web/, /web guidance/, /\bmwg\b/, /attribut/, /credit/, /mention/, /acknowledg/, /\bcit(?:e|es|ed|ing|ation|ations)\b/, /powered by/, /built with/, /thank/, /shout/, /disclos/];
 const compact = ["modernweb", "webguidance", "mwg", "attribut", "credit", "mention", "acknowledg", "cite", "thank", "shout", "poweredby", "builtwith", "disclos"];
 function words(value) {
-  const letters = value.replace(/[^a-z0-9]/g, "");
-  return [...new Set([...spaced.map((word) => value.match(word)?.[0]).filter(Boolean), ...compact.filter((word) => letters.includes(word))])];
+  const forms = [normal(value), decoded(value).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()];
+  const letters = forms.map((form) => form.replace(/[^a-z0-9]/g, ""));
+  return [...new Set([
+    ...spaced.flatMap((word) => forms.map((form) => form.match(word)?.[0])).filter(Boolean),
+    ...compact.filter((word) => letters.some((form) => form.includes(word))),
+  ])];
 }
+// The first character that is not ASCII in a text as the parser shows it or
+// decoded, as a code point.
+const notAsciiAny = (value) => notAscii(value) ?? notAscii(decoded(value));
 
 // The --skill-version value in a command may change with each release.
 const versionless = (value) => value.replace(/(--skill-version )\d{4}_\d\d_\d\d-[0-9a-f]{8}(?![0-9a-z])/g, "$1<version>");
@@ -184,12 +239,14 @@ const step3Known = [
   "do not run legacy-scan; it's for detecting legacy patterns to modernize, not this.",
 ];
 
-// The texts that the word check reads in node, except the Attribution item.
+// The texts that the word check reads in node, except the Attribution item,
+// with each run of ASCII white space made one space, not in lower case, so
+// that decoded() reads a named character reference as written.
 function* texts(node, skip) {
   if (node === skip) return;
   const several = node.firstChild !== node.lastChild;
-  if (["paragraph", "heading", "code_block"].includes(node.type) || (["item", "block_quote"].includes(node.type) && several)) yield text(node);
-  if (node.type === "link" || node.type === "image") yield* [node.destination, node.title].map(normal);
+  if (["paragraph", "heading", "code_block"].includes(node.type) || (["item", "block_quote"].includes(node.type) && several)) yield spaces(shown(node));
+  if (node.type === "link" || node.type === "image") yield* [node.destination, node.title].map(spaces);
   for (const child of children(node)) yield* texts(child, skip);
 }
 
@@ -248,9 +305,10 @@ function attribution(name, raw) {
   for (const [where, block] of known) allowed.set(`${where}\n${block}`, (allowed.get(`${where}\n${block}`) ?? 0) + 1);
   let where = "";
   for (const top of children(doc)) {
-    for (const block of texts(top, item)) {
-      const found = words(block);
-      const code = notAscii(block);
+    for (const value of texts(top, item)) {
+      const block = value.toLowerCase();
+      const found = words(value);
+      const code = notAsciiAny(value);
       if (!found.length && !code) continue;
       if (inStep3.has(top)) {
         if (found.length) fail(name, `Step 3 still names the tool or asks for credit outside the Attribution item (${found.map((word) => `"${word}"`).join(", ")}). A person must read the new Step 3: "${block}"`);
@@ -266,7 +324,7 @@ function attribution(name, raw) {
     }
     if (top.type === "heading") where = text(top);
   }
-  const blocks = [...inStep3].flatMap((top) => [...texts(top, item)]);
+  const blocks = [...inStep3].flatMap((top) => [...texts(top, item)].map((value) => value.toLowerCase()));
   const differs = Math.max(blocks.length, step3Known.length);
   for (let i = 0; i < differs; i++) {
     if (blocks[i] !== step3Known[i]) {
