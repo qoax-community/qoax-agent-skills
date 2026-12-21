@@ -43,7 +43,16 @@
 // text starts with `uses:`.
 // OWNER/REPO matches without regard to case, as GitHub reads it. The text
 // after the version label stays. With no `#` comment, only blanks may follow
-// the commit. The comment needs a blank before its `#`, as in YAML.
+// the commit. The comment needs a blank before its `#`, as in YAML. A
+// comment with no text moves as no comment.
+//
+// checkMentions() makes "no pin stays with no word" a general rule rather
+// than a list of forms: in a file that usesLines() reads, each mention of
+// the source, in any case and with any YAML escape, that could be the
+// value of a uses: key of a step or a job must be a pin line that
+// parsePin() reads (or a pin by a tag or a branch, which stays by design).
+// The bump leaves any other such file as it is and names the line in a
+// warning.
 //
 // lineShapes() gives the shape of each line as the reader sees it: the
 // scalar or container that the line is in, its key and path, and the kind
@@ -237,6 +246,11 @@ function read(text) {
   const lines = body.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   const found = new Set();
   const shape = lines.map(() => "");
+  // What checkMentions() needs of each line: for a line of a block scalar,
+  // the key of that scalar (block); for a line with a key or a "- ", its
+  // keys (raw, as in the file), the kind of its value and the text of the
+  // value up to its comment.
+  const info = lines.map(() => null);
   let parts = []; // the shape of the line that node() reads
   const stack = []; // {col, type: "map"|"seq", path, key, keys, open}
   // A block scalar: its key or "- " is at col; indent is the indent of its
@@ -253,7 +267,7 @@ function read(text) {
   // YAML takes a tab between a key or "- " and its value as a blank, so
   // "key: <tab>'x" is a quoted scalar, and the checks below would take it
   // for a plain one.
-  const value = (i, v, col) => {
+  const value = (i, v, col, key) => {
     let comment;
     if (v === "" || /^#/.test(v)) {
       parts.push("empty");
@@ -261,7 +275,7 @@ function read(text) {
     }
     if (v[0] === "|" || v[0] === ">") {
       if (!/^[|>][+-]?(?:[ ]+#.*)?[ ]*$/.test(v)) fail(i, "a block scalar header with an indent digit or text after it");
-      block = { col, indent: null, blank: 0 };
+      block = { col, indent: null, blank: 0, key };
       comment = v.indexOf("#");
       parts.push("block");
     } else if (v[0] === '"' || v[0] === "'") {
@@ -277,7 +291,10 @@ function read(text) {
       comment = plainValue(i, v);
       parts.push("plain");
     }
-    if (v.slice(0, comment < 0 ? v.length : comment).includes("\t")) fail(i, "a tab outside a comment and a block scalar");
+    const text = v.slice(0, comment < 0 ? v.length : comment);
+    if (text.includes("\t")) fail(i, "a tab outside a comment and a block scalar");
+    info[i].kind = parts[parts.length - 1];
+    info[i].value = text;
     return false;
   };
 
@@ -314,7 +331,7 @@ function read(text) {
         seq.open = false;
         return;
       }
-      value(i, after, col);
+      value(i, after, col, null);
       return;
     }
     const key = keyOf(t);
@@ -337,9 +354,10 @@ function read(text) {
     if (map.keys.has(name)) fail(i, `the key ${JSON.stringify(name)} twice in a mapping`);
     map.keys.add(name);
     map.key = name;
+    info[i].keys.push(key.raw);
     parts.push(`${pathText([...map.path, name])} @${col}`);
     const rest = t.slice(key.end).replace(/^[ ]+/, "");
-    map.open = value(i, rest, col);
+    map.open = value(i, rest, col, key.raw);
     const p = map.path;
     // Only jobs.<id>.steps holds steps, and only jobs.<id> is a job: a
     // steps: list under strategy.matrix, container or with: is a value, and
@@ -368,6 +386,7 @@ function read(text) {
       }
       if (indent > block.col) {
         shape[i] = "in block";
+        info[i] = { block: block.key };
         if (block.indent === null) {
           block.indent = indent;
           if (block.blank > indent) fail(i, "a blank line in a block scalar with more blanks than its first line");
@@ -394,10 +413,11 @@ function read(text) {
     if (!top && root) fail(i, "a second root node, or a line with less indent than the first line");
     root = true;
     parts = [];
+    info[i] = { keys: [], kind: "empty", value: "" };
     node(i, indent, body, top);
     shape[i] = parts.join(" ");
   }
-  return { found, shape };
+  return { found, shape, info, lines };
 }
 
 // The parts of a pin line of SOURCE: head (up to the repository), commit,
@@ -405,14 +425,112 @@ function read(text) {
 // (the text after the label). null when the line is not a pin of SOURCE.
 // A value in quotes is a pin only when the same quote closes right after
 // the commit, so the label is always in a comment, never in the scalar.
+// The label is the text after the # up to the next blank (a space or a
+// tab, as in YAML; the line is latin1, so a byte of a UTF-8 character such
+// as 0xA0 is part of the label, never the end of it). A comment with no
+// text ("#" or "# ") is no label: the pin then moves as one with no comment.
 export function parsePin(line, source) {
   const repo = [...source]
     .map((c) => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c.replace(/[.\\-]/g, "\\$&")))
     .join("");
-  const re = new RegExp(`^([ ]*(?:-[ ]+)?uses:[ ]*(["']?)${repo})@([0-9a-f]{40})\\2(?:[ \\t]+#[ \\t]*(\\S+)([^\\n]*)|([ \\t\\r]*))$`);
+  const re = new RegExp(`^([ ]*(?:-[ ]+)?uses:[ ]*(["']?)${repo})@([0-9a-f]{40})\\2(?:[ \\t]+#[ \\t]*([^ \\t\\r]+)([^\\n]*)|((?:[ \\t]+#)?[ \\t\\r]*))$`);
   const match = re.exec(line);
   if (!match) return null;
   return { head: match[1], commit: match[3], quote: match[2], label: match[4], rest: match[4] === undefined ? match[6] : match[5] };
+}
+
+// TEXT read leniently, as a double-quoted scalar of YAML would be: \xXX,
+// \uXXXX and \UXXXXXXXX are their character, a backslash before any other
+// character is that character, and an escaped line break with the blanks
+// after it goes. NUL goes too, so a file in UTF-16 still shows its text. All
+// in lower case. The callers use it only to find the source, also where the
+// text is no double-quoted scalar: a false hit only leaves a file to a
+// person, with a warning.
+function loose(text) {
+  return text
+    .replace(/\\\r?\n[ \t]*|\0/g, "")
+    .replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([^]))/g, (all, x, u, big, other) => {
+      if (other !== undefined) return other;
+      const code = parseInt(x ?? u ?? big, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    })
+    .toLowerCase();
+}
+
+// True when TEXT (latin1, or a string) names SOURCE in any case, also
+// with escapes (see loose()), as a part of a longer name too. The bump
+// reads only such files.
+export function namesSource(text, source) {
+  const decoded = /[^\x00-\xff]/.test(text) ? text : Buffer.from(text, "latin1").toString("utf-8");
+  return loose(text).includes(source.toLowerCase()) || loose(decoded).includes(source.toLowerCase());
+}
+
+// The lines of a file that name SOURCE as a repository (not as the start of
+// a longer name such as SOURCE-bot), in any case and with escapes.
+const sourceRe = (source) => new RegExp(`(?<![\\w.-])${source.toLowerCase().replace(/[.\\-]/g, "\\$&")}(?![\\w.-])`);
+
+// A key that may be meant as uses: in any case, in quotes, with escapes,
+// blanks of any kind (also no-break and zero-width spaces) or format
+// characters in it or around it.
+const usesLike = (raw) => loose(raw).replace(/["']|[\p{White_Space}\p{Cf}]/gu, "") === "uses";
+// Text with a uses: key in it, in any spelling, also after a "-" or a
+// bracket that YAML does not read as one (such as "-<NBSP>uses:").
+const hasUsesKey = (text) => /(?:^|[^\p{L}\p{N}_])["']?uses["']?:/u.test(loose(text).replace(/[\p{White_Space}\p{Cf}]/gu, ""));
+
+// Returns null when each mention of SOURCE in TEXT that could be the value
+// of the uses: key of a step or a job is a pin line that parsePin() reads,
+// or a pin by a tag or a branch name, which stays by design. Otherwise it
+// returns "line N: why" for the first other one. TEXT must be a file that
+// usesLines() reads. The rule is general: SOURCE may appear, in any case
+// and with any escapes, only
+// - in a comment, or in the text of a block scalar whose key is no uses:
+//   key in any spelling;
+// - in a plain or quoted value of a key that is not uses (in any
+//   spelling), or of a list entry that holds no uses: key: a value that
+//   GitHub never reads as an action;
+// - as the value of a pin line (usesLines()) that parsePin() reads, or of
+//   one that names a tag or a branch of SOURCE (no commit, no escape).
+// Anywhere else it may be a pin that the bump would leave as it is with no
+// word: a flow collection (such as a step written as {uses: ...}), a uses:
+// value in a block scalar, a pin with escapes, with its label inside the
+// quotes, with text that is no comment after the commit or of a path in
+// SOURCE, a uses: key in another spelling (also one that YAML reads as
+// part of a plain scalar, such as "-<NBSP>uses: ..." or "- uses:<NBSP>...")
+// or outside jobs.<id> and jobs.<id>.steps. A flow collection with a uses:
+// key in it is refused too.
+// A false hit only makes the bump leave the file to a person.
+export function checkMentions(text, source) {
+  const { found, info, lines } = read(text);
+  const latin1 = !/[^\x00-\xff]/.test(text);
+  const utf8 = (s) => (latin1 ? Buffer.from(s, "latin1").toString("utf-8") : s);
+  const re = sourceRe(source);
+  const names = (s) => re.test(loose(utf8(s)));
+  const isUses = (raw) => usesLike(utf8(raw));
+  for (let i = 0; i < lines.length; i++) {
+    const line = info[i];
+    if (!line) continue;
+    const at = `line ${i + 1}`;
+    if ("block" in line) {
+      if (line.block !== null && isUses(line.block) && names(lines[i])) return `${at}: a uses: value in a block scalar that names ${source}`;
+      continue;
+    }
+    if (line.kind === "flow" && (names(line.value) || hasUsesKey(utf8(line.value)))) {
+      return `${at}: a flow collection that names ${source} or has a uses: key`;
+    }
+    if (!names(line.value)) continue;
+    if (found.has(i)) {
+      if (parsePin(lines[i], source)) continue;
+      const value = line.value.trimEnd();
+      const quoted = line.kind.startsWith("quoted") && !value.includes("\\");
+      const scalar = quoted ? value.slice(1, -1) : line.kind === "plain" ? value : null;
+      const ref = scalar === null ? null : new RegExp(`^${source.replace(/[.\\-]/g, "\\$&")}(?:/[\\w./-]+)?@([\\w./-]+)$`, "i").exec(scalar);
+      if (ref && !/^[0-9a-f]{40}$/i.test(ref[1])) continue;
+      return `${at}: a uses: value that names ${source} but is no pin that the bump reads (escapes, a path, a label inside the quotes or text after the commit)`;
+    }
+    const entry = line.keys.length === 0 && line.kind === "plain" ? line.value : "";
+    if (line.keys.some(isUses) || hasUsesKey(utf8(line.keys.map((key) => `${key}:`).join(" ") + entry))) return `${at}: a uses: key that names ${source} but is no uses: key of a step or a job as the bump reads it`;
+  }
+  return null;
 }
 
 // True when the pin at line I of LINES (split at \n) has no label and a

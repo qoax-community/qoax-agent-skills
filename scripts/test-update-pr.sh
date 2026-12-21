@@ -805,11 +805,14 @@ cmp -s "$work/pin/want.yml" "$work/pin/.github/workflows/lines.yml" ||
 ok "bump-action-pin.mjs --latest names the release of main, and it moves only pin lines and no symbolic link"
 
 # 24b. The YAML structure: a uses: text inside a run: | block, a folded
-# scalar of another key, a quoted scalar or a with: value is no pin line. A
-# step uses: after them, a list at the indent of its key, and a job uses:
-# move. A file outside the subset of YAML that the reader knows (a tab in
-# the indent, a quoted or a plain scalar over more lines) stays, with a
-# warning of the run. A file that does not name the source is not read.
+# scalar of another key or a quoted scalar is no pin line. A step uses:
+# after them, a list at the indent of its key, and a job uses: move. A file
+# outside the subset of YAML that the reader knows (a tab in the indent, a
+# quoted or a plain scalar over more lines) stays, with a warning of the
+# run. So does a file where the source is the value of a uses: key outside
+# a step or a job, or of a step written as a flow mapping: no pin of the
+# source stays with no word. A file that does not name the source is not
+# read.
 rm -f "$work/pin/.github/workflows/"*.yml
 cat >"$work/pin/.github/workflows/blocks.yml" <<YAML
 on: push
@@ -826,11 +829,8 @@ jobs:
         with:
           script: >-
             - uses: $source@$commit_a # v1.0.0
-          uses: $source@$commit_a # v1.0.0
       - run: "echo uses: $source@$commit_a # v1.0.0"
       - uses: $source@$commit_a # v1.0.0
-    env:
-      uses: $source@$commit_a # v1.0.0
   b:
     steps:
     - uses: $source@$commit_a # v1.0.0
@@ -852,6 +852,23 @@ jobs:
       - uses: $source@$commit_a # v1.0.0
 YAML
 cp "$work/pin/.github/workflows/more-lines.yml" "$work/pin/more-lines-before.yml"
+cat >"$work/pin/.github/workflows/env-uses.yml" <<YAML
+jobs:
+  a:
+    env:
+      uses: $source@$commit_a # v1.0.0
+    steps:
+      - uses: $source@$commit_a # v1.0.0
+YAML
+cp "$work/pin/.github/workflows/env-uses.yml" "$work/pin/env-uses-before.yml"
+cat >"$work/pin/.github/workflows/flow.yml" <<YAML
+jobs:
+  a:
+    steps:
+      - uses: $source@$commit_a # v1.0.0
+      - {uses: $source@$commit_a}
+YAML
+cp "$work/pin/.github/workflows/flow.yml" "$work/pin/flow-before.yml"
 printf 'jobs:\n\ta:\n  - uses: other/action@%s # v1.0.0\n' "$commit_a" >"$work/pin/.github/workflows/other.yml"
 node "$here/scripts/bump-action-pin.mjs" --root "$work/pin" --source "$source" --tag v1.2.0 --commit "$commit_c" >"$work/run.log" 2>&1 ||
   { show; fail "bump-action-pin failed on block scalars"; }
@@ -864,8 +881,14 @@ grep -q '^::warning title=Pin not moved::".github/workflows/tabs.yml": cannot re
   { show; fail "no warning for a file that the reader does not know"; }
 grep -q '^::warning title=Pin not moved::".github/workflows/more-lines.yml": cannot read the YAML structure (line 4: a quoted scalar over more than one line)' "$work/run.log" ||
   { show; fail "no warning for a quoted scalar over more lines"; }
+cmp -s "$work/pin/env-uses-before.yml" "$work/pin/.github/workflows/env-uses.yml" || fail "bump-action-pin changed a file with a uses: key of the source under env:"
+cmp -s "$work/pin/flow-before.yml" "$work/pin/.github/workflows/flow.yml" || fail "bump-action-pin changed a file with a step as a flow mapping"
+grep -q '^::warning title=Pin not moved::".github/workflows/env-uses.yml": line 4: a uses: key that names' "$work/run.log" ||
+  { show; fail "no warning for a uses: key of the source under env:"; }
+grep -q '^::warning title=Pin not moved::".github/workflows/flow.yml": line 5: a flow collection that names' "$work/run.log" ||
+  { show; fail "no warning for a step as a flow mapping"; }
 if grep -q "other.yml" "$work/run.log"; then show; fail "bump-action-pin read a file that does not name the source"; fi
-ok "a uses: text inside a block or quoted scalar stays; step and job pins move; a file outside the YAML subset stays, with a warning"
+ok "a uses: text inside a block or quoted scalar stays; step and job pins move; a file outside the YAML subset or with the source where the bump reads no pin stays, with a warning"
 
 # 25. The release rules of bump-mwg.mjs.
 # shellcheck disable=SC2016 # JavaScript, not shell.
@@ -957,50 +980,72 @@ git reset -q --hard "$base" && git clean -fdq
 git switch -q main
 ok "a pin with text after the version, or with an owner in other case, moves; a pin in a comment or a run: block stays, also in a multiline block"
 
-# 27b. A label inside the quotes of the value ('OWNER/REPO@SHA # vX.Y.Z')
-# and a uses: key in a steps: list under strategy.matrix or container are no
-# pin lines: they stay. A quoted pin with the label after the quote moves
+# 27b. A quoted pin with the label after the quote, or with no label, moves
 # and keeps its quotes. The check refuses a staged change that drops the
-# closing quote, which made the scalar take the lines after it.
+# closing quote, which made the scalar take the lines after it. A label
+# inside the quotes of the value ('OWNER/REPO@SHA # vX.Y.Z') and a uses:
+# key in a steps: list under strategy.matrix or container are no pin
+# lines: their file stays as it is, with a warning that names the line,
+# and the check refuses a staged change of that file.
 git_q switch -q -c quotes main
 cat >.github/workflows/agent-skills.yml <<YAML
+jobs:
+  lock:
+    steps:
+      - uses: "$source@$commit_b" # v1.1.0
+      - uses: '$source@$commit_b'
+        with:
+          token: x
+        # '
+YAML
+cat >.github/workflows/matrix.yml <<YAML
 jobs:
   lock:
     strategy:
       matrix:
         steps:
           - uses: $source@$commit_b # v1.1.0
-    container:
-      steps:
-        - uses: $source@$commit_b # v1.1.0
     steps:
-      - uses: '$source@$commit_b # v1.1.0'
-        with:
-          token: x
-        # '
-      - uses: "$source@$commit_b" # v1.1.0
-      - uses: '$source@$commit_b'
+      - uses: $source@$commit_b # v1.1.0
 YAML
-git_q commit -q -am "chore: quoted pins"
+cat >.github/workflows/label.yml <<YAML
+jobs:
+  lock:
+    steps:
+      - uses: $source@$commit_b # v1.1.0
+      - uses: '$source@$commit_b # v1.1.0'
+YAML
+git_q add -A && git_q commit -q -m "chore: quoted pins"
 base=$(git rev-parse HEAD)
-apply
+git reset -q --hard "$base" && git clean -fdq
+if ! node "$here/scripts/apply-update.mjs" --root . --source "$source" --source-dir "$work/src" --build "$work/build" "${pin[@]}" >/dev/null 2>"$work/apply.log"; then
+  cat "$work/apply.log" >&2
+  fail "apply-update.mjs failed on quoted pins"
+fi
+git add -A
+grep -q '^::warning title=Pin not moved::".github/workflows/matrix.yml": line 6: a uses: key that names' "$work/apply.log" ||
+  { cat "$work/apply.log" >&2; fail "no warning for a uses: key of the source in a matrix"; }
+grep -q '^::warning title=Pin not moved::".github/workflows/label.yml": line 5: a uses: value that names' "$work/apply.log" ||
+  { cat "$work/apply.log" >&2; fail "no warning for a label inside the quotes"; }
 check || { show; fail "the check refused the pin change of quoted pins"; }
+git diff --quiet "$base" -- .github/workflows/matrix.yml .github/workflows/label.yml ||
+  fail "the pin change changed a file with a matrix pin or a label inside the quotes"
 git show "$base:.github/workflows/agent-skills.yml" >"$work/before.yml"
 sed -e "s|^      - uses: \"$source@$commit_b\" # v1.1.0|      - uses: \"$source@$commit_c\" # v1.2.0|" \
   -e "s|^      - uses: '$source@$commit_b'$|      - uses: '$source@$commit_c' # v1.2.0|" "$work/before.yml" >"$work/want.yml"
 [[ $(diff "$work/before.yml" "$work/want.yml" | grep -c '^>') == 2 ]] || fail "the test expects two moved pins"
 cmp -s "$work/want.yml" <(git show :.github/workflows/agent-skills.yml) ||
-  { diff "$work/want.yml" <(git show :.github/workflows/agent-skills.yml) >&2; fail "the pin change of quoted pins or of matrix and container steps is wrong"; }
-apply && sed -i.bak "s/^      - uses: '\(.*\)$commit_b # v1.1.0'$/      - uses: '\1$commit_c # v1.2.0/" .github/workflows/agent-skills.yml &&
+  { diff "$work/want.yml" <(git show :.github/workflows/agent-skills.yml) >&2; fail "the pin change of quoted pins is wrong"; }
+apply && sed -i.bak "s/^      - uses: '\(.*\)$commit_c' # v1.2.0$/      - uses: '\1$commit_c # v1.2.0/" .github/workflows/agent-skills.yml &&
   rm .github/workflows/agent-skills.yml.bak && git add -A
 grep -q "^      - uses: '.*$commit_c # v1.2.0$" .github/workflows/agent-skills.yml || fail "the test did not drop the closing quote"
 refuse "a pin change that drops the closing quote" "agent-skills.yml: is not the expected pin change"
-apply && sed -i.bak "s/^          - uses: \(.*\)$commit_b # v1.1.0/          - uses: \1$commit_c # v1.2.0/" .github/workflows/agent-skills.yml &&
-  rm .github/workflows/agent-skills.yml.bak && git add -A
-refuse "a uses: value of a matrix moved" "agent-skills.yml: is not the expected pin change"
+apply && sed -i.bak "s/^          - uses: \(.*\)$commit_b # v1.1.0/          - uses: \1$commit_c # v1.2.0/" .github/workflows/matrix.yml &&
+  rm .github/workflows/matrix.yml.bak && git add -A
+refuse "a uses: value of a matrix moved" "matrix.yml: the update may not change this path"
 git reset -q --hard "$base" && git clean -fdq
 git switch -q main
-ok "a label inside quotes and uses: keys of matrix or container steps stay; quoted pins move with their quotes; a dropped closing quote is refused"
+ok "quoted pins move with their quotes; a dropped closing quote is refused; a file with a label inside quotes or a matrix pin stays, with a warning"
 
 # 28. skills-lock.json as a symbolic link out of the clone: apply-update.mjs
 # writes nothing through it.

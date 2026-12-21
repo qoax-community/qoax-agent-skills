@@ -474,7 +474,19 @@ In each consumer, the pull request does these things:
   under `strategy.matrix`, `container` or `with:`. A value in quotes
   moves only when the quote closes right after the commit
   (`'OWNER/REPO@SHA' # vX.Y.Z`); a value with the version inside the
-  quotes stays. Text after the version in the comment stays. The bot
+  quotes stays. Text after the version in the comment stays. No pin of
+  this action stays without a word: where this action appears, in any
+  case and with any YAML escape, at a place that could be the value of a
+  `uses:` key, it must be a pin line that the bot reads, or a pin by a tag
+  or a branch, which stays. Otherwise the file stays as it is and the run
+  shows a warning that names the line: a step or a job written as a flow
+  mapping (`{uses: ...}`), a `uses:` value in a block scalar, a pin with
+  escapes, with the version inside the quotes or of a path in this
+  repository, or a `uses:` key in another spelling or outside a step or a
+  job. A comment, a `run:` block and the value of any other key may name
+  this action. A pin at another commit whose version comment names the new
+  release or a later one does not move either, and the run warns about it
+  too. The bot
   reads only a small subset of YAML, the one that workflow files use:
   block mappings and lists, one-line values (plain, quoted or a flow
   collection), block scalars (`|` or `>` with no indent digit), comments
@@ -586,10 +598,11 @@ repository, the head of `main` that a first job reads with `git ls-remote`.
      own full checkout of this repository: the highest `vX.Y.Z` tag whose
      commit is in the history of the run commit. A pre-release tag, a tag
      on another branch and a tag of a tree do not count. Then it moves the
-     pin lines. After the change it reads the YAML structure again, and stops
-     when a line other than a pin line changed or when any line has another
-     shape: a quote that no longer closes on its line, or another key, list
-     or kind of value.
+     pin lines. After the change it reads the YAML structure again, and
+     leaves the file as it is, with a warning, when a line other than a pin
+     line changed or when any line has another shape: a quote that no
+     longer closes on its line, or another key, list or kind of value. No
+     workflow file of a consumer stops the update.
    - `scripts/check-staged-update.mjs` reads the staged tree with
      `git diff --cached --no-renames --name-status -z`. Each path must be a
      file of an updated skill, its link, `skills-lock.json`, or a workflow

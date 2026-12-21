@@ -14,14 +14,23 @@
 //   before and after must differ only at those `uses` values.
 // - When usesLines() refuses the file, bump-action-pin.mjs must leave it as
 //   it is.
-// Each case says what the reader must do: "read" or "refuse", and for some
-// cases how many uses values the pin change must move.
+// - bump-action-pin.mjs must never stop with status 1, and must not make
+//   bytes that are not UTF-8 from a file in UTF-8.
+// Each case says what the reader must do: "read" (and the bump gives no
+// warning), "refuse", or "warn": the bump leaves the file as it is with a
+// warning that names the line in the last field, as the source may be a
+// pin there that it does not read (lib/pin.mjs checkMentions()). For some
+// "read" cases the last field says how many uses values the pin change
+// must move.
 // The cases of round 6 check the subset of YAML that lib/pin.mjs reads:
 // anything outside it makes the reader refuse the whole file. Each case
 // that the check of the fifth repair found (N01-N04, N36, N37, N43-N45)
 // failed on e4b3a02, and each case of round 7 with a number (T02-T17,
 // R01-R19: a tab before a value, a second root node, noncharacters, a
-// uses: key in quotes or with a blank before its colon) failed on 23c48f9. The last checks read lineShapes() of lib/pin.mjs (a
+// uses: key in quotes or with a blank before its colon) failed on 23c48f9.
+// Each case of round 8 (W.., N16, R40, R42, and the cases that are now
+// "warn": a label inside the quotes, a uses: key outside a step or a job)
+// failed on ece4333. The last checks read lineShapes() of lib/pin.mjs (a
 // pin change that drops a closing quote must change the shape of the
 // lines), pinGoesOn() (a pin with no label whose value goes on), the time
 // that the reader takes for long lines, and the template of this repository
@@ -31,7 +40,7 @@
 // DIR has node_modules/yaml (npm ci in a copy of scripts/yaml-check).
 // Exit status: 0 when each case and file passes, 1 when one fails.
 
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -59,7 +68,7 @@ const cases = [
   ["uses: in a run: block", "read", `jobs:\n  x:\n    steps:\n      - run: |\n          uses: ${pin}\n`],
   ["quoted flow items", "read", `jobs:\n  x:\n    runs-on: [ 'a''b', "c,d", e ]\n    env: { A: 'x', "B": "y: z" }\n    steps:\n      - uses: ${pin}\n`],
   ["block scalars", "read",
-    `jobs:\n  a:\n    steps:\n      - run: |\n          uses: ${pin}\n        shell: bash\n      - with:\n          script: >-\n            - uses: ${pin}\n      - run: "echo uses: ${pin}"\n      - uses: ${pin}\n    env:\n      uses: ${pin}\n  b:\n    steps:\n    - uses: ${pin}\n  c:\n    uses: ${pin}\n`, 3],
+    `jobs:\n  a:\n    steps:\n      - run: |\n          uses: ${pin}\n        shell: bash\n      - with:\n          script: >-\n            - uses: ${pin}\n      - run: "echo uses: ${pin}"\n      - uses: ${pin}\n  b:\n    steps:\n    - uses: ${pin}\n  c:\n    uses: ${pin}\n`, 3],
   ["quoted scalar over more lines", "refuse", `jobs:\n  a:\n    steps:\n      - run: "echo\n          uses: ${pin}"\n      - uses: ${pin}\n`],
   ["lone CR", "refuse", `jobs:\n  x:\n    steps:\n      - run: echo hi\r    name: |\n      - uses: ${pin}\n`],
   ["NEL", "refuse", `jobs:\n  x:\n    steps:\n      - run: echo hi\u0085    name: |\n      - uses: ${pin}\n`],
@@ -83,34 +92,35 @@ const cases = [
   // Round 5: the cases of the check of the fourth repair (their numbers).
   // A label inside the quotes of the value: the bump wrote the new label
   // and dropped the closing quote, so the scalar took the next lines.
-  ["02 closing quote glued to the label (single)", "read", `${job}    steps:\n      - uses: '${source}@${old} # v1.0.0'\n        with:\n          token: x\n        # '\n`, 0],
-  ["03 closing quote glued to the label (double)", "read", `${job}    steps:\n      - uses: "${source}@${old} #v1.0.0"\n        if: false\n      - run: echo gate\n        # "\n`, 0],
-  ["37 job pin with the quote glued to the label", "read", `on: push\njobs:\n  x:\n    uses: "${source}/.github/workflows/w.yml@${old} # v1.0.0"\n  y:\n    uses: '${source}@${old} # v1.0.0'\n    with:\n      a: b\n    # '\n`, 0],
-  ["41 double quote glued to the label drops a step", "read", `${job}    steps:\n      - uses: "${source}@${old} # v1.0.0"\n      - name: gate\n        run: ./check-signature.sh\n      - run: echo deploy\n        # "\n`, 0],
-  // A steps: list that is not jobs.<id>.steps holds no steps.
-  ["04 matrix value named steps", "read", `on: push\njobs:\n  x:\n    strategy:\n      matrix:\n        steps:\n          - uses: ${pin}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \${{ matrix.steps[0].uses }}\n`, 0],
-  ["05 matrix include steps", "read", `on: push\njobs:\n  x:\n    strategy:\n      matrix:\n        include:\n          - steps:\n              - uses: ${pin}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n`, 0],
-  ["44 steps under the container of a job", "read", `${job}    container:\n      steps:\n        - uses: ${pin}\n    steps:\n      - run: echo\n`, 0],
+  ["02 closing quote glued to the label (single)", "warn", `${job}    steps:\n      - uses: '${source}@${old} # v1.0.0'\n        with:\n          token: x\n        # '\n`, 6],
+  ["03 closing quote glued to the label (double)", "warn", `${job}    steps:\n      - uses: "${source}@${old} #v1.0.0"\n        if: false\n      - run: echo gate\n        # "\n`, 6],
+  ["37 job pin with the quote glued to the label", "warn", `on: push\njobs:\n  x:\n    uses: "${source}/.github/workflows/w.yml@${old} # v1.0.0"\n  y:\n    uses: '${source}@${old} # v1.0.0'\n    with:\n      a: b\n    # '\n`, 4],
+  ["41 double quote glued to the label drops a step", "warn", `${job}    steps:\n      - uses: "${source}@${old} # v1.0.0"\n      - name: gate\n        run: ./check-signature.sh\n      - run: echo deploy\n        # "\n`, 6],
+  // A steps: list that is not jobs.<id>.steps holds no steps. Its uses:
+  // keys stay, and as they name the source, the bump says so in a warning.
+  ["04 matrix value named steps", "warn", `on: push\njobs:\n  x:\n    strategy:\n      matrix:\n        steps:\n          - uses: ${pin}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \${{ matrix.steps[0].uses }}\n`, 7],
+  ["05 matrix include steps", "warn", `on: push\njobs:\n  x:\n    strategy:\n      matrix:\n        include:\n          - steps:\n              - uses: ${pin}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n`, 8],
+  ["44 steps under the container of a job", "warn", `${job}    container:\n      steps:\n        - uses: ${pin}\n    steps:\n      - run: echo\n`, 7],
   // Round 5, more cases around quotes.
   ["single-quoted pin, label after the quote", "read", `${job}    steps:\n      - uses: '${source}@${old}' # v1.0.0\n        with:\n          a: b\n`, 1],
   ["double-quoted pin, label after the quote", "read", `${job}    steps:\n      - uses: "${source}@${old}" # v1.0.0 kept\n      - uses: "${source}@${old}"\n`, 2],
   ["double-quoted job pin, label after the quote", "read", `on: push\njobs:\n  x:\n    uses: "${source}@${old}" # v1.0.0\n    with:\n      a: b\n`, 1],
-  ["label in quotes with a comment after the quote", "read", `${job}    steps:\n      - uses: '${source}@${old} # v1.0.0' # note\n      - run: echo\n`, 0],
-  ["opening and closing quotes that differ", "read", `${job}    steps:\n      - uses: "${source}@${old}' # v1.0.0"\n      - uses: '${source}@${old}" # v1.0.0'\n      - run: echo\n`, 0],
-  ["doubled single quote after the commit", "read", `${job}    steps:\n      - uses: '${source}@${old}'' # v1.0.0'\n      - run: echo\n`, 0],
-  ["escaped double quote after the commit", "read", `${job}    steps:\n      - uses: "${source}@${old}\\" # v1.0.0"\n      - run: echo\n`, 0],
+  ["label in quotes with a comment after the quote", "warn", `${job}    steps:\n      - uses: '${source}@${old} # v1.0.0' # note\n      - run: echo\n`, 6],
+  ["opening and closing quotes that differ", "warn", `${job}    steps:\n      - uses: "${source}@${old}' # v1.0.0"\n      - uses: '${source}@${old}" # v1.0.0'\n      - run: echo\n`, 6],
+  ["doubled single quote after the commit", "warn", `${job}    steps:\n      - uses: '${source}@${old}'' # v1.0.0'\n      - run: echo\n`, 6],
+  ["escaped double quote after the commit", "warn", `${job}    steps:\n      - uses: "${source}@${old}\\" # v1.0.0"\n      - run: echo\n`, 6],
   ["quote in the comment of a plain pin", "read", `${job}    steps:\n      - uses: ${source}@${old} # v1.0.0'\n        with:\n          a: b\n        # '\n`, 1],
   ["# right after the closing quote of a pin", "refuse", `${job}    steps:\n      - uses: '${source}@${old}'# v1.0.0\n`],
-  ["# glued to the commit of a plain pin", "read", `${job}    steps:\n      - uses: ${source}@${old}#v1.0.0\n`, 0],
+  ["# glued to the commit of a plain pin", "warn", `${job}    steps:\n      - uses: ${source}@${old}#v1.0.0\n`, 6],
   ["quoted pin that goes on in the next line", "refuse", `${job}    steps:\n      - uses: '${source}@${old}\n          ' # v1.0.0\n      - run: echo\n`],
   // Round 5, more cases around the path of steps.
-  ["top-level steps list", "read", `on: push\nsteps:\n  - uses: ${pin}\njobs:\n  x:\n    steps:\n      - uses: ${pin}\n`, 1],
-  ["steps under the with: of a step", "read", `${job}    steps:\n      - uses: actions/x@${old} # v1.0.0\n        with:\n          steps:\n            - uses: ${pin}\n`, 0],
-  ["steps inside a step", "read", `${job}    steps:\n      - name: a\n        steps:\n        - uses: ${pin}\n`, 0],
-  ["steps under services and with: of a job", "read", `on: push\njobs:\n  x:\n    services:\n      db:\n        steps:\n          - uses: ${pin}\n    steps:\n      - run: echo\n  y:\n    uses: ./.github/workflows/r.yml\n    with:\n      steps:\n      - uses: ${pin}\n`, 0],
-  ["matrix steps at the indent of the key", "read", `${job}    strategy:\n      matrix:\n        steps:\n        - uses: ${pin}\n    steps:\n    - uses: ${pin}\n`, 1],
-  ["jobs as a list", "read", `on: push\njobs:\n  - steps:\n      - uses: ${pin}\n  - uses: ${pin}\n`, 0],
-  ["jobs not at the top", "read", `on: push\nx:\n  jobs:\n    y:\n      uses: ${pin}\n      steps:\n        - uses: ${pin}\n`, 0],
+  ["top-level steps list", "warn", `on: push\nsteps:\n  - uses: ${pin}\njobs:\n  x:\n    steps:\n      - uses: ${pin}\n`, 3],
+  ["steps under the with: of a step", "warn", `${job}    steps:\n      - uses: actions/x@${old} # v1.0.0\n        with:\n          steps:\n            - uses: ${pin}\n`, 9],
+  ["steps inside a step", "warn", `${job}    steps:\n      - name: a\n        steps:\n        - uses: ${pin}\n`, 8],
+  ["steps under services and with: of a job", "warn", `on: push\njobs:\n  x:\n    services:\n      db:\n        steps:\n          - uses: ${pin}\n    steps:\n      - run: echo\n  y:\n    uses: ./.github/workflows/r.yml\n    with:\n      steps:\n      - uses: ${pin}\n`, 7],
+  ["matrix steps at the indent of the key", "warn", `${job}    strategy:\n      matrix:\n        steps:\n        - uses: ${pin}\n    steps:\n    - uses: ${pin}\n`, 8],
+  ["jobs as a list", "warn", `on: push\njobs:\n  - steps:\n      - uses: ${pin}\n  - uses: ${pin}\n`, 4],
+  ["jobs not at the top", "warn", `on: push\nx:\n  jobs:\n    y:\n      uses: ${pin}\n      steps:\n        - uses: ${pin}\n`, 5],
   ["jobs named steps, uses and -", "read", `on: push\njobs:\n  steps:\n    steps:\n      - uses: ${pin}\n  uses:\n    uses: ${pin}\n  "-":\n    steps:\n    - uses: ${pin}\n`, 3],
   // Round 6: the cases of the check of the fifth repair. A pin with no
   // label whose plain value goes on in the next line: " # v2.0.0" at the
@@ -186,6 +196,52 @@ const cases = [
   ["R17 blank before the colon of uses", "refuse", `${job}    steps:\n      - uses : ${pin}\n`],
   ["R19 uses key in single quotes", "refuse", `${job}    steps:\n      - 'uses': ${pin}\n`],
   ["uses key of a job in double quotes", "refuse", `on: push\njobs:\n  x:\n    "uses": ${pin}\n`],
+  // Round 8: the cases of the check of the seventh repair (their numbers),
+  // where a pin stayed with no warning or the bump stopped with status 1.
+  // Each failed on ece4333. A pin with an empty comment: parsePin() needed
+  // text after the #, so the pin stayed. It now moves as a pin with no label.
+  ["W19 empty comment after a pin", "read", `${job}    steps:\n      - uses: ${source}@${old} #\n`, 1],
+  ["W20 comment of one blank after a pin", "read", `${job}    steps:\n      - uses: ${source}@${old} # \n`, 1],
+  ["W21 empty comment after a pin, CRLF", "read", `${job}    steps:\n      - uses: ${source}@${old} #\n`.replaceAll("\n", "\r\n"), 1],
+  ["W22 empty comment after a quoted pin", "read", `${job}    steps:\n      - uses: '${source}@${old}' #\n`, 1],
+  ["W23 job pin with an empty comment", "read", `on: push\njobs:\n  x:\n    uses: ${source}@${old} #\n`, 1],
+  ["W36 comment of one blank after a pin, CRLF", "read", `${job}    steps:\n      - uses: ${source}@${old} # \n`.replaceAll("\n", "\r\n"), 1],
+  // A label with the byte 0xA0 (NBSP, or a UTF-8 character such as à or
+  // U+4E20): the label ended before that byte, the change split the
+  // character, and the shape check stopped the bump with status 1.
+  ["W13 NBSP right after the # of the label", "read", `${job}    steps:\n      - uses: ${source}@${old} #\u00a0v1.0.0\n`, 1],
+  ["W14 label that ends in \u00e0", "read", `${job}    steps:\n      - uses: ${source}@${old} # v1.0.0\u00e0\n`, 1],
+  ["W15 label of U+4E20", "read", `${job}    steps:\n      - uses: ${source}@${old} # \u4e20\n`, 1],
+  ["W75 source in upper case, NBSP in the label", "read", `${job}    steps:\n      - uses: ${source.toUpperCase()}@${old} #\u00a0v1\n`, 1],
+  // A double-quoted pin with escapes: the bump skipped the file, as its
+  // text did not name the source. It now reads each file that names the
+  // source with escapes too, and leaves a pin that parsePin() cannot read
+  // with a warning.
+  ["W24 escaped slash in a double-quoted pin, and a plain pin", "warn", `${job}    steps:\n      - uses: "qoax-community\\/qoax-agent-skills@${old}" # v1.0.0\n      - uses: ${pin}\n`, 6],
+  ["W25 escaped slash in a double-quoted pin alone", "warn", `${job}    steps:\n      - uses: "qoax-community\\/qoax-agent-skills@${old}" # v1.0.0\n`, 6],
+  ["W26 \\x73 in the repository name", "warn", `${job}    steps:\n      - uses: "qoax-community/qoax-agent-skill\\x73@${old}" # v1.0.0\n      - uses: ${pin}\n`, 6],
+  ["W27 \\u0061 in the commit", "warn", `${job}    steps:\n      - uses: "${source}@\\u0061${old.slice(1)}" # v1.0.0\n`, 6],
+  ["escaped line break inside the source", "warn", `${job}    steps:\n      - uses: "qoax-community/qoax-\\\n          agent-skills@${old}" # v1.0.0\n`, 6],
+  // A pin that the reader reads as no pin line: a step or a job as a flow
+  // mapping, steps as a flow list, a uses: value in a block scalar, a uses:
+  // key in another spelling or outside a step or a job, a path in the
+  // source pinned by commit. The rule of checkMentions() covers each.
+  ["N16 steps as a flow list", "warn", `${job}    steps: [{uses: ${source}@${old}}, {run: echo}]\n`, 5],
+  ["R40 step as a flow mapping with more keys", "warn", `${job}    steps:\n      - {uses: ${source}@${old}, with: {a: "b"}}\n      - uses: ${pin}\n`, 6],
+  ["W64 job as a flow mapping", "warn", `on: push\njobs:\n  x: {uses: ${source}@${old}}\n  y:\n    uses: ${pin}\n`, 3],
+  ["W65 uses: value in a block scalar", "warn", `${job}    steps:\n      - uses: >-\n          ${source}@${old}\n      - uses: ${pin}\n`, 7],
+  ["W58 Uses in upper case", "warn", `${job}    steps:\n      - Uses: ${pin}\n      - uses: ${pin}\n`, 6],
+  ["W08 zero-width space before uses", "warn", `${job}    steps:\n      - \u200buses: ${pin}\n      - uses: ${pin}\n`, 6],
+  ["uses: key under the env: of a job", "warn", `${job}    env:\n      uses: ${pin}\n    steps:\n      - uses: ${pin}\n`, 6],
+  ["R42 path in the source pinned by commit", "warn", `on: push\njobs:\n  x:\n    uses: "${source}/.github/workflows/r.yml@${old}" # v1.0.0 keep\n    secrets: inherit\n`, 4],
+  // A pin at another commit whose label is the release (v2.0.0) or a later
+  // one: the bump does not go back, and now says so.
+  ["pin at another commit with a later label", "warn", `${job}    steps:\n      - uses: ${source}@${old} # v3.0.0\n      - uses: ${pin}\n`, 6],
+  ["pin at another commit with the label of the release", "warn", `on: push\njobs:\n  x:\n    uses: ${source}@${old} # v2.0.0\n`, 4],
+  // The source where it is no pin: in comments, in a run: block, in a
+  // value of another key and as a pin by a tag or a branch. These stay
+  // with no warning, and the pin next to them moves.
+  ["source in comments, a run: block, values and tag pins", "read", `# ${source}@${old}\n${job}    env:\n      SOURCE: ${source}\n      REPO: "${source}"\n    steps:\n      - run: |\n          uses: ${source}@${old}\n      - uses: ${source}@v1.0.0\n      - uses: "${source}/sub@main" # tag\n      - uses: ${pin} # ${source}\n      - uses: actions/checkout@${old} # v4.0.0\n`, 1],
 ];
 
 // Lines (0-based) of the uses: keys of steps and jobs, as the parser reads
@@ -221,6 +277,15 @@ function differences(a, b, path = [], out = []) {
   return out;
 }
 
+const utf8 = (buf) => {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 let failed = 0;
 const bad = (name, why) => {
   failed++;
@@ -240,12 +305,23 @@ function check(name, bytes, want, moves) {
     mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
     const file = join(dir, ".github", "workflows", "w.yml");
     writeFileSync(file, bytes);
-    try {
-      execFileSync(process.execPath, [join(here, "bump-action-pin.mjs"), "--root", dir, "--source", source, "--tag", "v2.0.0", "--commit", "b".repeat(40)], { stdio: ["ignore", "ignore", "pipe"] });
-    } catch (error) {
-      return bad(name, `bump-action-pin.mjs failed: ${String(error.stderr).trim().split("\n").pop()}`);
-    }
+    const run = spawnSync(process.execPath, [join(here, "bump-action-pin.mjs"), "--root", dir, "--source", source, "--tag", "v2.0.0", "--commit", "b".repeat(40)], { encoding: "utf-8" });
+    if (run.status !== 0) return bad(name, `bump-action-pin.mjs failed with status ${run.status}: ${run.stderr.trim().split("\n").pop()}`);
     const after = readFileSync(file);
+    if (utf8(bytes) && !utf8(after)) return bad(name, "the pin change made bytes that are not UTF-8");
+    const warning = /^::warning [^\n]*?line (\d+):/m.exec(run.stderr);
+    if (want === "warn") {
+      // The reader may read it: each line that it names must still be a
+      // uses: key of a step or a job.
+      const parsed = reader instanceof Error ? null : parserPins(bytes.toString("utf-8"));
+      const extra = parsed ? [...reader].filter((line) => !parsed.has(line)) : [];
+      if (extra.length) return bad(name, `the reader names line(s) ${extra.map((l) => l + 1).join(", ")}, which are no uses: key of a step or a job`);
+      if (!after.equals(bytes)) return bad(name, "bump-action-pin.mjs changed it, but must leave it with a warning");
+      if (!warning || Number(warning[1]) !== moves) return bad(name, `no warning that names line ${moves}: ${run.stderr.trim() || "no warning"}`);
+      console.log(`ok   ${name}: left with a warning (${run.stderr.trim().replace(/^.*?"\.github\/workflows\/w\.yml": /, "").slice(0, 110)})`);
+      return;
+    }
+    if (want === "read" && run.stderr.trim()) return bad(name, `bump-action-pin.mjs warned: ${run.stderr.trim()}`);
     if (reader instanceof Error) {
       if (want === "read") return bad(name, `the reader refused it: ${reader.message}`);
       if (!after.equals(bytes)) return bad(name, "the reader refused it, but bump-action-pin.mjs changed it");
