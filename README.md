@@ -418,7 +418,9 @@ directory, so the computer needs no `~/.claude` directory. Then it makes sure
 that only the skills, their links and `skills-lock.json` changed, and runs
 the lock check. It does not move the pin of the action: Dependabot does.
 Commit the changes. The skills CLI takes the skills from the main branch of
-this repository, not from a release as the bot does.
+this repository, not from a release as the bot does. Until a release with
+the same skills is 3 days old, "Skills are current" then fails, and the bot
+opens an update pull request back to the release.
 
 The plain skills CLI command also works:
 
@@ -436,8 +438,16 @@ The `update` command does not add a skill that is new in this repository. Use
 `add` for a new skill. Commit the changes in `.agents/skills`,
 `.claude/skills` and `skills-lock.json`.
 
-The "Skills are current" job of `agent-skills.yml` runs once a week. It fails
-when the main branch of this repository has a newer skill than the lock.
+The "Skills are current" job of `agent-skills.yml` runs once a week. It
+compares the lock with the release that the update pull requests take
+(`scripts/resolve-release.sh`, see below), never with the head of `main`.
+It fails when that release has another version of a skill than the lock.
+Then the bot has an update pull request open, or opens one on its next run:
+review it and merge it. So the job does not fail while a new release waits
+its 3 days, or while `main` has skill changes that no release has. While no
+release is 3 days old, it passes with a notice and compares nothing. It
+reads the releases with the API and `GITHUB_TOKEN` of the workflow, and
+clones the tag from github.com, as the old check cloned `main`.
 
 ## Update pull requests
 
@@ -898,9 +908,10 @@ Use these steps when a CLI release is bad or the skill must go:
 - **Remove the skill.** Delete the plugin and its source here, and make a
   release. In each web repository, run
   `DISABLE_TELEMETRY=1 npx skills@1.7.3 remove modern-web-guidance -y` and
-  remove the "Web guidance" text. Until that pull request merges, the
-  "Skills are current" job of the repository fails and names the `remove`
-  command.
+  remove the "Web guidance" text. Once the release is 3 days old, the
+  update pull request of the bot also removes the skill, and the "Skills
+  are current" job of a repository fails until a pull request that removes
+  it merges.
 - **One person.** A person can tell the agent not to use the skill in a
   session. No permanent personal opt-out is tested.
 

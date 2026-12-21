@@ -8,10 +8,15 @@
 # Dependabot moves this pin (an entry for github-actions in
 # .github/dependabot.yml). The skills bot changes only the skills.
 #
-# "Skills are current" fails while main of qoax-agent-skills has a newer
-# skill than skills-lock.json. Merge the update pull request of the bot, or
-# update by hand. It also reports skills from other sources that are behind
-# their upstream. The report does not fail the job.
+# "Skills are current" compares skills-lock.json with the release that the
+# update pull requests take: the newest release vX.Y.Z of
+# qoax-agent-skills on main that is at least 3 days old, never the head of
+# main. It fails when that release has another version of a skill than the
+# lock. Then the skills bot has an update pull request open, or opens one on
+# its next run: review it and merge it. While no release is 3 days old, the
+# job passes with a notice. It reads the releases with GITHUB_TOKEN. It also
+# reports skills from other sources that are behind their upstream. The
+# report does not fail the job.
 name: Agent skills
 
 on:

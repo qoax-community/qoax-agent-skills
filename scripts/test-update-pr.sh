@@ -269,6 +269,7 @@ jobs:
 EOF
 git_q add -A
 git_q commit -q -m "chore: add the skills"
+consumer_a=$(git rev-parse HEAD)
 git_q init -q --bare "$work/origin.git"
 git remote add origin "$work/origin.git"
 git push -q origin main
@@ -1674,5 +1675,88 @@ ok "each setup-node step pins an exact Node.js release with no cache"
 grep -q 'writeFileSync(file, skill.files.get(path).data)' "$here/scripts/apply-update.mjs" || fail "apply-update.mjs does not write the compared bytes"
 grep -q 'writeFileSync([^)]*readFileSync' "$here/scripts/apply-update.mjs" && fail "apply-update.mjs reads the artifact again to write it"
 ok "apply-update.mjs writes the compared source bytes"
+
+# 62. "Skills are current": the step of action.yml with upstream "true"
+# compares the lock with the release that resolve-release.sh picks, never
+# the head of main. A source "cur": v2.0.0 has the skills of the lock of the
+# consumer (10 days old), v2.1.0 changes grill-me, and main changes it again
+# (no release). A fake gh answers the API from the git objects.
+awk '
+  /^    - name: Check agent skills against skills-lock.json$/ { found = 1 }
+  found && !inrun && /^ *run: \|$/ { match($0, /^ */); indent = RLENGTH; inrun = 1; next }
+  inrun {
+    if ($0 ~ /^ *$/) { print ""; next }
+    match($0, /^ */)
+    if (RLENGTH <= indent) exit
+    print substr($0, indent + 3)
+  }
+' "$here/action.yml" >"$work/current.sh"
+grep -q "check-skills-lock.mjs" "$work/current.sh" || fail "no run: block of the check step in action.yml"
+cur=$work/cur
+rm -rf "$cur" && git clone -q --no-local "$work/src" "$cur"
+git -C "$cur" tag -l | while read -r t; do git -C "$cur" tag -d "$t" >/dev/null; done
+real_now=$(date -u +%s)
+at() { echo "@$((real_now - $1 * 3600)) +0000"; } # $1 = hours ago
+# The files of commit_a in a commit of 10 days ago.
+base=$(GIT_COMMITTER_DATE=$(at 240) GIT_AUTHOR_DATE=$(at 240) git_q -C "$cur" commit-tree "$commit_a^{tree}" -m "feat: add the skills")
+git -C "$cur" checkout -q -B main "$base"
+iso() { node -p 'new Date((Number(process.argv[1]) - Number(process.argv[2]) * 3600) * 1000).toISOString().replace(/\.000Z$/, "Z")' -- "$real_now" "$1"; }
+GIT_COMMITTER_DATE=$(at 240) git_q -C "$cur" tag -a v2.0.0 -m v2.0.0
+printf '\nA change for v2.1.0.\n' >>"$cur/plugins/qoax-agent-skills/skills/grill-me/SKILL.md"
+GIT_COMMITTER_DATE=$(at 200) GIT_AUTHOR_DATE=$(at 200) git_q -C "$cur" commit -q -am "feat: change grill-me for v2.1.0"
+GIT_COMMITTER_DATE=$(at 200) git_q -C "$cur" tag -a v2.1.0 -m v2.1.0
+printf '\nA change on main.\n' >>"$cur/plugins/qoax-agent-skills/skills/grill-me/SKILL.md"
+GIT_COMMITTER_DATE=$(at 100) GIT_AUTHOR_DATE=$(at 100) git_q -C "$cur" commit -q -am "feat: change grill-me on main"
+cr=$work/cr && rm -rf "$cr" && mkdir -p "$cr/api" && cp -R "$rr/bin" "$cr/bin"
+jq -n --arg s "$(git -C "$cur" rev-parse main)" '{object: {sha: $s}}' >"$cr/api/main.json"
+for t in v2.0.0 v2.1.0; do
+  obj=$(git -C "$cur" rev-parse "$t") c=$(git -C "$cur" rev-parse "$t^{commit}")
+  jq -n --arg c "$c" --arg d "$(git -C "$cur" for-each-ref --format='%(taggerdate:iso-strict)' "refs/tags/$t")" \
+    '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$cr/api/tag-$obj.json"
+  jq -n --arg d "$(git -C "$cur" log -1 --format=%cI "$c")" '{committer: {date: $d}}' >"$cr/api/commit-$c.json"
+  echo '{"status":"ahead"}' >"$cr/api/compare-$c.json"
+done
+git -C "$cur" for-each-ref --format='%(refname) %(objectname)' refs/tags |
+  jq -R -s '[split("\n")[] | select(length > 0) | split(" ") | {ref: .[0], object: {type: "tag", sha: .[1]}}]' >"$cr/api/tags.json"
+# releases H20 H21: v2.0.0 published H20 hours ago and v2.1.0 H21 hours ago
+# (none when empty), each dated with its tag.
+releases() {
+  jq -n --arg p0 "$(iso "$1")" --arg c0 "$(iso 240)" --arg p1 "${2:+$(iso "${2:-0}")}" --arg c1 "$(iso 200)" '
+    [{tag_name: "v2.0.0", published_at: $p0, created_at: $c0, target_commitish: "main", draft: false, prerelease: false}]
+    + (if $p1 == "" then [] else [{tag_name: "v2.1.0", published_at: $p1, created_at: $c1, target_commitish: "main", draft: false, prerelease: false}] end)' >"$cr/api/releases.json"
+}
+git config --file "$work/gitconfig-cur" "url.file://$cur.insteadOf" "https://github.com/$source.git"
+git config --file "$work/gitconfig-cur" protocol.file.allow always
+rm -rf "$work/cc" && git clone -q "$work/consumer" "$work/cc" && git -C "$work/cc" checkout -q "$consumer_a"
+current() { # runs the step as GitHub runs a composite step of shell bash
+  rm -rf "$work/rt" && mkdir -p "$work/rt" && : >"$work/summary"
+  (
+    cd "$work/cc"
+    PATH="$cr/bin:$PATH" RR=$cr GIT_CONFIG_GLOBAL="$work/gitconfig-cur" GH_TOKEN=x SOURCE=$source ALLOW='' CLAUDE_LINKS=true \
+      UPSTREAM=true OTHER_SOURCES=off GITHUB_ACTION_PATH=$here GITHUB_WORKSPACE="$work/cc" RUNNER_TEMP="$work/rt" \
+      GITHUB_STEP_SUMMARY="$work/summary" bash --noprofile --norc -eo pipefail "$work/current.sh"
+  ) >"$work/run.log" 2>&1
+}
+releases 216 24
+current || { show; fail "\"Skills are current\" failed while v2.1.0 waits its 3 days and main has an unreleased change"; }
+grep -q "Compare with v2.0.0 of $source" "$work/run.log" || { show; fail "the check did not compare with v2.0.0"; }
+ok "\"Skills are current\" passes while the newer release waits its 3 days and main has a change that no release has"
+releases 216 96
+if current; then show; fail "\"Skills are current\" passed with a release of 4 days that changes grill-me"; fi
+grep -q "FAIL grill-me: grill-me differs from v2.1.0 of $source, the release that the update pull requests take" "$work/run.log" ||
+  { show; fail "the failure does not name the release"; }
+ok "\"Skills are current\" fails once a release that the bot takes changes a skill"
+releases 48
+current || { show; fail "\"Skills are current\" failed with no release of 3 days"; }
+grep -q "::notice::$source has no release vX.Y.Z on main that is at least 3 days old" "$work/run.log" || { show; fail "no notice without a release"; }
+ok "\"Skills are current\" passes with a notice while no release is 3 days old"
+touch "$cr/fail"
+if current; then show; fail "\"Skills are current\" passed when the API failed"; fi
+rm "$cr/fail"
+releases 216 96
+GIT_COMMITTER_DATE=$(at 1) git_q -C "$cur" tag -f -a v2.1.0 -m v2.1.0 main >/dev/null
+if current; then show; fail "\"Skills are current\" took a clone of a tag that names another commit than the API"; fi
+grep -q "names another commit than" "$work/run.log" || { show; fail "no message about the moved tag"; }
+ok "\"Skills are current\" fails when the API fails or the clone of the tag is at another commit"
 
 echo "$pass checks passed."

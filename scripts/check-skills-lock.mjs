@@ -8,7 +8,9 @@
 //
 // With --upstream DIR, the script compares the lock with a checkout of the
 // source repository instead, and skips the local checks. It then finds a skill
-// that changed or left the source after the last update.
+// that changed or left the source after the last update. --release TAG says
+// that DIR is the release TAG of the source, the release that the update pull
+// requests take, and the messages name it.
 //
 // --other-sources report|fail also checks the lock entries of the other
 // sources, for example a skill that a repository adds from shadcn/ui. In the
@@ -26,7 +28,8 @@
 // Usage: node check-skills-lock.mjs [--root DIR] [--source OWNER/REPO]...
 //          [--allow NAME]... [--no-claude-links] [--other-sources MODE]
 //        node check-skills-lock.mjs [--root DIR] --source OWNER/REPO... --upstream DIR
-//          [--other-sources MODE] [--upstream-other KEY=DIR]... [--fetch-other]
+//          [--release TAG] [--other-sources MODE] [--upstream-other KEY=DIR]...
+//          [--fetch-other]
 //        node check-skills-lock.mjs [--root DIR] --source OWNER/REPO... --names
 // --upstream needs --source, because DIR is a checkout of one source.
 // Each --source must match at least one lock entry.
@@ -51,6 +54,7 @@ let upstream = null;
 let otherSources = "off";
 const upstreamOther = new Map();
 let fetchOther = false;
+let release = null;
 let action = "check";
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -69,6 +73,7 @@ for (let i = 0; i < args.length; i++) {
     }
     upstreamOther.set(value.slice(0, at), value.slice(at + 1));
   } else if (arg === "--fetch-other") fetchOther = true;
+  else if (arg === "--release") release = args[++i];
   else if (arg === "--names") action = "names";
   else {
     console.error(`check-skills-lock: unknown argument: ${arg}`);
@@ -77,6 +82,10 @@ for (let i = 0; i < args.length; i++) {
 }
 if (upstream !== null && (!upstream || sources.length === 0)) {
   console.error("check-skills-lock: --upstream needs a directory and at least one --source");
+  process.exit(2);
+}
+if (release !== null && (upstream === null || !/^v\d+\.\d+\.\d+$/.test(release ?? ""))) {
+  console.error("check-skills-lock: --release needs --upstream and a tag vX.Y.Z");
   process.exit(2);
 }
 if (!["off", "report", "fail"].includes(otherSources)) {
@@ -245,15 +254,17 @@ async function checkUpstream() {
     const dir = join(upstream, dirname(entry.skillPath));
     const stat = await exists(dir);
     if (!stat || !stat.isDirectory()) {
-      fail(name, `${name} is no longer in ${entry.source}. Run: DISABLE_TELEMETRY=1 npx skills@1.7.3 remove ${name}`);
+      if (release) fail(name, `${name} is not in ${release} of ${entry.source}, the release that the update pull requests take. Merge the open update pull request, which removes it.`);
+      else fail(name, `${name} is no longer in ${entry.source}. Run: DISABLE_TELEMETRY=1 npx skills@1.7.3 remove ${name}`);
       continue;
     }
     const actual = await skillFolderHash(dir);
     if (actual !== entry.computedHash) {
-      fail(name, `${name} is out of date. Run: DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y`);
+      if (release) fail(name, `${name} differs from ${release} of ${entry.source}, the release that the update pull requests take. Merge the open update pull request.`);
+      else fail(name, `${name} is out of date. Run: DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y`);
       continue;
     }
-    console.log(`ok   ${name} ${actual.slice(0, 12)} (${entry.source})`);
+    console.log(`ok   ${name} ${actual.slice(0, 12)} (${entry.source}${release ? ` ${release}` : ""})`);
   }
   for (const [name, entry] of others) {
     const key = otherKey(entry);
