@@ -190,8 +190,8 @@ Then:
    Then write `uses: qoax-community/qoax-agent-skills@<commit> # vX.Y.Z` in
    both jobs.
 5. Install the skills bot on the repository. The "Update pull requests"
-   section tells how. The bot moves the skills and the pin of the action.
-   Without the bot, and if `.github/dependabot.yml` has an `allow` list for
+   section tells how. The bot moves only the skills. Dependabot moves the
+   pin of the action: if `.github/dependabot.yml` has an `allow` list for
    `github-actions`, add this entry to it. Without the entry, Dependabot
    does not bump the pin of the action:
 
@@ -407,7 +407,7 @@ clone of this repository. `PATH` is the root of a clean clone of the
 consumer repository:
 
 ```sh
-sh scripts/update-skills.sh --root PATH --bump-pin
+sh scripts/update-skills.sh --root PATH
 ```
 
 The script updates only the skills from this repository, also in a
@@ -415,8 +415,10 @@ repository that has skills from other sources. It installs the skills CLI from
 `scripts/skills-cli/package-lock.json` into a cache folder, so an `.npmrc` in
 the consumer cannot change the package. It runs the CLI with a scratch home
 directory, so the computer needs no `~/.claude` directory. Then it makes sure
-that only the skills, their links, `skills-lock.json` and the pin changed, and
-runs the lock check. Commit the changes.
+that only the skills, their links and `skills-lock.json` changed, and runs
+the lock check. It does not move the pin of the action: Dependabot does.
+Commit the changes. The skills CLI takes the skills from the main branch of
+this repository, not from a release as the bot does.
 
 The plain skills CLI command also works:
 
@@ -453,92 +455,82 @@ the bot only after a pull request in the bot repository moves that pin.
 
 The "Update consumers" workflow of the bot runs:
 
-- every six hours, when this repository has a release tag `vX.Y.Z` that the
-  bot has not done yet;
+- every six hours, when this repository has a release that the bot has not
+  done yet and that is old enough (see below);
 - each Monday, for all consumers;
 - by hand, with "dry-run" (on by default) and, as an option, one consumer.
 
+The bot takes the skills from a release, never from the head of `main`: the
+newest release tag `vX.Y.Z` of this repository that is at least 3 days old
+and whose commit is on `main` (`scripts/resolve-release.sh`). 3 days is the
+short cooldown of the organisation for its own releases; packages and
+actions from outside keep the rule of 14 days. The age counts from the
+later of two times: the publish time of the GitHub release of the tag, and
+the tagger date of the annotated tag. A tag with neither, a tag whose
+GitHub release is a pre-release, and a tag whose commit is not on `main` do
+not count; an older release can then be the newest one that counts. The
+first job of a run resolves the release to one commit. The build, the
+publish job, the commit message, the body and the marker of the run all use
+that tag and that commit, and the publish job checks the tag, its commit and
+its age again before it uses the key.
+
 In each consumer, the pull request does these things:
 
-- It updates the skills from this repository to the head of `main` at the
-  time of the run. It does not change the skills of other sources.
-- It moves the pin of this action in `.github/workflows` to the latest
-  release. This is the bump that Dependabot opens as its own pull request,
-  so the bot closes that Dependabot pull request: only one whose branch
-  names this action and a version up to the new pin, and that changes no
-  other file. The body names each Dependabot pull request that the bot
-  closes. A pin line is the `uses:` key of a step in `jobs.<id>.steps` or
-  of a job (`jobs.<id>.uses`). The bot reads the YAML structure to find it,
-  so a `uses:` text in a comment, in a `run: |` block or in any other
-  scalar stays as it is, and so does a `uses:` key in a `steps:` list
-  under `strategy.matrix`, `container` or `with:`. A value in quotes
-  moves only when the quote closes right after the commit
-  (`'OWNER/REPO@SHA' # vX.Y.Z`); a value with the version inside the
-  quotes stays. Text after the version in the comment stays. No pin of
-  this action stays without a word: where this action appears, in any
-  case and with any YAML escape, at a place that could be the value of a
-  `uses:` key, it must be a pin line that the bot reads, or a pin by a tag
-  or a branch, which stays. Otherwise the file stays as it is and the run
-  shows a warning that names the line: a step or a job written as a flow
-  mapping (`{uses: ...}`), a `uses:` value in a block scalar, a pin with
-  escapes, with the version inside the quotes or of a path in this
-  repository, or a `uses:` key in another spelling or outside a step or a
-  job. A comment, a `run:` block and the value of any other key may name
-  this action. A pin at another commit whose version comment names the new
-  release or a later one does not move either, and the run warns about it
-  too. The bot
-  reads only a small subset of YAML, the one that workflow files use:
-  block mappings and lists, one-line values (plain, quoted or a flow
-  collection), block scalars (`|` or `>` with no indent digit), comments
-  and blank lines. A workflow file that names this action but has YAML
-  outside that subset stays as it is, and the run shows a warning that
-  names it, so that a person moves its pin by hand: an anchor, alias, tag
-  or merge key, an explicit key, a directive or a document marker, a plain
-  scalar that goes on in the next line, a quoted scalar or a flow
-  collection over more lines, a value in the line after its key, a key
-  twice in a mapping, a second root node (a line with less indent than
-  the first one), a tab anywhere but in a comment or in the text of a
-  block scalar (also between a key and its value), a `uses:` key of a
-  step or a job in quotes or with a blank before its colon, a quote
-  inside a plain scalar of a flow collection, a `#` right after a closing
-  quote, a control character or a noncharacter (such as U+FFFE), a line
-  break other than `\n` or `\r\n` (a lone `\r`, NEL, LS or PS, which the
-  runner may read as a line break), or a byte order mark after the start.
-  So does a pin with no version comment whose value goes on in the next
-  line. CI checks the reader against a YAML parser
-  (`scripts/test-pin-yaml.mjs`).
-- A skill that this repository no longer has goes: its folder, its link and
-  its lock entry. The pull request names it as removed, and marks the change
-  as breaking. When this repository no longer has any skill of the consumer,
-  the bot changes nothing and reports the consumer as "manual": a person
-  moves it to the new skills by hand.
+- It updates the skills from this repository to that release. It does not
+  change the skills of other sources.
+- It changes only `.agents/skills` and `skills-lock.json`. It does not move
+  the pin of this action in `.github/workflows`: Dependabot does that in its
+  own pull request (step 5 of "Add the skills"). The bot never reads or
+  closes a Dependabot pull request, and its App has no permission to change
+  a workflow file.
+- A skill that this repository no longer has goes: its folder and its lock
+  entry. The pull request names it as removed, marks the change as
+  breaking, and asks a person to delete the link `.claude/skills/NAME` and
+  each mention of the skill. When this repository no longer has any skill of
+  the consumer, the bot changes nothing and reports the consumer as
+  "manual": a person moves it to the new skills by hand.
 - A skill that moved to another plugin here gets its new `skillPath`, and
   the body shows the path before and after.
-- A new major version of the action is a breaking change, and the body says
-  so. For a change of skill text the body ticks neither box under "Breaking
+- For a change of skill text the body ticks neither box under "Breaking
   Changes": the bot cannot tell what new instructions do in a repository.
 - The bot opens no pull request in a repository whose default branch does
   not need a pull request with one approval and the approval of the last
   push. It reports that repository as "held". So a new consumer gets pull
   requests only after it is in the consumer ruleset.
+- The bot changes nothing in a repository whose setup needs a fix by a
+  person, and reports it as "needs-setup": no `-text` attribute on
+  `.agents/skills`, a `skills-lock.json` that is not a valid lock, a lock
+  entry of this repository with a `ref`, `.agents` or a skill folder that is
+  a symbolic link, or a skill without its link `.claude/skills/NAME` in the
+  default branch. The run goes on with the other consumers and does not
+  fail for it.
 
-The branch is `agent-skills/update`. Each run makes it again from the default
-branch, with one `ci:` commit for the pin and one `chore:` commit for the
-skills. The App is the author. When nothing changed and the pull request of
-the bot is still open, the bot marks it as closed by the bot and closes it.
-It does not delete the branch. The bot changes the title and the body of its
-open pull request only when it pushes a new commit. The body says what the
-run did: where the skills CLI ran, which checks ran, and which skills went.
+The branch is `agent-skills/update`, with one `chore:` commit for the
+skills. The App is the author. Like Dependabot, the bot pushes to the branch
+only for another update, or when the branch no longer merges into the
+default branch with the result of this update (a conflict). Then it makes
+the branch again from the default branch. A new commit on the default
+branch alone makes no push, so the approvals and the checks of the pull
+request stay. When nothing changed and the pull request of the bot is still
+open, the bot marks it as closed by the bot and closes it. It does not
+delete the branch.
+
+Each body ends with two hidden markers: one names the update (the lock
+entries of this repository), and one names the commit that the bot
+published on the branch. When the open pull request has a body without the
+markers of the current run, for example because the push passed and the
+edit of the body failed, the next run writes the title and the body again.
+A body with both markers stays as it is, also when a person changed its
+text. The body says what the run did: the release and its commit, where the
+skills CLI ran, which checks ran, and which skills went.
 
 To decline an update, close its pull request without a merge and keep the
-branch. Each body ends with a hidden marker that names the update: the lock
-entries of this repository and the pin. While the branch is there with the
-last push of the bot, the bot does not open a pull request again for the
-update of the newest closed pull request of the bot, and reports the
-consumer as "declined". A pull request that the bot closed itself is no
-decline. The next release or skill change is another update, and gets a new
-pull request. To get a declined update back, reopen its pull request, or
-delete the branch.
+branch. While the branch is there with the last push of the bot, the bot
+does not open a pull request again for the update of the newest closed pull
+request of the bot, and reports the consumer as "declined". A pull request
+that the bot closed itself is no decline. The next release with a skill
+change is another update, and gets a new pull request. To get a declined
+update back, reopen its pull request, or delete the branch.
 
 The checkout must be on the default branch of the consumer. The bot changes
 the branch and the pull request only when both are its own:
@@ -557,14 +549,14 @@ the branch.
 
 The App token makes the pull request, so the checks of the consumer run as
 they do for a person. A pull request from `GITHUB_TOKEN` starts no workflow
-run until a person approves it. `GITHUB_TOKEN` also cannot change a workflow
-file, so it cannot move the pin.
+run until a person approves it.
 
 ### The two jobs
 
 The skills CLI is third-party code. It never runs in a job that can read the
 App key. Both jobs of "Update consumers" use the same commit of this
-repository, the head of `main` that a first job reads with `git ls-remote`.
+repository: the commit of the release that a first job resolves with
+`scripts/resolve-release.sh`.
 
 1. "Build the skills" has no environment and no secret. It checks out the
    pinned scripts and this repository at that commit. That input is public.
@@ -574,42 +566,34 @@ repository, the head of `main` that a first job reads with `git ls-remote`.
    reads no consumer.
 2. "Open the pull requests" has the environment `skills-bot` of the bot
    repository. It is the only job with the key, and it runs no third-party
-   code. It checks out the pinned scripts and this repository at the same
-   commit, with the full history and the tags, and stops when a checkout is
-   at another commit. `scripts/update-consumers.sh` lists the repositories
-   of the installations and, for each consumer, runs
-   `scripts/publish-update.sh`:
+   code. It runs `scripts/resolve-release.sh --check` first: the tag must
+   still name the same commit, be on `main` and be at least 3 days old. It
+   checks out the pinned scripts and this repository at that commit, with
+   the full history and the tags, and stops when a checkout is at another
+   commit or the tag names another commit there.
+   `scripts/update-consumers.sh` lists the repositories of the installations
+   and, for each consumer, runs `scripts/publish-update.sh`:
    - It makes a token for that one repository with
-     `scripts/app-token.mjs`: read-only in a dry run, and contents, pull
-     requests and workflows write in a real run. Each token is revoked after
-     use.
+     `scripts/app-token.mjs`: read-only in a dry run, and contents and pull
+     requests write in a real run, with no workflows permission. Each token
+     is revoked after use.
    - `scripts/apply-update.mjs` reads `build.json` of the artifact as data:
      it opens the file without following a link and parses it with
      `JSON.parse`. It compares each skill folder of the artifact with the git
      objects of this repository at that commit (`git ls-tree` and
      `git cat-file`, not the files of the checkout), byte for byte, and
-     copies it into
-     `.agents/skills/NAME` with the file modes of the source. It writes
-     `skillPath` and `computedHash` of each lock entry itself, and keeps the
-     link `.claude/skills/NAME`. A skill that differs from the checkout
-     stops the update of that consumer, also when its lock entry in the
-     artifact has a matching hash.
-   - `scripts/bump-action-pin.mjs` reads the latest release from the job's
-     own full checkout of this repository: the highest `vX.Y.Z` tag whose
-     commit is in the history of the run commit. A pre-release tag, a tag
-     on another branch and a tag of a tree do not count. Then it moves the
-     pin lines. After the change it reads the YAML structure again, and
-     leaves the file as it is, with a warning, when a line other than a pin
-     line changed or when any line has another shape: a quote that no
-     longer closes on its line, or another key, list or kind of value. No
-     workflow file of a consumer stops the update.
+     writes the
+     bytes that it compared into `.agents/skills/NAME`, with the file modes
+     of the source. It writes `skillPath` and `computedHash` of each lock
+     entry itself. A skill that differs from the checkout stops the update of
+     that consumer, also when its lock entry in the artifact has a matching
+     hash.
    - `scripts/check-staged-update.mjs` reads the staged tree with
      `git diff --cached --no-renames --name-status -z`. Each path must be a
-     file of an updated skill, its link, `skills-lock.json`, or a workflow
-     file whose only change is a pin line. It compares each changed
-     workflow file byte for byte with a copy that it makes again from the
-     base. It refuses symbolic links and submodules in a skill, other file
-     modes, a deleted workflow, and any other path. Each skill file must have
+     file of an updated skill in `.agents/skills` or `skills-lock.json`. It
+     refuses any other path (a workflow, a link in `.claude/skills`, any
+     other file), symbolic links and submodules in a skill, and other file
+     modes. Each skill file must have
      the attribute `text` unset and no `ident`, `filter` or
      `working-tree-encoding`, so that a fresh clone has the same bytes. When
      git fails, the check fails. Then the lock check runs, local and against
@@ -618,9 +602,10 @@ repository, the head of `main` that a first job reads with `git ls-remote`.
      of the commit stops the update: a link could point the "source" at the
      artifact. `check-repo.mjs` refuses such a link in CI, also one that
      points nowhere.
-   - The script writes the commit messages, the title and the body itself,
+   - The script writes the commit message, the title and the body itself,
      from the lock diff, the release tag and the source commit. It reads no
-     text from the artifact.
+     text from the artifact. Each line of the commit message passes the
+     commit-msg hook.
 
 The token goes to git only in the environment of each git command, not into
 `.git/config` and not onto the command line. `update-consumers.sh` unsets
@@ -629,10 +614,15 @@ key from code in the same job: a process of the same user can read the
 environment that the step started with, and the memory of the runner. So the
 job runs only the pinned scripts, git, gh and node. The log of the bot names each
 consumer and its outcome: opened, updated, current, closed, none, held,
-declined, manual or failed. The job summary gives the count of each outcome.
-With `--only`, the run fails unless the named repository is a consumer: a
-repository of the installations whose `skills-lock.json` is valid and has a
-skill from this repository.
+declined, manual, needs-setup or failed. The job summary gives the count of
+each outcome. `update-consumers.sh` tries each consumer, then exits 3 when
+one failed: the workflow still writes the marker of the release, so the
+six-hourly poll does not run all consumers again, and the run ends red. The
+weekly run tries the failed consumers again. It exits 1 when it stopped
+before it tried each consumer; then no marker. With `--only`, the run fails
+unless the named repository is a consumer: a repository of the
+installations whose `skills-lock.json` is valid and has a skill from this
+repository.
 
 ### Setup, risks and key rotation
 
@@ -674,12 +664,15 @@ Then:
    Actions to create and approve pull requests".
 2. On each update pull request, select "Approve workflows to run" in the
    merge box.
-3. Keep the Dependabot bump of this action. Leave `bump-pin` off, because
-   `GITHUB_TOKEN` cannot change a workflow file.
+3. Keep the Dependabot entry of this action: Dependabot moves its pin, the
+   update does not. The `bump-pin` input is no longer used.
 
-In this mode, `scripts/update-pr.sh` clones the main branch of this
-repository (the full history, with file content only for the checkout), runs `build-skills.sh` in a subshell without the token, and then
-runs `publish-update.sh` with the same checks as the central bot. But the
+In this mode, `scripts/update-pr.sh` picks the same release as the central
+bot (`scripts/resolve-release.sh`: the newest `vX.Y.Z` on `main` that is at
+least 3 days old), clones this repository and checks out the commit of that
+release (file content only for the checkout), runs `build-skills.sh` in a
+subshell without the token, and then runs `publish-update.sh` with the same
+checks as the central bot. But the
 skills CLI runs in the same job as the token, and a process of the same job
 can read it. The token can write only to this one repository. With the token
 of an App, set the `bot-login` input to `SLUG[bot]`.
@@ -761,7 +754,7 @@ of its workflows. A change of `bump-mwg.mjs`, `sync-upstream.mjs` or the
 transform here reaches the bot only after a pull request in the bot
 repository moves `SCRIPTS_COMMIT` to a commit of `main` that has it. Until
 then, the bot bumps with the old transform, and `sync-upstream.mjs verify`
-of the prepare job can fail on the new `main`.
+of its check job can fail on the new `main`.
 
 Do not let the pin get older than 60 days. The age counts from the date at
 the start of the `--skill-version` value in `SKILL.md`. The pinned CLI has
@@ -781,10 +774,15 @@ The bump workflow of the bot runs each Tuesday and by hand:
    package. Each gate must pass:
    - The package has no dependencies and no scripts.
    - The tarball has the integrity that npm gives.
-   - `npm audit signatures` verifies the registry signature and the
-     attestation.
-   - The provenance names `GoogleChrome/modern-web-guidance-src` and its
-     `.github/workflows/publish.yml`.
+   - `npm audit signatures --json` verifies the registry signature and the
+     attestation, and lists no invalid and no missing signature.
+   - `gh attestation verify` checks the SLSA provenance bundle of the
+     registry against the packed tarball: the signature, the certificate,
+     the transparency log, the sha512 subject digest, the source repository
+     `GoogleChrome/modern-web-guidance-src` and the signer workflow
+     `.github/workflows/publish.yml`. The gate decides only on what that
+     verifier printed: one subject, with the name and version of the
+     package and the digest of the packed tarball.
    - `skill-version.txt` in the package is the same as `--skill-version` in
      the upstream `SKILL.md`.
    - The upstream commit has no `NOTICE` file.
@@ -799,26 +797,39 @@ The bump workflow of the bot runs each Tuesday and by hand:
      is the byte compare above: each shipped file must be in the npm
      tarball, whose age the registry sets.
    - `upstream/sources.json` has the shape that the bump knows: both skills
-     from `GoogleChrome/modern-web-guidance` at `skills/NAME`, the licence
-     `/LICENSE`, the transform `modern-web-guidance` and no patches.
+     from `GoogleChrome/modern-web-guidance` at `skills/NAME`, in the plugin
+     `NAME`, the licence `/LICENSE`, the transform `modern-web-guidance` and
+     no patches.
+   - The bump writes only `upstream/sources.json`, this README and
+     `plugins/NAME/skills/NAME` of the two skills. Before it reads or
+     writes, each must be a regular file or a real folder of the clone, with
+     no symbolic link on the way (`scripts/lib/safe-paths.mjs`);
+     `sync-upstream.mjs` checks the same.
 3. The script writes the release to `upstream/sources.json` and copies the
    two skills again. The transform `upstream/transforms/modern-web-guidance.mjs`
    makes the local changes. When an anchor of the transform is not in the
    upstream text, the job fails. Then change the transform by hand.
 4. The script changes the commit, the version, the integrity and the dates
-   in this README. Then the job runs `check-repo.mjs`,
-   `sync-upstream.mjs verify` and `self-test.sh`. The job summary has the
-   gate results and a report of the npm package change: the files, the
-   size, new hosts in the code, and calls such as `child_process` and
-   `fetch`. Steps 1 to 4 run in the "Prepare the bump" job, which has no
-   key. It runs `bump-mwg.mjs` from the pinned scripts of the bot on a clone
-   of `main`. It gives three values to the next job: the version, the
-   upstream commit of its tag and the npm integrity that the gates checked.
-5. The "Open the pull request" job has the key, a token for this repository
+   in this README. The job summary has the gate results and a report of the
+   npm package change: the files, the size, new hosts in the code, and calls
+   such as `child_process` and `fetch`. Steps 1 to 4 run in a job of the bot
+   with no key and no permission, which runs only the pinned scripts of the
+   bot (`bump-mwg.mjs`, on a clone of `main`). Only that job gives values to
+   the job with the key: the version, the upstream commit of its tag, the
+   npm integrity that the gates checked, and the commit of `main` that it
+   ran on.
+5. A second job with no key and no permission makes the change again on
+   that commit of `main` with the pinned `bump-mwg.mjs --apply-only`, and
+   runs the checks of `main` on it: `check-repo.mjs`,
+   `sync-upstream.mjs verify` and `self-test.sh`. That is code of `main`,
+   so the job with the key takes no value from it; it only waits for it to
+   pass.
+6. The "Open the pull request" job has the key, a token for this repository
    only (read-only in a dry run), and runs no npm command and no code of
    the clone of `main`: `sync-upstream.mjs` imports only a transform of the
    pinned scripts, by a plain name, and refuses a patch that makes a link.
-   `scripts/publish-mwg.sh` of the pinned scripts makes the change again
+   `scripts/publish-mwg.sh` of the pinned scripts stops when `main` is no
+   longer at the commit of the gates (`--base`), and makes the change again
    with `bump-mwg.mjs --apply-only`. That checks the age of the version and
    of the upstream commit again, that npm still has the version, that the
    tag still names the same commit and npm still gives the same integrity,
@@ -826,16 +837,16 @@ The bump workflow of the bot runs each Tuesday and by hand:
    each shipped file is in the tarball with that integrity, byte for byte.
    It reads the npm registry and the tarball with `fetch`. It does not run
    the other gates and checks again; the body says which ran where. It
-   checks that only the two plugins, `upstream/sources.json` and this README
-   changed, and writes the texts itself. The body lists each added, removed
-   or changed file with its mode, and a removed file is a breaking change.
-   Then the bot opens the pull request on the branch
-   `upstream/modern-web-guidance`. The body links the public "Check
-   modern-web-guidance" workflow, not the private run. CI runs the checks of
-   this repository on the pull request.
-6. A person reads the diff of each file, and the gate table and the report of
+   stages only the two plugins, `upstream/sources.json` and this README,
+   checks that nothing else changed, and writes the texts itself. The body
+   lists each added, removed or changed file with its mode, and a removed
+   file is a breaking change. Then the bot opens the pull request on the
+   branch `upstream/modern-web-guidance`. The body links the public "Check
+   modern-web-guidance" workflow, not the private run. CI runs the checks
+   of this repository on the pull request.
+7. A person reads the diff of each file, and the gate table and the report of
    "Check modern-web-guidance", and merges.
-7. After the merge, "Release after a bump" names the next patch release. It
+8. After the merge, "Release after a bump" names the next patch release. It
    does not make the tag: its job summary gives the commands, and it opens
    an issue "Make the release vX.Y.Z" with them. An organisation admin runs
    them, as "Releases" tells. The tag starts "Release", and the bot finds
@@ -905,10 +916,11 @@ vX.Y.Z" with the commands, once for each tag. When a second bump lands
 before the tag, it puts the commands for the new commit into the open
 issue. The tag push starts
 the release workflow, which makes the GitHub release, with notes from the
-merged pull requests. The skills bot in the private bot repository
-looks for a new release tag every six hours, then opens the update pull
-requests. To start it at once, run "Update consumers" there by hand. If the
-release workflow does not start, run it by hand:
+merged pull requests. The skills bot in the private bot repository looks
+for a new release every six hours, and opens the update pull requests once
+the release is 3 days old (see "Update pull requests"). A run by hand there
+takes the same release, so it cannot skip the 3 days. If the release
+workflow does not start, run it by hand:
 
 ```sh
 gh workflow run release.yml -R qoax-community/qoax-agent-skills --ref main -f tag=vX.Y.Z

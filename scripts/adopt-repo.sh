@@ -228,8 +228,9 @@ other=$(grep -hE "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*['\"]?$source@" 
   grep -vF "$source@$commit # $tag" || true)
 [ -z "$other" ] || note "a workflow pins $source at another commit than $tag. Dependabot moves the pin, or set it by hand to $commit # $tag: $other"
 
-# 3b. Dependabot. Without the skills bot, Dependabot moves the pin. An allow
-# list that names only qoax-githooks would leave this action out.
+# 3b. Dependabot. Dependabot moves the pin; the skills bot moves only the
+# skills. An allow list that names only qoax-githooks would leave this
+# action out.
 if [ -f .github/dependabot.yml ] && ! grep -qF "$source" .github/dependabot.yml; then
   if grep -qE "^[[:space:]]*- dependency-name:[[:space:]]*['\"]?qoax-community/qoax-githooks['\"]?[[:space:]]*$" .github/dependabot.yml; then
     awk -v src="$source" '
