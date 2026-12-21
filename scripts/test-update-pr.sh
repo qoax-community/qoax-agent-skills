@@ -1805,9 +1805,14 @@ touch "$cr/fail"
 if current; then show; fail "\"Skills are current\" passed when the API failed"; fi
 rm "$cr/fail"
 releases 216 96
-GIT_COMMITTER_DATE=$(at 1) git_q -C "$cur" tag -f -a v2.1.0 -m v2.1.0 main >/dev/null
+# The tag moves (after the API answered) to a new commit with the files of
+# v2.0.0, which match the lock. Only the commit guard can fail the check:
+# the compare alone would pass.
+same=$(GIT_COMMITTER_DATE=$(at 1) GIT_AUTHOR_DATE=$(at 1) git_q -C "$cur" commit-tree "$base^{tree}" -p main -m "feat: the files of v2.0.0 again")
+GIT_COMMITTER_DATE=$(at 1) git_q -C "$cur" tag -f -a v2.1.0 -m v2.1.0 "$same" >/dev/null
 if current; then show; fail "\"Skills are current\" took a clone of a tag that names another commit than the API"; fi
-grep -q "names another commit than" "$work/run.log" || { show; fail "no message about the moved tag"; }
+grep -q "::error::The tag v2.1.0 of $source names another commit than" "$work/run.log" || { show; fail "no message about the moved tag"; }
+grep -q "Compare with v2.1.0" "$work/run.log" && { show; fail "the check compared a clone at another commit"; }
 ok "\"Skills are current\" fails when the API fails or the clone of the tag is at another commit"
 
 # Only the upstream check gets the token: the default check runs offline
