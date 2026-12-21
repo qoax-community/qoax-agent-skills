@@ -90,10 +90,15 @@ if [[ -n $bot_held ]]; then
 fi
 
 # The texts, from the staged sources.json against the base.
+# The two files go to node as files after "--", never as arguments.
+git show "$bot_base_sha:upstream/sources.json" >"$work/sources-before.json" || die "cannot read the base sources.json"
+git show :upstream/sources.json >"$work/sources-after.json" || die "cannot read the staged sources.json"
+# shellcheck disable=SC2016 # JavaScript, not shell.
 read -r old_version old_commit new_version new_commit published < <(node -e '
-  const [a, b] = process.argv.slice(1).map((t) => JSON.parse(t)["modern-web-guidance"]);
+  const fs = require("fs");
+  const [a, b] = process.argv.slice(1).map((p) => JSON.parse(fs.readFileSync(p, "utf-8"))["modern-web-guidance"]);
   console.log([a.npm.version, a.commit, b.npm.version, b.commit, b.npm.published].join(" "));
-' "$(git show "$bot_base_sha:upstream/sources.json")" "$(git show :upstream/sources.json)") || die "cannot read sources.json"
+' -- "$work/sources-before.json" "$work/sources-after.json") || die "cannot read sources.json"
 [[ $new_version == "$version" && $new_commit == "$commit" && $old_commit =~ ^[0-9a-f]{40}$ &&
   $old_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $published =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] ||
   die "sources.json does not have the version $version, or has a bad value"
@@ -111,7 +116,7 @@ node -e '
     const mode = status === "D" ? from : to;
     console.log(`${status} ${mode}${status === "M" && from !== to ? ` (was ${from})` : ""} ${path}`);
   }
-' "$work/raw" >"$work/files" || die "cannot list the changed files"
+' -- "$work/raw" >"$work/files" || die "cannot list the changed files"
 grep -q '^? ' "$work/files" && die "a changed file has a name that the body cannot show"
 if bot_declined "$version"; then
   echo "A person closed the pull request of $version without a merge. The bot opens a new one for the next version."

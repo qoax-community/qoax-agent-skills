@@ -58,7 +58,7 @@ if [[ ! -f $cli ]] || ! cmp -s "$lock" "$cli_dir/package-lock.json"; then
   (cd "$cli_dir" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error) >&2 ||
     die "cannot install the skills CLI from $lock"
 fi
-cli_version=$(node -p 'require(process.argv[1]).version' "$cli_dir/node_modules/skills/package.json")
+cli_version=$(node -p 'require(process.argv[1]).version' -- "$cli_dir/node_modules/skills/package.json")
 
 # Only the insteadOf rule: no global or system git config of the runner.
 printf '[url "file://%s"]\n\tinsteadOf = https://github.com/%s.git\n[protocol "file"]\n\tallow = always\n' \
@@ -89,5 +89,5 @@ node -e '
   const lock = JSON.parse(fs.readFileSync(lockPath, "utf-8")).skills ?? {};
   const mine = Object.fromEntries(Object.entries(lock).filter(([, e]) => e.source === source));
   fs.writeFileSync(outPath, JSON.stringify({ source, commit, cli: `skills@${cli}`, lock: mine }, null, 2) + "\n");
-' "$work/proj/skills-lock.json" "$out/build.json" "$source" "$commit" "$cli_version"
+' -- "$work/proj/skills-lock.json" "$out/build.json" "$source" "$commit" "$cli_version"
 echo "Built $found skill(s) of $source at ${commit:0:12} with skills@$cli_version."

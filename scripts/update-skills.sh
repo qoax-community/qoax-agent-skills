@@ -139,7 +139,7 @@ node -e '
       process.exit(1);
     }
   }
-' "$work/lock-before.json" skills-lock.json $names
+' -- "$work/lock-before.json" skills-lock.json $names
 
 # A folder in .agents/skills that HEAD already has is the business of the
 # lock check in the CI of the repository, for example a skill of its own.

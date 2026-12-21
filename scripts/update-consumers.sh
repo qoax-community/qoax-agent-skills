@@ -85,7 +85,7 @@ built=$(node -e '
   import(process.argv[1])
     .then(({ readBuild }) => { const { build } = readBuild(process.argv[2]); console.log(`${build.source} ${build.commit}`); })
     .catch((error) => { console.error(error.message); process.exit(1); });
-' "$here/scripts/lib/skills.mjs" "$build") || die "cannot read build.json"
+' -- "$here/scripts/lib/skills.mjs" "$build") || die "cannot read build.json"
 [[ $built == "$source $commit" ]] || die "the build is not of $source at the commit of the source checkout"
 if [[ -n $release_out ]]; then
   release=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$source_dir" --latest | sed -n 's/^to=//p') ||
@@ -144,28 +144,41 @@ while IFS= read -r repo; do
     continue
   fi
   mask "$token"
-  if ! lock=$(GH_TOKEN=$token gh api "repos/$repo/contents/skills-lock.json" -H "Accept: application/vnd.github.raw" 2>&1); then
+  # The lock is data of the consumer. It goes to node as a file, never as an
+  # argument: an argument that starts with "-" is an option of node (such as
+  # --eval), and a long one fails with E2BIG.
+  lock=$work/lock.json
+  if ! GH_TOKEN=$token gh api "repos/$repo/contents/skills-lock.json" -H "Accept: application/vnd.github.raw" >"$lock" 2>"$work/lock.err"; then
     revoke "$token"
-    if [[ $lock == *"HTTP 404"* && -z $only ]]; then continue; fi
+    if grep -q "HTTP 404" "$work/lock.err" && [[ -z $only ]]; then continue; fi
     count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
     note "$repo" "failed (cannot read skills-lock.json)" "?"
     continue
   fi
   # 0: a skill from SOURCE, 1: none, 2: not valid JSON.
   status=0
+  # shellcheck disable=SC2016 # JavaScript, not shell.
   node -e '
     let lock;
-    try { lock = JSON.parse(process.argv[1]); } catch { process.exit(2); }
+    try { lock = JSON.parse(require("fs").readFileSync(process.argv[1], "utf-8")); } catch { process.exit(2); }
     if (!lock || typeof lock !== "object" || !lock.skills || typeof lock.skills !== "object") process.exit(2);
     process.exit(Object.values(lock.skills).some((e) => e?.source === process.argv[2]) ? 0 : 1);
-  ' "$lock" "$source" 2>/dev/null || status=$?
-  if ((status != 0)); then
+  ' -- "$lock" "$source" 2>/dev/null || status=$?
+  rm -f "$lock"
+  if ((status == 1)); then
     revoke "$token"
-    # Without --only, a repository without a valid lock with a skill from
-    # SOURCE is no consumer. With --only, the named repository must be one.
+    # A valid lock with no skill from SOURCE: no consumer. With --only, the
+    # named repository must be one.
     if [[ -z $only ]]; then continue; fi
     count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
-    note "$repo" "failed (skills-lock.json is not valid or has no skill from the source)" "?"
+    note "$repo" "failed (skills-lock.json has no skill from the source)" "?"
+    continue
+  elif ((status != 0)); then
+    # The App is installed, but the lock is not valid JSON: a person must fix
+    # it. The run reports it and goes on.
+    revoke "$token"
+    count[needs-setup]=$((${count[needs-setup]:-0} + 1))
+    note "$repo" "needs-setup (skills-lock.json is not a valid lock)" "?"
     continue
   fi
   consumers=$((consumers + 1))
@@ -186,7 +199,7 @@ while IFS= read -r repo; do
       (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
         --source-dir "$source_dir" --build "$build" --bump-pin --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
-      [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual)$ ]] || outcome=failed
+      [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual|needs-setup)$ ]] || outcome=failed
     fi
     rm -rf "$clone" "$work/outcome"
     revoke "$token"
@@ -204,7 +217,7 @@ done <"$work/repos"
   echo
   echo "| Outcome | Count |"
   echo "| --- | --- |"
-  for key in opened updated current closed none held declined manual failed; do
+  for key in opened updated current closed none held declined manual needs-setup failed; do
     echo "| $key | ${count[$key]:-0} |"
   done
 } | tee -a "$summary"

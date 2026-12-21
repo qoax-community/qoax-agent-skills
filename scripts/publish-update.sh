@@ -157,10 +157,14 @@ pin_from=$(jq -r '.pin.from // empty' <<<"$summary")
 # characters, a name only when it is a skill name, and a skillPath only when
 # it is plugins/NAME/skills/NAME/SKILL.md. "table" gets the hash changes,
 # "moves" each skill whose skillPath changed (a move to another plugin).
+# The locks go to node as files after "--": the base lock is text of the
+# consumer, and as an argument it could be an option of node or too long.
+git show "$bot_base_sha:skills-lock.json" >"$work/lock-before.json" || die "cannot read the base lock"
+git show :skills-lock.json >"$work/lock-after.json" || die "cannot read the staged lock"
 # shellcheck disable=SC2016 # JavaScript, not shell.
 node -e '
   const fs = require("fs");
-  const [before, after] = process.argv.slice(1, 3).map((t) => JSON.parse(t).skills ?? {});
+  const [before, after] = process.argv.slice(1, 3).map((p) => JSON.parse(fs.readFileSync(p, "utf-8")).skills ?? {});
   const hash = (e) => (e === undefined ? "none" : /^[0-9a-f]{64}$/.test(e?.computedHash ?? "") ? e.computedHash.slice(0, 12) : "invalid");
   const where = (e) => (/^plugins\/[a-z0-9._-]+\/skills\/[a-z0-9._-]+\/SKILL\.md$/.test(e?.skillPath ?? "") ? e.skillPath : "invalid");
   const table = [], moves = [];
@@ -173,7 +177,7 @@ node -e '
   }
   fs.writeFileSync(process.argv[3], table.join(""));
   fs.writeFileSync(process.argv[4], moves.join(""));
- ' "$(git show "$bot_base_sha:skills-lock.json")" "$(git show :skills-lock.json)" "$work/table" "$work/moves" || die "cannot compare the locks"
+ ' -- "$work/lock-before.json" "$work/lock-after.json" "$work/table" "$work/moves" || die "cannot compare the locks"
 awk '$3 == "removed" { print $1 }' "$work/table" >"$work/removed"
 # A new major version of the action can change its inputs and checks. A pin
 # that had no version label counts as a new major version too.

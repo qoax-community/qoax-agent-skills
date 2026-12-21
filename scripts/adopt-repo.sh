@@ -104,7 +104,7 @@ in_lock() {
   [ -f skills-lock.json ] && node -e '
     const lock = JSON.parse(require("fs").readFileSync("skills-lock.json", "utf-8"));
     process.exit(lock.skills && lock.skills[process.argv[1]] ? 0 : 1);
-  ' "$1"
+  ' -- "$1"
 }
 
 # Skills of the repository: folders with no lock entry before the run. A
@@ -196,7 +196,7 @@ node -e '
       process.exit(1);
     }
   }
-' "$work/lock-before.json" skills-lock.json $skills
+' -- "$work/lock-before.json" skills-lock.json $skills
 
 # 3. The workflow.
 pinned=$(grep -lE "uses:[[:space:]]*['\"]?$source@" .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null || true)
@@ -283,7 +283,7 @@ node -e '
   s.skillOverrides = { ...(s.skillOverrides ?? {}), ...t.skillOverrides };
   const text = JSON.stringify(s, null, 2) + "\n";
   if (text !== old) fs.writeFileSync(path, text);
-' "$here/templates/claude-settings.json" $plugins
+' -- "$here/templates/claude-settings.json" $plugins
 
 # 4b. A skill of the repository in .agents/skills gets a link in
 # .claude/skills when it has none, so that Claude Code loads it too.

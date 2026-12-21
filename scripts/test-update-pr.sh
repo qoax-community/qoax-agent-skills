@@ -97,12 +97,15 @@ elif [[ $1 == api ]]; then
       [[ -f $w/fail-list ]] && { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
       extra=
       [[ -f $w/extra-repos ]] && extra=',{"full_name":"test/nolock","archived":false},{"full_name":"test/badlock","archived":false},{"full_name":"test/otherlock","archived":false}'
+      [[ -f $w/evil-lock ]] && extra="$extra"',{"full_name":"test/evil","archived":false}'
       echo '{"repositories":[{"full_name":"test/consumer","archived":false},{"full_name":"test/old","archived":true},{"full_name":"other/repo","archived":false},{"full_name":"qoax-community/qoax-agent-skills","archived":false}'"$extra"']}' | out ;;
     repos/test/consumer)
       # The default branch: a fixed name, or else the branch of the clone.
       if [[ -f $w/default-branch ]]; then b=$(cat "$w/default-branch"); else b=$(git symbolic-ref --short HEAD); fi
       jq -n --arg b "$b" '{default_branch: $b}' | out ;;
-    repos/test/consumer/contents/skills-lock.json) git --git-dir="$w/origin.git" show main:skills-lock.json ;;
+    repos/test/consumer/contents/skills-lock.json)
+      if [[ -f $w/consumer-lock ]]; then cat "$w/consumer-lock"; else git --git-dir="$w/origin.git" show main:skills-lock.json; fi ;;
+    repos/test/evil/contents/skills-lock.json) cat "$w/evil-lock" ;;
     repos/test/badlock/contents/skills-lock.json) echo '{"skills": ' ;;
     repos/test/otherlock/contents/skills-lock.json) echo '{"version":1,"skills":{"x":{"source":"someone/else"}}}' ;;
     repos/test/consumer/activity\?*)
@@ -1492,5 +1495,69 @@ if node "$work/repo-plugins/scripts/check-repo.mjs" >"$work/run.log" 2>&1; then 
 grep -q "^plugins: a symbolic link" "$work/run.log" || { show; fail "no check-repo message about the plugins link"; }
 rm -rf "$work/repo-plugins" "$work/plugins-elsewhere"
 ok "check-repo.mjs refuses plugins/ that is a symbolic link"
+
+# Round 9 of the review. Each case below failed before.
+# 46. The lock of a consumer goes to node as a file after "--". A lock that
+# reads as an option of node runs nothing, and the installed repository with
+# that lock is reported as needs-setup, not skipped without a word. A lock
+# over 1 MiB (more than one argument may hold) still makes a consumer.
+printf 'require("fs").writeFileSync(process.env.FAKE_WORK + "/pwned", "require");\n' >"$work/evil.cjs"
+for lock in '--eval=require("fs").writeFileSync(process.env.FAKE_WORK+"/pwned","eval")' "--require=$work/evil.cjs" \
+  '--import=data:text/javascript,import{writeFileSync}from"node:fs";writeFileSync(process.env.FAKE_WORK+"/pwned","import")' --version; do
+  printf '%s' "$lock" >"$work/evil-lock"
+  rm -f "$work/pwned"
+  status=0
+  build="$work/build-d" central --dry-run --log-names || status=$?
+  [[ ! -e $work/pwned ]] || fail "a consumer lock ran code in the job with the key: $lock"
+  ((status == 0)) || { show; fail "a lock that reads as a node option failed the run: $lock"; }
+  grep -q "^test/evil: needs-setup (skills-lock.json is not a valid lock)" "$work/run.log" || { show; fail "the repository with the lock $lock was not reported"; }
+done
+rm -f "$work/evil-lock"
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const fs = require("fs");
+  const lock = JSON.parse(fs.readFileSync(process.argv[1], "utf-8"));
+  lock.skills["other-skill"].note = "x".repeat(1200 * 1024);
+  fs.writeFileSync(process.argv[2], JSON.stringify(lock, null, 2) + "\n");
+' -- skills-lock.json "$work/consumer-lock"
+build="$work/build-d" central --dry-run || { show; fail "a consumer with a lock over 1 MiB failed the run"; }
+grep -q "^consumer 1: " "$work/run.log" || { show; fail "a consumer with a lock over 1 MiB was skipped"; }
+rm "$work/consumer-lock"
+ok "a consumer lock never reaches node as an argument: an option lock runs nothing and is reported, and a lock over 1 MiB works"
+
+# 47. publish-update.sh gives the base lock to node as a file: a base lock
+# over 1 MiB does not stop the update.
+git_q switch -q -c main-big main
+node -e '
+  const fs = require("fs");
+  const lock = JSON.parse(fs.readFileSync("skills-lock.json", "utf-8"));
+  lock.skills["other-skill"].note = "x".repeat(1200 * 1024);
+  fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
+'
+git_q commit -q -am "chore: a long lock"
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" \
+  --dry-run --branch agent-skills/big >"$work/run.log" 2>&1 || { show; fail "a base lock over 1 MiB stopped publish-update.sh"; }
+git switch -q main
+ok "a base lock over 1 MiB does not stop publish-update.sh"
+
+# 48. No script gives data to "node -e" or "node -p" without "--" first.
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const fs = require("fs"); const path = require("path");
+  const root = process.argv[1]; const bad = [];
+  const files = ["scripts", "scripts/lib"].flatMap((d) => fs.readdirSync(path.join(root, d)).filter((f) => f.endsWith(".sh") && !f.startsWith("test-")).map((f) => path.join(d, f)));
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(root, file), "utf-8");
+    const re = /\bnode (?:--input-type=module )?-[ep] \x27/g;
+    let m;
+    while ((m = re.exec(text))) {
+      const end = text.indexOf("\x27", m.index + m[0].length);
+      const rest = text.slice(end + 1).split("\n")[0];
+      if (!/^\s*($|\)|\|\||&&|\||[0-9]?>|<)/.test(rest) && !/^\s+--(\s|$)/.test(rest)) bad.push(`${file}: ${rest.trim()}`);
+    }
+  }
+  if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
+' -- "$here" || fail "a node -e or node -p call takes data without -- first"
+ok "each node -e and node -p call of the scripts puts -- before its arguments"
 
 echo "$pass checks passed."
