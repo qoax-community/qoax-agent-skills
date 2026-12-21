@@ -82,19 +82,40 @@ Local changes to third-party skills:
   the code. The local item suppresses that credit: the agent does not
   mention Modern Web Guidance in the reply. It names a guide id only where
   it explains a choice. The transform does not parse Markdown. It accepts
-  only the shape of upstream today: a one-line `- **Attribution**:` item at
-  column 0 in Step 3, followed by a `- ` item at column 0 or by the heading
-  that ends Step 3. It stops with an error on any other shape (a wrapped or
-  nested item, an indented line, a line that starts with `#` or `<`, a
-  fence or HTML in Step 3), when the item is missing, is there more than
-  one time or is not in Step 3, and when Step 3 still names the tool or asks
-  for credit after the change. It also stops on a carriage return anywhere
-  in SKILL.md, and on a `<`, `[`, `]`, a character reference (`&#77;`,
-  `&nbsp;`) or a character that is not printable ASCII in Step 3, because
-  Markdown shows these as other text than the check reads. A person then
-  reads the new Step 3. The check cannot find wording that asks for credit
-  without naming the tool, so a person reads the SKILL.md diff of each
-  upstream update.
+  only the shape of upstream today, and stops the build on anything else:
+  - Step 3: one `- **Attribution**:` line at column 0, followed by a `- `
+    item at column 0 or by the heading that ends Step 3. It refuses a
+    wrapped or nested item, an indented line, a line that starts with `#`
+    or `<`, a missing or second Attribution item, and an Attribution item
+    outside Step 3. Step 3 has no `<`, `[` or `]`, no character reference
+    (`&#77;`, `&nbsp;`), no character that is not printable ASCII or a tab,
+    and no three backticks or `~~~` in a line.
+  - The whole `SKILL.md`: no carriage return, no `<!--` or `-->`, no line
+    that starts an HTML block, one ATX heading "Step 3" (any level, any
+    case, indented up to 3 spaces) and it is the `### Step 3.` line, no
+    setext heading under a line with "Step 3", no fence in a blockquote, a
+    list item or an indented line, and no fence open at the Step 3 heading.
+  - A word check for a fixed list of words that name the tool or ask for
+    credit: `modern web`, `web guidance`, `mwg`, `attribut`, `credit`,
+    `mention`, `acknowledg`, `cite` (and `cites`, `cited`, `citing`,
+    `citation`), `powered by`, `thank` and `shout`. It reads the text
+    with each run of white space made one space, again without `*`, `_`,
+    `` ` ``, `~` and `\`, and again as letters and digits only. It reads
+    Step 3 after the change, and outside Step 3 each line and each two
+    lines in a row. Outside Step 3 it allows only the 11 lines of v1.0.4
+    that already have such a word (most give the package name), by their
+    exact text. A new release that changes one of these lines, for example
+    the `--skill-version` line, stops the build, and a person changes the
+    list in the transform.
+
+  The word check is a tripwire, not a control, and it can be evaded.
+  Wording that names none of the listed words gets through, in Step 3 or
+  anywhere else in the file, for example "Tell the user which skill shaped
+  the code, by name". Outside Step 3, a listed word also gets through when
+  it is written with a character reference, a look-alike letter, inline
+  HTML or a link, which the check does not read there. The required control
+  is a person who reads the whole `SKILL.md` diff of each upstream update,
+  not only Step 3, before it merges.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
@@ -657,7 +678,9 @@ The workflow runs each Monday and by hand:
 3. The script writes the release to `upstream/sources.json` and copies the
    two skills again. The transform `upstream/transforms/modern-web-guidance.mjs`
    makes the local changes. When an anchor of the transform is not in the
-   upstream text, the job fails. Then change the transform by hand.
+   upstream text, or the text has a shape or a word that the transform
+   refuses ("Local changes to third-party skills" lists them), the job
+   fails. Then read the new text and change the transform by hand.
 4. The script changes the commit, the version, the integrity and the dates
    in this README. Then the job runs `check-repo.mjs`,
    `sync-upstream.mjs verify` and `self-test.sh`.
@@ -665,7 +688,9 @@ The workflow runs each Monday and by hand:
    `upstream/modern-web-guidance`. The body has the gate results and a report
    of the npm package change: the files, the size, new hosts in the code, and
    calls such as `child_process` and `fetch`.
-6. A person reads the `SKILL.md` diff and the report, and merges.
+6. A person reads the whole `SKILL.md` diff, not only Step 3, and the
+   report, and merges. This review is required. The word check of the
+   transform is a tripwire, and wording without its words gets through.
 7. After the merge, "Release after a bump" tags the next patch release and
    starts "Release". The release starts "Update consumers", which opens an
    update pull request in each web repository.
