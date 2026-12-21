@@ -110,7 +110,7 @@ if (!version) {
 }
 if (!times[version]) throw new Error(`npm has no ${pkg}@${version}`);
 if (!tags.has(version)) throw new Error(`${repo} has no tag v${version}`);
-if (age(version) < opt.cooldown) throw new Error(`${pkg}@${version} is ${age(version).toFixed(1)} days old, less than the cooldown of ${opt.cooldown} days`);
+if (!(age(version) >= opt.cooldown)) throw new Error(`${pkg}@${version} is ${age(version).toFixed(1)} days old, less than the cooldown of ${opt.cooldown} days`);
 const commit = tags.get(version);
 console.log(`Release: ${pkg}@${version}, v${version} = ${commit}, published ${times[version]}`);
 

@@ -10,9 +10,10 @@
 //   asks for credit after the change. The input is a small SKILL.md with the
 //   anchors of the upstream file.
 // - scripts/bump-mwg.mjs: the cooldown is 14 days by default and at minimum,
-//   for the automatic pick and for --version. A fake npm and a fake git on
-//   PATH give the release times and the tags. The script stops at the first
-//   npm command after the release choice, so it changes nothing.
+//   for the automatic pick and for --version, also when npm gives a time
+//   that is not a date. A fake npm and a fake git on PATH give the release
+//   times and the tags. The script stops at the first npm command after the
+//   release choice, so it changes nothing.
 //
 // Usage: node --test scripts/test-mwg.mjs
 
@@ -255,8 +256,8 @@ ${next}`;
   assert.equal(items[3], next);
 });
 
-// bump-mwg.mjs with a fake npm and a fake git. ages gives the age in days of
-// the pinned version and of the next patch version.
+// bump-mwg.mjs with a fake npm and a fake git. nextAge gives the age in days
+// of the next patch version, or a string for npm to give as its time.
 const sources = JSON.parse(readFileSync(join(root, "upstream", "sources.json"), "utf-8"));
 const pinned = sources["modern-web-guidance"].npm.version;
 const [major, minor, patch] = pinned.split(".").map(Number);
@@ -270,7 +271,7 @@ function bump(nextAge, args) {
     writeFileSync(join(dir, "times.json"), JSON.stringify({
       created: new Date(now - 400 * day).toISOString(),
       [pinned]: new Date(now - 60 * day).toISOString(),
-      [newer]: new Date(now - nextAge * day).toISOString(),
+      [newer]: typeof nextAge === "string" ? nextAge : new Date(now - nextAge * day).toISOString(),
     }));
     writeFileSync(join(dir, "tags"), `${"a".repeat(40)}\trefs/tags/v${pinned}\n${"b".repeat(40)}\trefs/tags/v${newer}\n`);
     writeFileSync(join(dir, "npm"), `#!/bin/sh
@@ -310,6 +311,19 @@ test("bump: --version of a release less than 14 days old fails", () => {
   const result = bump(10, ["--version", newer]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /less than the cooldown of 14 days/);
+  assert.doesNotMatch(result.stdout, /Release:/);
+});
+
+test("bump: --version of a release whose npm time is not a date fails", () => {
+  const result = bump("not a date", ["--version", newer]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /less than the cooldown of 14 days/);
+  assert.doesNotMatch(result.stdout, /Release:/);
+});
+
+test("bump: by default, a release whose npm time is not a date is not picked", () => {
+  const result = bump("not a date", []);
+  assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /Release:/);
 });
 
