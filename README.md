@@ -81,9 +81,14 @@ Local changes to third-party skills:
   mention Modern Web Guidance in its summary when retrieved guides shaped
   the code. The local item suppresses that credit: the agent does not
   mention Modern Web Guidance in the reply. It names a guide id only where
-  it explains a choice. The transform replaces the full list item, also its
-  continuation lines and nested content. It stops with an error when the
-  item is missing, is there more than one time or is not in Step 3.
+  it explains a choice. The transform does not parse Markdown. It accepts
+  only the shape of upstream today: a one-line `- **Attribution**:` item at
+  column 0 in Step 3, followed by a `- ` item at column 0 or by the heading
+  that ends Step 3. It stops with an error on any other shape (a wrapped or
+  nested item, an indented line, a line that starts with `#` or `<`, a
+  fence or HTML in Step 3), when the item is missing, is there more than
+  one time or is not in Step 3, and when Step 3 still names the tool or asks
+  for credit after the change. A person then reads the new Step 3.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.

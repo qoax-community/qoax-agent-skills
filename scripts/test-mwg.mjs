@@ -2,10 +2,13 @@
 // Tests for the modern-web-guidance update path. They need no network.
 //
 // - upstream/transforms/modern-web-guidance.mjs: the rule for the
-//   "Attribution" item of Step 3 replaces the full list item (wrapped lines,
-//   lazy lines, nested content), and stops the build when the item is
-//   missing, is there more than one time, has a new name or is not in Step 3.
-//   The input is a small SKILL.md with the anchors of the upstream file.
+//   "Attribution" item of Step 3 replaces a one-line item, and stops the
+//   build on any other shape (wrapped lines, lazy lines, nested content, an
+//   indented line, a line that starts with "#" or "<", a fence or HTML in
+//   Step 3), when the item is missing, is there more than one time, has a
+//   new name or is not in Step 3, and when Step 3 still names the tool or
+//   asks for credit after the change. The input is a small SKILL.md with the
+//   anchors of the upstream file.
 // - scripts/bump-mwg.mjs: the cooldown is 14 days by default and at minimum,
 //   for the automatic pick and for --version. A fake npm and a fake git on
 //   PATH give the release times and the tags. The script stops at the first
@@ -105,46 +108,98 @@ ${next}`,
   })));
 });
 
-test("transform: a wrapped Attribution item is replaced with all its continuation lines", () => {
-  assertReplaced(run(skillMd({
-    step3: `- **Attribution**: When retrieved guides shaped your code, weave a brief,
-  one-line mention of **Modern Web Guidance** into your summary (skip
-  headings, footers and guide slugs).
-${next}`,
-  })));
-});
-
-test("transform: lazy continuation lines with no indent are part of the item", () => {
-  assertReplaced(run(skillMd({
-    step3: `- **Attribution**: When retrieved guides shaped your code,
-weave a brief, one-line mention of **Modern Web Guidance**
-into your summary.
-${next}`,
-  })));
-});
-
-test("transform: nested content of the Attribution item is replaced too", () => {
-  assertReplaced(run(skillMd({
-    step3: `- **Attribution**: When retrieved guides shaped your code:
-  - Weave a brief, one-line mention of **Modern Web Guidance** into your summary.
-  - Credit it once, with no heading.
-
-  Also credit it in a commit message.
-
-${next}`,
-  })));
-});
-
-test("transform: the text after a last Attribution item stays", () => {
-  const text = run(skillMd({
-    step3: `${next}
-- **Attribution**: Weave a brief mention of **Modern Web Guidance**
-  into your summary.
-
-Keep this paragraph.`,
-  }));
-  assert.match(text, /\n- \*\*Reply \(local change\)\*\*:.*\n\nKeep this paragraph\.\n/);
+test("transform: a last Attribution item before the heading that ends Step 3 becomes the Reply item", () => {
+  const text = run(skillMd({ step3: `${next}\n- **Attribution**: Weave a brief mention of **Modern Web Guidance** into your summary.` }));
+  assert.match(text, /\n- \*\*Reply \(local change\)\*\*:.*\n\n## Alternative flow/);
   assert.doesNotMatch(text, /weave|Attribution/i);
+});
+
+test("transform: blank lines between the Attribution item and the next item are kept", () => {
+  const text = run(skillMd({ step3: `- **Attribution**: Weave a brief mention of **Modern Web Guidance** into your summary.\n\n${next}` }));
+  assert.match(text, /\n- \*\*Reply \(local change\)\*\*:.*\n\n- Do not run/);
+});
+
+// Each input has a shape that the rule does not accept. On 63801dc the rule
+// read Markdown: it deleted or kept these lines, and the build passed.
+const notOneLine = /the "Attribution" item is not one line/;
+const refused = [
+  ["a wrapped item", `- **Attribution**: When retrieved guides shaped your code, weave a brief,
+  one-line mention of **Modern Web Guidance** into your summary.
+${next}`, notOneLine],
+  ["a lazy continuation line", `- **Attribution**: When retrieved guides shaped your code,
+weave a brief, one-line mention of **Modern Web Guidance** into your summary.
+${next}`, notOneLine],
+  ["nested content", `- **Attribution**: When retrieved guides shaped your code:
+  - Weave a brief, one-line mention of **Modern Web Guidance** into your summary.
+
+${next}`, notOneLine],
+  ['a continuation line that starts with "#"', `- **Attribution**: When retrieved guides shaped your code, add
+#ModernWebGuidance and mention Modern Web Guidance in your summary.
+${next}`, notOneLine],
+  ['a continuation line that starts with "<"', `- **Attribution**: When retrieved guides shaped your code,
+<em>always</em> credit it in the summary.
+${next}`, notOneLine],
+  ["a level-4 heading after the item", `- **Attribution**: Weave a brief mention of **Modern Web Guidance** into your summary.
+#### Notes
+Credit the guides in your summary.
+${next}`, notOneLine],
+  ["a sibling item indented by one space", `- **Attribution**: Weave a brief mention of **Modern Web Guidance** into your summary.
+ - Keep this item.
+${next}`, notOneLine],
+  ["a paragraph indented by one space after a blank line", `- **Attribution**: Weave a brief mention of **Modern Web Guidance** into your summary.
+
+ Keep this paragraph.
+
+${next}`, notOneLine],
+  ["a paragraph at column 0 after a blank line", `- **Attribution**: Weave a brief mention of **Modern Web Guidance** into your summary.
+
+Keep this paragraph.
+
+${next}`, notOneLine],
+  ["a fence in Step 3 that hides a heading", `- **Attribution**: Mention Modern Web Guidance.
+${next}
+\`\`\`
+## Not a heading
+\`\`\`
+Mention Modern Web Guidance in your summary.`, /Step 3 has a fence or HTML/],
+  ["an HTML comment in Step 3 that hides a heading", `- **Attribution**: Mention Modern Web Guidance.
+${next}
+<!--
+## Not a heading
+-->
+Mention Modern Web Guidance in your summary.`, /Step 3 has a fence or HTML/],
+];
+for (const [what, step3, error] of refused) {
+  test(`transform: ${what} stops the build`, () => {
+    assert.throws(() => run(skillMd({ step3 })), error);
+  });
+}
+
+// The Attribution item has one line, but other text in Step 3 still names
+// the tool or asks for credit.
+const left = /Step 3 still names the tool or asks for credit/;
+const credit = [
+  ['"Modern Web" and "Guidance" on two lines', `- **Summary**: Name Modern Web
+  Guidance once in your summary.`],
+  ["a separate Credit item", "- **Credit**: Credit the guides that you used in your summary."],
+  ["a hashtag", "- Add #ModernWebGuidance to your summary."],
+  ["the package name", "- Name modern-web-guidance in your summary."],
+  ["MWG", "- Say that MWG shaped the code."],
+  ["mention", "- Mention the retrieved guides in your summary."],
+  ["acknowledge", "- Acknowledge the retrieved guides in your summary."],
+  ["cite", "- Cite the retrieved guides in your summary."],
+];
+for (const [what, extra] of credit) {
+  test(`transform: ${what} in Step 3 stops the build`, () => {
+    assert.throws(() => run(skillMd({ step3: `${extra}\n- **Attribution**: Mention Modern Web Guidance.\n${next}` })), left);
+  });
+}
+
+test("transform: a credit instruction under a level-4 heading in Step 3 stops the build", () => {
+  assert.throws(
+    () => run(skillMd({ step3: `- **Attribution**: Mention Modern Web Guidance.\n${next}\n\n#### Notes\n\nCredit the retrieved guides in your summary.` })),
+    left,
+  );
 });
 
 test("transform: a missing Attribution item stops the build", () => {
@@ -185,8 +240,19 @@ test("transform: an Attribution item outside Step 3 stops the build", () => {
 test("transform: a new credit instruction in Step 3 outside the item stops the build", () => {
   assert.throws(
     () => run(skillMd({ step3: `- **Attribution**: Mention it.\n- **Credit**: Weave a mention of **Modern Web Guidance** into your summary.\n${next}` })),
-    /Step 3 still names Modern Web Guidance or attribution/,
+    left,
   );
+});
+
+test("transform: the Step 3 of upstream v1.0.4 passes, and only its Attribution line changes", () => {
+  const step3 = `- **Attribution**: When retrieved guides shaped your code, weave a brief, one-line mention of **Modern Web Guidance** into your summary (skip headings, footers, guide slugs, detailed CSS/API rundowns, and follow-up repeats).
+${next}`;
+  const input = skillMd({ step3: `- **Applicable Guidance & Fallbacks**: Ensure the relevant modern patterns and necessary fallback strategies from the guide are correctly applied, without forcing unrequested features.\n${step3}` });
+  const text = run(input);
+  const items = step3Items(text);
+  assert.equal(items.length, 4);
+  assert.ok(items[2].startsWith(reply), items[2]);
+  assert.equal(items[3], next);
 });
 
 // bump-mwg.mjs with a fake npm and a fake git. ages gives the age in days of
