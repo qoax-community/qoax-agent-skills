@@ -9,7 +9,8 @@
 # - .gitattributes gets the line of templates/gitattributes.
 # - .github/workflows/agent-skills.yml: a copy of templates/agent-skills.yml,
 #   with the action pinned to the commit of the release. A repository that has
-#   the workflow already keeps it, and bump-action-pin.mjs moves its pin.
+#   the workflow already keeps it with its pin: Dependabot moves that pin.
+#   The script prints a NOTE when a step pins another commit.
 #   A folder in .agents/skills with no lock entry before the run is a skill of
 #   the repository. A new workflow names it in the input "allow". It gets a
 #   link in .claude/skills when it has none, and the new AGENTS.md section
@@ -219,15 +220,13 @@ if [ -z "$pinned" ]; then
     { print }
   ' "$here/templates/agent-skills.yml" >.github/workflows/agent-skills.yml
   grep -q "$source@$commit # $tag" .github/workflows/agent-skills.yml || die "cannot pin the template workflow"
-else
-  node "$here/scripts/bump-action-pin.mjs" --root . --source "$source" --tag "$tag" --commit "$commit" ||
-    die "cannot move the pin of the $source action"
 fi
-# Each step that uses the action must now pin the release commit. The bump
-# leaves a pin by tag name or by branch as it is.
-bad=$(grep -hE "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*['\"]?$source@" .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null |
+# The script does not move a pin of the action in a workflow that the
+# repository has already: Dependabot does that. A step that pins another
+# commit gets a NOTE.
+other=$(grep -hE "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*['\"]?$source@" .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null |
   grep -vF "$source@$commit # $tag" || true)
-[ -z "$bad" ] || die "a step does not pin $source to $commit # $tag. Fix it by hand: $bad"
+[ -z "$other" ] || note "a workflow pins $source at another commit than $tag. Dependabot moves the pin, or set it by hand to $commit # $tag: $other"
 
 # 3b. Dependabot. Without the skills bot, Dependabot moves the pin. An allow
 # list that names only qoax-githooks would leave this action out.

@@ -5,7 +5,8 @@
 # commit of a release tag, and put the tag in a comment:
 #   uses: qoax-community/qoax-agent-skills@<commit> # vX.Y.Z
 # Get the commit with: git rev-parse 'vX.Y.Z^{commit}'
-# When the skills bot is installed, its update pull requests move this pin.
+# Dependabot moves this pin (an entry for github-actions in
+# .github/dependabot.yml). The skills bot changes only the skills.
 #
 # "Skills are current" fails while main of qoax-agent-skills has a newer
 # skill than skills-lock.json. Merge the update pull request of the bot, or

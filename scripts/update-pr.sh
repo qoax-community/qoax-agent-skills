@@ -6,8 +6,7 @@
 # the two halves run in two jobs, and only the second has the App key.
 #
 # 1. The source checkout: --source-dir, or a new clone of the main branch of
-#    SOURCE. --bump-pin reads the latest release from its tags and history,
-#    so the clone is full, with file content only for the checkout.
+#    SOURCE, with file content only for the checkout.
 # 2. build-skills.sh runs the skills CLI on that checkout, in a subshell
 #    with no token in its environment.
 # 3. publish-update.sh applies the result, checks it, and opens or refreshes
@@ -17,7 +16,7 @@
 # to this one repository.
 #
 # Usage: bash update-pr.sh --repo OWNER/NAME [--source OWNER/REPO]
-#          [--source-dir DIR] [--bump-pin] [--branch NAME] [--dry-run]
+#          [--source-dir DIR] [--branch NAME] [--dry-run]
 # Environment: see publish-update.sh.
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "update-pr: needs bash 4 or later" >&2; exit 2; }
@@ -31,7 +30,7 @@ while (($#)); do
     --source) source=$2; shift 2 ;;
     --source-dir) source_dir=$2; shift 2 ;;
     --branch) publish_args+=(--branch "$2"); shift 2 ;;
-    --bump-pin | --dry-run) publish_args+=("$1"); shift ;;
+    --dry-run) publish_args+=("$1"); shift ;;
     *) echo "update-pr: unknown argument: $1" >&2; exit 2 ;;
   esac
 done

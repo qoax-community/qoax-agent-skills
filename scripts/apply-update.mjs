@@ -11,42 +11,40 @@
 // - requires that the folder of the build has the same files, byte for byte,
 //   and that the CLI computed the same hash as this script,
 // - replaces .agents/skills/NAME with that folder, with the file modes of the
-//   source, and makes .claude/skills/NAME the link ../../.agents/skills/NAME,
+//   source, and writes the bytes that it compared (not the artifact again),
 // - writes skillPath and computedHash into the lock entry. Other entries and
 //   other fields keep their values. The lock is written as the skills CLI
 //   writes it (lib/skills.mjs).
 // For a lock entry whose skill the source no longer has, the script removes
-// .agents/skills/NAME, the link .claude/skills/NAME and the entry.
+// .agents/skills/NAME and the entry.
+// The script changes nothing outside .agents/skills and skills-lock.json:
+// not the links in .claude/skills, and not the workflows. Dependabot moves
+// the pin of the action.
 // skills-lock.json must be a regular file: the script reads and writes it
 // with O_NOFOLLOW, so that no write follows a link out of the clone.
-// With --tag and --commit, it also moves the pin of the source action with
-// bump-action-pin.mjs. It does not stage or commit.
+// It does not stage or commit.
 //
 // Usage: node apply-update.mjs --root DIR --source OWNER/REPO --source-dir DIR
-//          --build DIR [--tag vX.Y.Z --commit SHA]
-// Output: one JSON line {names, gone, changes: [{name, from, to}], pin:
-// {from, to, commit, files} or null}.
+//          --build DIR
+// Output: one JSON line {names, gone, changes: [{name, from, to}]}.
 // Exit status: 0 when done, 1 on an error, 2 on bad usage.
 
-import { execFileSync } from "node:child_process";
-import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { NAME_RE, SOURCE_RE, expectedLock, listFolder, readBuild, sourceTree } from "./lib/skills.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
 const opt = {};
 const args = process.argv.slice(2);
 for (let i = 0; i < args.length; i++) {
-  const key = { "--root": "root", "--source": "source", "--source-dir": "sourceDir", "--build": "build", "--tag": "tag", "--commit": "commit" }[args[i]];
+  const key = { "--root": "root", "--source": "source", "--source-dir": "sourceDir", "--build": "build" }[args[i]];
   if (!key || i + 1 >= args.length) {
     console.error(`apply-update: unknown argument: ${args[i]}`);
     process.exit(2);
   }
   opt[key] = args[++i];
 }
-if (!opt.root || !opt.sourceDir || !opt.build || !SOURCE_RE.test(opt.source ?? "") || Boolean(opt.tag) !== Boolean(opt.commit)) {
-  console.error("apply-update: give --root, --source OWNER/REPO, --source-dir and --build, and --tag with --commit or neither");
+if (!opt.root || !opt.sourceDir || !opt.build || !SOURCE_RE.test(opt.source ?? "")) {
+  console.error("apply-update: give --root, --source OWNER/REPO, --source-dir and --build");
   process.exit(2);
 }
 
@@ -81,7 +79,7 @@ try {
   const base = readFileSync(fd, "utf-8");
   closeSync(fd);
   const want = expectedLock(base, opt.source, tree);
-  for (const dir of [".agents", ".agents/skills", ".claude", ".claude/skills"]) realDirOrAbsent(join(opt.root, dir));
+  for (const dir of [".agents", ".agents/skills"]) realDirOrAbsent(join(opt.root, dir));
 
   for (const name of want.names) {
     const skill = want.skills.get(name);
@@ -102,37 +100,23 @@ try {
     if (!NAME_RE.test(name)) die(`bad skill name: ${name}`);
     const target = join(opt.root, ".agents", "skills", name);
     rmSync(target, { recursive: true, force: true });
+    // The bytes of the source that the compare above checked, not a second
+    // read of the artifact, which could differ from the first.
     for (const path of paths) {
       const file = join(target, path);
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, readFileSync(built.get(path).abs));
+      writeFileSync(file, skill.files.get(path).data);
       chmodSync(file, skill.files.get(path).exec ? 0o755 : 0o644);
     }
-    const link = join(opt.root, ".claude", "skills", name);
-    mkdirSync(dirname(link), { recursive: true });
-    rmSync(link, { recursive: true, force: true });
-    symlinkSync(`../../.agents/skills/${name}`, link);
   }
   for (const name of want.gone) {
     if (!NAME_RE.test(name)) die(`bad skill name: ${name}`);
     rmSync(join(opt.root, ".agents", "skills", name), { recursive: true, force: true });
-    rmSync(join(opt.root, ".claude", "skills", name), { recursive: true, force: true });
   }
   fd = noFollow(constants.O_WRONLY | constants.O_TRUNC);
   writeFileSync(fd, want.text);
   closeSync(fd);
-
-  let pin = null;
-  if (opt.tag) {
-    const out = execFileSync(
-      process.execPath,
-      [join(here, "bump-action-pin.mjs"), "--root", opt.root, "--source", opt.source, "--tag", opt.tag, "--commit", opt.commit],
-      { encoding: "utf-8", stdio: ["ignore", "pipe", "inherit"] },
-    );
-    const value = (key) => out.split("\n").filter((line) => line.startsWith(`${key}=`)).map((line) => line.slice(key.length + 1));
-    if (value("to").length) pin = { from: value("from")[0], to: value("to")[0], commit: value("commit")[0], files: value("file") };
-  }
-  console.log(JSON.stringify({ names: want.names, gone: want.gone, changes: want.changes, pin }));
+  console.log(JSON.stringify({ names: want.names, gone: want.gone, changes: want.changes }));
 } catch (error) {
   die(error.message);
 }

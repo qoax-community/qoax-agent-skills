@@ -12,7 +12,9 @@
 #   to read skills-lock.json. A dry run keeps it (with pull_requests=read
 #   too) for the clone and the dry run.
 # - for a real run and a consumer, a token for that one repository with
-#   contents, pull_requests and workflows write.
+#   contents and pull_requests write. No workflows permission: the update
+#   changes only .agents/skills and skills-lock.json, and Dependabot moves
+#   the pin of the action.
 # It revokes each token after use.
 #
 # The bot runs this script in the private bot repository of the
@@ -22,16 +24,12 @@
 #
 # Usage: bash update-consumers.sh --owner OWNER... --source OWNER/REPO
 #          --source-dir DIR --build DIR [--only OWNER/NAME] [--dry-run]
-#          [--log-names] [--branch NAME] [--release-out FILE]
-# --source-dir is the checkout of SOURCE that the build used, a full clone
-#   with tags: the pin bump reads the latest release from it. The script
+#          [--log-names] [--branch NAME]
+# --source-dir is the checkout of SOURCE that the build used. The script
 #   stops when the build is of another commit.
 # --only must name exactly one consumer: a repository of the installations
 # with a skills-lock.json that is valid JSON and has a skill from SOURCE.
 # Else the run fails.
-# --release-out FILE writes the release tag vX.Y.Z that each pin moves to
-# (bump-action-pin.mjs --latest on SOURCE_DIR), so that the workflow names
-# its marker after the release that the run really used.
 # Each consumer gets --require-review: publish-update.sh holds a repository
 # whose default branch has no rule that needs an approval of the last push.
 # Environment: SKILLS_BOT_CLIENT_ID and SKILLS_BOT_PRIVATE_KEY (see
@@ -44,7 +42,7 @@
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "update-consumers: needs bash 4 or later" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
-owners=() only='' source='' source_dir='' build='' release_out=''
+owners=() only='' source='' source_dir='' build=''
 dry_run=false log_names=false
 publish_args=()
 while (($#)); do
@@ -57,7 +55,6 @@ while (($#)); do
     --branch) publish_args+=(--branch "$2"); shift 2 ;;
     --dry-run) dry_run=true; publish_args+=(--dry-run); shift ;;
     --log-names) log_names=true; shift ;;
-    --release-out) release_out=$2; shift 2 ;;
     *) echo "update-consumers: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -87,12 +84,6 @@ built=$(node -e '
     .catch((error) => { console.error(error.message); process.exit(1); });
 ' -- "$here/scripts/lib/skills.mjs" "$build") || die "cannot read build.json"
 [[ $built == "$source $commit" ]] || die "the build is not of $source at the commit of the source checkout"
-if [[ -n $release_out ]]; then
-  release=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$source_dir" --latest | sed -n 's/^to=//p') ||
-    die "cannot read the latest release of $source"
-  [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "bad latest release of $source"
-  echo "$release" >"$release_out"
-fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -129,7 +120,7 @@ consumers=0 failed=0
 if [[ $dry_run == true ]]; then
   access=(contents=read pull_requests=read)
 else
-  access=(contents=write pull_requests=write workflows=write)
+  access=(contents=write pull_requests=write)
 fi
 note() {
   if [[ $log_names == true ]]; then echo "$1: $2"; else echo "consumer $3: $2"; fi
@@ -197,7 +188,7 @@ while IFS= read -r repo; do
       GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" GIT_TERMINAL_PROMPT=0 \
       git clone -q --no-tags "https://github.com/$repo.git" "$clone" >"$log" 2>&1 &&
       (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
-        --source-dir "$source_dir" --build "$build" --bump-pin --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
+        --source-dir "$source_dir" --build "$build" --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
       [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual|needs-setup)$ ]] || outcome=failed
     fi

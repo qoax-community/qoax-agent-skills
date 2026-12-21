@@ -16,21 +16,18 @@
 # - After the update, only these paths may change: .agents/skills/<name>,
 #   .claude/skills/<name> and skills-lock.json. The lock check must pass.
 #
-# Usage: sh update-skills.sh [--root DIR] [--source OWNER/REPO] [--bump-pin]
-# --bump-pin also moves the commit pins of the source action in
-# .github/workflows to its latest release (see bump-action-pin.mjs).
-# Run it in a clean clone. It does not commit.
+# Usage: sh update-skills.sh [--root DIR] [--source OWNER/REPO]
+# The script does not move the pin of the action in .github/workflows:
+# Dependabot does that. Run it in a clean clone. It does not commit.
 # Exit status: 0 when done, also with no change, 1 on an error, 2 on bad usage.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=.
 source=qoax-community/qoax-agent-skills
-bump_pin=false
 while [ $# -gt 0 ]; do
   case $1 in
     --root) root=$2; shift 2 ;;
     --source) source=$2; shift 2 ;;
-    --bump-pin) bump_pin=true; shift ;;
     *) echo "update-skills: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -89,27 +86,11 @@ env -u GITHUB_TOKEN -u GH_TOKEN -u XDG_CONFIG_HOME -u CODEX_HOME -u CLAUDE_CONFI
 [ "$(state | cksum)" = "$before" ] || die "the skills CLI changed .git/config or the git hooks"
 grep -E 'Updated|up to date|Failed|✗' "$work/update.log" || true
 
-if [ "$bump_pin" = true ]; then
-  # The latest release: the highest vX.Y.Z tag of a commit on main. A clone
-  # with no file content is enough to read the tags and the history.
-  GIT_TERMINAL_PROMPT=0 git clone -q --bare --filter=blob:none "https://github.com/$source.git" "$work/source.git" ||
-    die "cannot clone $source"
-  latest=$(node "$here/scripts/bump-action-pin.mjs" --source "$source" --source-dir "$work/source.git" --latest) ||
-    die "cannot read the latest release of $source"
-  tag=$(echo "$latest" | sed -n 's/^to=//p')
-  commit=$(echo "$latest" | sed -n 's/^commit=//p')
-  node "$here/scripts/bump-action-pin.mjs" --root . --source "$source" --tag "$tag" --commit "$commit" >"$work/pin" ||
-    die "cannot move the pin of the $source action"
-  cat "$work/pin"
-fi
-
-# Only the skills of the source, their links, the lock and, with --bump-pin,
-# the workflow files may change.
+# Only the skills of the source, their links and the lock may change.
 git status --porcelain --untracked-files=all | cut -c4- >"$work/changed"
 while IFS= read -r path; do
   case $path in
     skills-lock.json) continue ;;
-    .github/workflows/*) grep -qxF "file=$path" "$work/pin" 2>/dev/null && continue ;;
   esac
   ok=false
   for name in $names; do

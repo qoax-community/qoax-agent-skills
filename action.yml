@@ -27,8 +27,8 @@ inputs:
     default: "false"
   bump-pin:
     description: >-
-      With update, also move the commit pin of this action in .github/workflows to its
-      latest release. The token then needs workflows write, so GITHUB_TOKEN cannot do it.
+      No longer used: the update does not move the pin of this action. Dependabot moves
+      it. "true" only prints a warning.
     default: "false"
   token:
     description: >-
@@ -100,5 +100,7 @@ runs:
           export BOT_USER_ID
         fi
         args=(--repo "$GITHUB_REPOSITORY" --source "$SOURCE")
-        [ "$BUMP_PIN" = "true" ] && args+=(--bump-pin)
+        if [ "$BUMP_PIN" = "true" ]; then
+          echo "::warning::The input bump-pin is no longer used. The update does not move the pin of this action; Dependabot does."
+        fi
         bash "$GITHUB_ACTION_PATH/scripts/update-pr.sh" "${args[@]}"
