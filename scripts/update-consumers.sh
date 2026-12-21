@@ -23,10 +23,13 @@
 # repositories or their files, for a log that other people can read.
 #
 # Usage: bash update-consumers.sh --owner OWNER... --source OWNER/REPO
-#          --source-dir DIR --build DIR [--only OWNER/NAME] [--dry-run]
-#          [--log-names] [--branch NAME]
-# --source-dir is the checkout of SOURCE that the build used. The script
-#   stops when the build is of another commit.
+#          --release vX.Y.Z --source-dir DIR --build DIR [--only OWNER/NAME]
+#          [--dry-run] [--log-names] [--branch NAME]
+# --release is the release tag that the workflow resolved
+#   (resolve-release.sh): the newest vX.Y.Z on main that is at least 3 days
+#   old. --source-dir is the checkout of SOURCE at the commit of that tag,
+#   with its tags. The script stops when the tag in that checkout names
+#   another commit, or when the build is of another commit.
 # --only must name exactly one consumer: a repository of the installations
 # with a skills-lock.json that is valid JSON and has a skill from SOURCE.
 # Else the run fails.
@@ -42,13 +45,14 @@
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "update-consumers: needs bash 4 or later" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
-owners=() only='' source='' source_dir='' build=''
+owners=() only='' source='' source_dir='' build='' release=''
 dry_run=false log_names=false
 publish_args=()
 while (($#)); do
   case $1 in
     --owner) owners+=("$2"); shift 2 ;;
     --source) source=$2; shift 2 ;;
+    --release) release=$2; shift 2 ;;
     --source-dir) source_dir=$2; shift 2 ;;
     --build) build=$2; shift 2 ;;
     --only) only=$2; shift 2 ;;
@@ -59,8 +63,8 @@ while (($#)); do
   esac
 done
 die() { echo "update-consumers: $*" >&2; exit 1; }
-((${#owners[@]})) && [[ $source =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -d $source_dir && -f $build/build.json ]] ||
-  { echo "update-consumers: give --owner, --source OWNER/REPO, --source-dir DIR and --build DIR" >&2; exit 2; }
+((${#owners[@]})) && [[ $source =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && -d $source_dir && -f $build/build.json ]] ||
+  { echo "update-consumers: give --owner, --source OWNER/REPO, --release vX.Y.Z, --source-dir DIR and --build DIR" >&2; exit 2; }
 [[ -z $only || $only =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--only needs OWNER/NAME"
 : "${SKILLS_BOT_CLIENT_ID:?update-consumers: set SKILLS_BOT_CLIENT_ID}"
 : "${SKILLS_BOT_PRIVATE_KEY:?update-consumers: set SKILLS_BOT_PRIVATE_KEY}"
@@ -75,6 +79,8 @@ mask() { [[ ${GITHUB_ACTIONS:-} == true ]] && echo "::add-mask::$1"; return 0; }
 source_dir=$(cd "$source_dir" && pwd -P)
 build=$(cd "$build" && pwd -P)
 commit=$(git -C "$source_dir" rev-parse HEAD) || die "cannot read the commit of the source checkout"
+[[ $(git -C "$source_dir" rev-parse --verify -q "refs/tags/$release^{commit}") == "$commit" ]] ||
+  die "the source checkout is not at the commit of the release $release"
 # build.json is data of a job that ran third-party code: lib/skills.mjs reads
 # it with O_NOFOLLOW and JSON.parse.
 # shellcheck disable=SC2016 # JavaScript, not shell.
@@ -188,7 +194,7 @@ while IFS= read -r repo; do
       GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" GIT_TERMINAL_PROMPT=0 \
       git clone -q --no-tags "https://github.com/$repo.git" "$clone" >"$log" 2>&1 &&
       (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
-        --source-dir "$source_dir" --build "$build" --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
+        --source-dir "$source_dir" --build "$build" --release "$release" --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
       [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual|needs-setup)$ ]] || outcome=failed
     fi
@@ -204,7 +210,7 @@ done <"$work/repos"
 {
   echo "### Update consumers$([[ $dry_run == true ]] && echo " (dry run)")"
   echo
-  echo "Source commit: \`${commit:0:12}\`. Consumers: $consumers."
+  echo "Source: release \`$release\`, commit \`${commit:0:12}\`. Consumers: $consumers."
   echo
   echo "| Outcome | Count |"
   echo "| --- | --- |"

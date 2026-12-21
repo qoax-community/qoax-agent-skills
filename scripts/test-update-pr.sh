@@ -518,7 +518,8 @@ grep -q "secret-token-for-test" "$work/cli.env" && fail "the skills CLI got the 
 [[ $(jq -r .commit "$work/build/build.json") == "$commit_c" && -f $work/build/skills/grill-me/SKILL.md ]] || fail "the build has no skills"
 central() {
   PUSH_ACTOR="test-app[bot]" SKILLS_BOT_PRIVATE_KEY=$(cat "$work/app.pem") GITHUB_STEP_SUMMARY="$work/summary.md" \
-    bash "$here/scripts/update-consumers.sh" --owner test --source "$source" --source-dir "$work/src" --build "${build:-$work/build}" "$@" \
+    bash "$here/scripts/update-consumers.sh" --owner test --source "$source" --release "${release_tag:-v1.2.0}" --source-dir "$work/src" \
+    --build "${build:-$work/build}" "$@" \
     >"$work/run.log" 2>&1
 }
 : >"$work/summary.md"
@@ -547,6 +548,9 @@ git fetch -q origin
 git diff --quiet main "origin/$branch" -- .github .claude || fail "the update of the central bot changes a workflow or a link"
 grep -q "^gh pr create --repo test/consumer " "$work/gh.log" || fail "publish did not open the pull request"
 grep -q "The skills CLI ran in a job with no secret" "$work/bodies.log" || fail "the body of the central bot does not say where the CLI ran"
+grep -qF "to release [\`v1.2.0\`](https://github.com/$source/releases/tag/v1.2.0) (commit [\`${commit_c:0:12}\`]" "$work/bodies.log" ||
+  { cat "$work/bodies.log" >&2; fail "the body of the central bot does not name the release"; }
+grep -qF "release v1.2.0 (commit ${commit_c:0:12}) of $source" < <(git log -1 --format=%B "origin/$branch" | tr '\n' ' ') || fail "the commit message does not name the release"
 grep -q "in the job that opened this pull request" "$work/bodies.log" && fail "the body of the central bot says that the CLI ran in its job"
 jq -se '[.[1:][] | select(.permissions.contents == "write")] | length == 1 and (.[0].repositories == ["consumer"]) and (.[0].permissions == {"contents":"write","pull_requests":"write"})' \
   "$work/mints.log" >/dev/null || { cat "$work/mints.log" >&2; fail "the write token is not for exactly the consumer"; }
@@ -825,6 +829,7 @@ ok "a bad hash in the consumer lock shows as invalid, not as text"
 # the body asks a person to delete it.
 git_q -C "$work/src" rm -r -q plugins/qoax-agent-skills/skills/writing-code-comments
 git_q -C "$work/src" commit -q -m "feat: remove writing-code-comments"
+git_q -C "$work/src" tag -a v1.3.0 -m v1.3.0
 bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-d" >"$work/run.log" 2>&1 ||
   { show; fail "build-skills.sh failed after the removal"; }
 base=$(git rev-parse HEAD)
@@ -1013,6 +1018,7 @@ printf '\nPAYLOAD\n' >>"$work/build-link/skills/grill-me/SKILL.md"
 ln -s "$work/build-link" "$work/src-link/plugins/zz"
 git_q -C "$work/src-link" add -A
 git_q -C "$work/src-link" commit -q -m "chore: a plugin that is a link"
+git_q -C "$work/src-link" tag -a v9.0.0 -m v9.0.0
 # shellcheck disable=SC2016 # JavaScript, not shell.
 node -e '
   const fs = require("fs"); const [p, commit, hash] = process.argv.slice(1);
@@ -1024,7 +1030,7 @@ node -e '
 tip=$(remote)
 : >"$work/gh.log"
 if PUSH_ACTOR="test-app[bot]" SKILLS_BOT_PRIVATE_KEY=$(cat "$work/app.pem") GITHUB_STEP_SUMMARY="$work/summary.md" \
-  bash "$here/scripts/update-consumers.sh" --owner test --source "$source" --source-dir "$work/src-link" --build "$work/build-link" --log-names \
+  bash "$here/scripts/update-consumers.sh" --owner test --source "$source" --release v9.0.0 --source-dir "$work/src-link" --build "$work/build-link" --log-names \
   >"$work/run.log" 2>&1; then
   fail "publish took a source whose plugin folder is a symbolic link"
 fi
@@ -1143,7 +1149,7 @@ ok "a skill that moves to another plugin is called a move, with its skillPath be
 
 # 42. A consumer without the ruleset of the setup is held.
 touch "$work/no-rules"
-build="$work/build-d" central --dry-run --log-names || { show; fail "a consumer without the ruleset failed the run"; }
+release_tag=v1.3.0 build="$work/build-d" central --dry-run --log-names || { show; fail "a consumer without the ruleset failed the run"; }
 rm "$work/no-rules"
 grep -q "^test/consumer: held" "$work/run.log" || { show; fail "a consumer without the ruleset was not held"; }
 grep -q "no rule that needs an approval of the last push" "$work/run.log" || { show; fail "no reason for the hold"; }
@@ -1193,7 +1199,7 @@ for lock in '--eval=require("fs").writeFileSync(process.env.FAKE_WORK+"/pwned","
   printf '%s' "$lock" >"$work/evil-lock"
   rm -f "$work/pwned"
   status=0
-  build="$work/build-d" central --dry-run --log-names || status=$?
+  release_tag=v1.3.0 build="$work/build-d" central --dry-run --log-names || status=$?
   [[ ! -e $work/pwned ]] || fail "a consumer lock ran code in the job with the key: $lock"
   ((status == 0)) || { show; fail "a lock that reads as a node option failed the run: $lock"; }
   grep -q "^test/evil: needs-setup (skills-lock.json is not a valid lock)" "$work/run.log" || { show; fail "the repository with the lock $lock was not reported"; }
@@ -1206,7 +1212,7 @@ node -e '
   lock.skills["other-skill"].note = "x".repeat(1200 * 1024);
   fs.writeFileSync(process.argv[2], JSON.stringify(lock, null, 2) + "\n");
 ' -- skills-lock.json "$work/consumer-lock"
-build="$work/build-d" central --dry-run || { show; fail "a consumer with a lock over 1 MiB failed the run"; }
+release_tag=v1.3.0 build="$work/build-d" central --dry-run || { show; fail "a consumer with a lock over 1 MiB failed the run"; }
 grep -q "^consumer 1: " "$work/run.log" || { show; fail "a consumer with a lock over 1 MiB was skipped"; }
 rm "$work/consumer-lock"
 ok "a consumer lock never reaches node as an argument: an option lock runs nothing and is reported, and a lock over 1 MiB works"
@@ -1262,5 +1268,89 @@ git switch -q main
 if sh "$here/scripts/update-skills.sh" --bump-pin >"$work/run.log" 2>&1; then fail "update-skills.sh still takes --bump-pin"; fi
 [[ ! -e $here/scripts/bump-action-pin.mjs && ! -e $here/scripts/lib/pin.mjs ]] || fail "the pin bump scripts are still there"
 ok "a consumer without the link of a skill needs setup, and no script moves the pin of the action"
+
+# 50. resolve-release.sh: the newest tag vX.Y.Z on main that is at least 3
+# days old, from the later of the release time and the tagger date. With a
+# fake gh: v1.4.0 is a lightweight tag with no release (no time to check),
+# v1.3.0 was released 1 day ago, v1.2.1 is not on main, v1.2.0 has a release
+# of 5 days ago but a tagger date of 2 days ago, and v1.1.0 was released 5
+# days ago. So the release is v1.1.0.
+rr=$work/rr && mkdir -p "$rr/bin" "$rr/api"
+cat >"$rr/bin/gh" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == api ]] || exit 1
+shift
+jq_expr= path=
+while (($#)); do
+  case $1 in
+    --jq) jq_expr=$2; shift 2 ;;
+    --paginate) shift ;;
+    *) path=$1; shift ;;
+  esac
+done
+case $path in
+  repos/*/git/ref/heads/main) file=main ;;
+  repos/*/releases\?*) file=releases ;;
+  repos/*/git/matching-refs/tags/v) file=tags ;;
+  repos/*/git/ref/tags/*) file=ref-${path##*/} ;;
+  repos/*/git/tags/*) file=tag-${path##*/} ;;
+  repos/*/compare/*) c=${path##*/}; file=compare-${c%%...*} ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+[[ -f $RR/api/$file.json ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+if [[ -n $jq_expr ]]; then jq -r "$jq_expr" "$RR/api/$file.json"; else cat "$RR/api/$file.json"; fi
+SH
+chmod +x "$rr/bin/gh"
+sha() { printf '%040d' "$1"; }
+now=$(node -p 'Date.parse("2026-12-21T00:00:00Z") / 1000')
+ago() { node -p 'new Date(Date.parse("2026-12-21T00:00:00Z") - Number(process.argv[1]) * 86400000).toISOString().replace(/\.000Z$/, "Z")' -- "$1"; }
+echo "{\"object\":{\"sha\":\"$(sha 9)\"}}" >"$rr/api/main.json"
+jq -n --arg a "$(ago 1)" --arg b "$(ago 10)" --arg c "$(ago 5)" --arg d "$(ago 5)" --arg e "$(ago 0.5)" '[
+  {tag_name: "v1.3.0", published_at: $a, draft: false, prerelease: false},
+  {tag_name: "v1.2.1", published_at: $b, draft: false, prerelease: false},
+  {tag_name: "v1.2.0", published_at: $c, draft: false, prerelease: false},
+  {tag_name: "v1.1.0", published_at: $d, draft: false, prerelease: false},
+  {tag_name: "v1.5.0", published_at: $b, draft: false, prerelease: true}]' >"$rr/api/releases.json"
+jq -n --arg t13 "$(sha 13)" --arg c121 "$(sha 121)" --arg t12 "$(sha 12)" --arg c11 "$(sha 11)" --arg c14 "$(sha 14)" --arg c15 "$(sha 15)" '[
+  {ref: "refs/tags/v1.1.0", object: {type: "commit", sha: $c11}},
+  {ref: "refs/tags/v1.2.0", object: {type: "tag", sha: $t12}},
+  {ref: "refs/tags/v1.2.1", object: {type: "commit", sha: $c121}},
+  {ref: "refs/tags/v1.3.0", object: {type: "tag", sha: $t13}},
+  {ref: "refs/tags/v1.4.0", object: {type: "commit", sha: $c14}},
+  {ref: "refs/tags/v1.5.0", object: {type: "commit", sha: $c15}},
+  {ref: "refs/tags/v1.6.0-rc.1", object: {type: "commit", sha: $c15}}]' >"$rr/api/tags.json"
+jq -n --arg c "$(sha 120)" --arg d "$(ago 2)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 12).json"
+jq -n --arg c "$(sha 130)" --arg d "$(ago 9)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 13).json"
+for c in 11 120 130 14 15; do echo '{"status":"ahead"}' >"$rr/api/compare-$(sha "$c").json"; done
+echo '{"status":"diverged"}' >"$rr/api/compare-$(sha 121).json"
+echo "{\"ref\":\"refs/tags/v1.1.0\",\"object\":{\"type\":\"commit\",\"sha\":\"$(sha 11)\"}}" >"$rr/api/ref-v1.1.0.json"
+resolve() { PATH="$rr/bin:$PATH" RR=$rr bash "$here/scripts/resolve-release.sh" --source "$source" --now "$now" "$@" 2>"$rr/err"; }
+out=$(resolve) || { cat "$rr/err" >&2; fail "resolve-release.sh found no release"; }
+[[ $out == "tag=v1.1.0"$'\n'"commit=$(sha 11)"$'\n'"released=$(ago 5)"$'\n'"main=$(sha 9)" ]] || { echo "$out" >&2; fail "resolve-release.sh picked the wrong release"; }
+for why in "skip v1.4.0: no GitHub release and no tagger date" "skip v1.3.0: released $(ago 1), less than 3 days ago" \
+  "skip v1.2.1: its commit is not on main (diverged)" "skip v1.2.0: released $(ago 2), less than 3 days ago"; do
+  grep -qF "$why" "$rr/err" || { cat "$rr/err" >&2; fail "resolve-release.sh did not say: $why"; }
+done
+grep -qF "skip v1.5.0: no GitHub release" "$rr/err" || fail "a tag with only a pre-release counted as a release"
+grep -q "v1.6.0" "$rr/err" && fail "a tag that is not vX.Y.Z was read"
+[[ $(resolve --min-age-days 1 | head -1) == tag=v1.3.0 ]] || fail "with one day, v1.3.0 (tagger date 9 days ago, release 1 day ago) is not the release"
+resolve --check v1.1.0 "$(sha 11)" >/dev/null || { cat "$rr/err" >&2; fail "the check of a good release failed"; }
+if resolve --check v1.1.0 "$(sha 12)" >/dev/null; then fail "the check took a tag that names another commit"; fi
+if resolve --check v1.1.0 "$(sha 11)" --min-age-days 6 >/dev/null; then fail "the check took a release that is too young"; fi
+echo '{"status":"behind"}' >"$rr/api/compare-$(sha 11).json"
+if resolve >/dev/null; then fail "resolve-release.sh took a tag that is not on main"; fi
+grep -q "has no release vX.Y.Z on main that is at least 3 days old" "$rr/err" || { cat "$rr/err" >&2; fail "no message when no release is old enough"; }
+if bash "$here/scripts/resolve-release.sh" --source "$source" --check v1.1.0 main >/dev/null 2>&1; then fail "--check took a commit that is not a SHA"; fi
+ok "resolve-release.sh picks the newest release on main that is 3 days old, from the stricter time, and checks it again"
+
+# 51. update-consumers.sh and publish-update.sh stop when the source checkout
+# is not at the commit of the release that they name.
+if central --dry-run --release v1.1.0; then fail "update-consumers.sh took a source checkout at another commit than the release"; fi
+grep -q "not at the commit of the release v1.1.0" "$work/run.log" || { show; fail "no message about the release commit"; }
+if release_tag=v1.3.0 central --dry-run; then fail "update-consumers.sh took a build of another commit than the release"; fi
+if PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src" \
+  --release v1.1.0 --dry-run >"$work/run.log" 2>&1; then fail "publish-update.sh took a source at another commit than the release"; fi
+grep -q "the source is not at the commit of the release v1.1.0" "$work/run.log" || { show; fail "no message about the release of publish-update.sh"; }
+ok "the bot stops when the source is not at the commit of the release it names"
 
 echo "$pass checks passed."

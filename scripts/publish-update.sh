@@ -13,7 +13,7 @@
 #    values that it makes again from the base and SOURCE_DIR. Then the lock
 #    check runs, local and against SOURCE_DIR.
 # 3. The script writes the commit message, the title and the body itself,
-#    from the checked lock diff and the source commit. It reads no text from
+#    from the checked lock diff, the release tag and the source commit. It reads no text from
 #    the build. The body says only what this run did: where the skills CLI
 #    ran (--same-job when it ran in this job, as in update-pr.sh), which
 #    checks ran, a skill that moved to another plugin (skillPath), and a
@@ -28,8 +28,10 @@
 #    for the same update without a merge, the bot does not open it again.
 #
 # Usage: bash publish-update.sh --repo OWNER/NAME --source OWNER/REPO
-#          --source-dir DIR --build DIR [--branch NAME]
+#          --source-dir DIR --build DIR [--release vX.Y.Z] [--branch NAME]
 #          [--same-job] [--require-review] [--dry-run] [--outcome FILE]
+# --release names the release tag of SOURCE whose commit SOURCE_DIR is at.
+# The script stops when the tag in SOURCE_DIR names another commit.
 # --outcome writes one word: opened, updated, current, closed, none, held,
 # declined, manual.
 # --require-review holds the repository (outcome held, no change) unless the
@@ -46,7 +48,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 export bot_name_of_script=publish-update
 # shellcheck source=scripts/lib/bot-pr.sh
 . "$here/scripts/lib/bot-pr.sh"
-repo='' source='' source_dir='' build='' outcome_file=''
+repo='' source='' source_dir='' build='' outcome_file='' release=''
 branch=agent-skills/update
 same_job=false
 require_review=false
@@ -57,6 +59,7 @@ while (($#)); do
     --source) source=$2; shift 2 ;;
     --source-dir) source_dir=$2; shift 2 ;;
     --build) build=$2; shift 2 ;;
+    --release) release=$2; shift 2 ;;
     --branch) branch=$2; shift 2 ;;
     --same-job) same_job=true; shift ;;
     --require-review) require_review=true; shift ;;
@@ -65,13 +68,18 @@ while (($#)); do
     *) echo "publish-update: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ $source =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -d $source_dir && -f $build/build.json ]] ||
-  { echo "publish-update: give --repo, --source OWNER/REPO, --source-dir DIR and --build DIR" >&2; exit 2; }
+[[ $source =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -d $source_dir && -f $build/build.json &&
+  (-z $release || $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$) ]] ||
+  { echo "publish-update: give --repo, --source OWNER/REPO, --source-dir DIR, --build DIR and --release vX.Y.Z or none" >&2; exit 2; }
 source_dir=$(cd "$source_dir" && pwd)
 build=$(cd "$build" && pwd)
 die() { bot_die "$@"; }
 bot_init "$repo" "$branch" "$dry_run"
 source_commit=$(git -C "$source_dir" rev-parse HEAD) || die "cannot read the commit of the source"
+if [[ -n $release ]]; then
+  [[ $(git -C "$source_dir" rev-parse --verify -q "refs/tags/$release^{commit}") == "$source_commit" ]] ||
+    die "the source is not at the commit of the release $release"
+fi
 
 work=$(mktemp -d)
 cleanup() {
@@ -184,26 +192,34 @@ if bot_declined "$key"; then
 fi
 name=$(basename "$source")
 short=${source_commit:0:12}
+# Where the skills come from: the release tag and its commit.
+if [[ -n $release ]]; then
+  at="release $release (commit $short)"
+  at_md="release [\`$release\`](https://github.com/$source/releases/tag/$release) (commit [\`$short\`](https://github.com/$source/commit/$source_commit))"
+else
+  at="commit $short"
+  at_md="commit [\`$short\`](https://github.com/$source/commit/$source_commit)"
+fi
 wrap() { fold -s -w 72 <<<"$1" | sed 's/ *$//'; }
 if [[ -s $work/table ]]; then
   title="chore: update the agent skills from $name"
   printf '%s\n\n%s\n\n%s\n' "$title" \
-    "$(wrap "Update these skills to commit $short of $source. The values are the first 12 characters of computedHash in skills-lock.json.")" \
+    "$(wrap "Update these skills to $at of $source. The values are the first 12 characters of computedHash in skills-lock.json.")" \
     "$(awk '{ printf "- %s: %s to %s\n", $1, $2, $3 }' "$work/table")" >"$work/message"
 elif [[ -s $work/moves ]]; then
   title="chore: move the agent skills from $name"
   printf '%s\n\n%s\n\n%s\n' "$title" \
-    "$(wrap "Update skillPath in skills-lock.json to commit $short of $source, where these skills are in another plugin. Their files did not change.")" \
+    "$(wrap "Update skillPath in skills-lock.json to $at of $source, where these skills are in another plugin. Their files did not change.")" \
     "$(awk '{ printf "- %s: %s to %s\n", $1, $2, $3 }' "$work/moves")" >"$work/message"
 else
   title="chore: repair the agent skills from $name"
   printf '%s\n\n%s\n' "$title" \
-    "$(wrap "Make the files of the skills from $source in .agents/skills match commit $short of the source and skills-lock.json again.")" >"$work/message"
+    "$(wrap "Make the files of the skills from $source in .agents/skills match $at of the source and skills-lock.json again.")" >"$work/message"
 fi
 {
   echo "### Description"
   if [[ -s $work/table ]]; then
-    echo "Update the agent skills from \`$source\` to commit [\`$short\`](https://github.com/$source/commit/$source_commit)."
+    echo "Update the agent skills from \`$source\` to $at_md."
     echo
     echo "| Skill | Hash before | Hash after |"
     echo "| --- | --- | --- |"
@@ -211,15 +227,19 @@ fi
     echo
     echo "A hash is the first 12 characters of \`computedHash\` in \`skills-lock.json\`. A skill marked removed is no longer in the source: the update removes its folder in \`.agents/skills\` and its lock entry."
   elif [[ $title == "chore: repair"* ]]; then
-    echo "Make the files of the skills from \`$source\` in \`.agents/skills\` match commit \`$short\` and \`skills-lock.json\` again."
+    echo "Make the files of the skills from \`$source\` in \`.agents/skills\` match $at_md and \`skills-lock.json\` again."
   fi
   if [[ -s $work/moves ]]; then
     echo
-    echo "These skills are in another plugin of \`$source\` at commit \`$short\`, so their \`skillPath\` in \`skills-lock.json\` changes:"
+    echo "These skills are in another plugin of \`$source\` at $at_md, so their \`skillPath\` in \`skills-lock.json\` changes:"
     echo
     echo "| Skill | skillPath before | skillPath after |"
     echo "| --- | --- | --- |"
     awk '{ printf "| `%s` | `%s` | `%s` |\n", $1, $2, $3 }' "$work/moves"
+  fi
+  if [[ -n $release ]]; then
+    echo
+    echo "The skills come from the release tag \`$release\`, not from the head of \`main\`."
   fi
   echo
   echo "The bot makes this branch again from the default branch at each run. If a person pushes to the branch, or opens another pull request on it, the bot leaves the branch alone. To give the branch back to the bot, close the pull request and delete the branch. To decline this update, close the pull request and keep the branch: the bot opens a new one only for another update, or after a person deletes the branch."

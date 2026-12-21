@@ -21,7 +21,8 @@ inputs:
     default: "off"
   update:
     description: >-
-      Update the skills of the source to its main branch, and open or refresh one pull
+      Update the skills of the source to its newest release vX.Y.Z on main that is at
+      least 3 days old (never the head of main), and open or refresh one pull
       request on the branch agent-skills/update. Do not combine it with upstream. The
       skills CLI runs in the same job as the token, so give a token for this repository only.
     default: "false"
