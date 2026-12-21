@@ -2,7 +2,10 @@
 // Bump the modern-web-guidance and chrome-extensions skills to a newer
 // release of GoogleChrome/modern-web-guidance, after static checks of its npm
 // package. The script never runs the package: it reads npm metadata, the
-// provenance attestation and the files in the tarball.
+// provenance attestation and the files in the tarball. It writes only
+// upstream/sources.json, README.md and the two plugin folders of --root, and
+// first checks that each is a regular file or a real folder with no symbolic
+// link on the way (lib/safe-paths.mjs), so that no write leaves the clone.
 //
 // 1. Pick the release: the highest vX.Y.Z tag upstream whose npm version is
 //    at least --cooldown days old (default and minimum 14, the org rule).
@@ -14,11 +17,16 @@
 // 2. Gates. Each must pass:
 //    - npm view: no dependencies of any kind and no scripts
 //    - the tarball has the sha512 that npm gives as dist.integrity
-//    - npm audit signatures verifies the registry signature and the
-//      attestation, in a scratch project that installs with --ignore-scripts
-//    - the SLSA provenance names the tarball digest, the repository
-//      GoogleChrome/modern-web-guidance-src and .github/workflows/publish.yml,
-//      and the signing certificate names the same workflow
+//    - npm audit signatures --json verifies the registry signature and the
+//      attestation, in a scratch project that installs with --ignore-scripts:
+//      no invalid and no missing signature
+//    - provenance: gh attestation verify checks the SLSA bundle of the
+//      registry against the packed tarball (sha512), the source repository
+//      GoogleChrome/modern-web-guidance-src and the signer workflow
+//      .github/workflows/publish.yml. The policy (lib/release-age.mjs
+//      provenanceProblems) reads only what that verifier printed: one
+//      subject, with the name of the package and the sha512 of the packed
+//      tarball, and the workflow in the statement and in the certificate
 //    - skill-version.txt in the tarball equals --skill-version in SKILL.md
 //    - upstream has no NOTICE file at the root or in the two skill folders
 //    - shipped content: the bump copies the files of the two skills and the
@@ -51,24 +59,35 @@
 //   of step 3, with no other gate, no report and no npm command. It reads
 //   the npm registry with fetch. The tag of the version must still name
 //   --commit, and npm must still give --integrity: the values that the
-//   prepare job checked. It also downloads the tarball (fetch, sha512 must be
+//   gates job checked. It also downloads the tarball (fetch, sha512 must be
 //   --integrity), and checks the shipped content and the commit age as
-//   above. The publish job, which has the App key, runs it after the prepare
+//   above. The publish job, which has the App key, runs it after the gates
 //   job ran the gates.
 // Both modes need the shape that the bump knows: both sources from
-// GoogleChrome/modern-web-guidance at skills/NAME, the licence /LICENSE, the
-// transform "modern-web-guidance" and no patches. sources.json comes from a
+// GoogleChrome/modern-web-guidance at skills/NAME, in the plugin NAME, the
+// licence /LICENSE, the transform "modern-web-guidance" and no patches. sources.json comes from a
 // clone of main, so the bump checks it.
 // Exit status: 0 when done or when there is nothing to bump (then --out has
 // no files), 1 when a gate fails or on an error, 2 on bad usage.
 
 import { execFileSync } from "node:child_process";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MIN_AGE_DAYS, commitAgeProblems, compareVersions as compare, metadataProblems, pickVersion, preparedProblems, shippedProblems } from "./lib/release-age.mjs";
+import {
+  MIN_AGE_DAYS,
+  commitAgeProblems,
+  compareVersions as compare,
+  metadataProblems,
+  npmAuditProblems,
+  pickVersion,
+  preparedProblems,
+  provenanceProblems,
+  shippedProblems,
+} from "./lib/release-age.mjs";
+import { checkDestination } from "./lib/safe-paths.mjs";
 import { readTgz } from "./lib/tarball.mjs";
 
 const codeRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -112,6 +131,24 @@ const work = mkdtempSync(join(tmpdir(), "bump-mwg-"));
 process.on("exit", () => rmSync(work, { recursive: true, force: true }));
 
 const sourcesPath = join(root, "upstream", "sources.json");
+// Each path that the bump writes, before any read or write: a regular file
+// or a real folder in --root, with no symbolic link on the way. The plugin
+// folders are exact: plugins/NAME/skills/NAME of the two skills.
+const destinations = [
+  ["upstream/sources.json", "file"],
+  ["README.md", "file"],
+  [`plugins/${pkg}/skills/${pkg}`, "dir"],
+  ["plugins/chrome-extensions/skills/chrome-extensions", "dir"],
+];
+const checkDestinations = () => {
+  for (const [rel, kind] of destinations) checkDestination(root, rel, kind);
+};
+try {
+  checkDestination(root, "upstream/sources.json", "file");
+} catch (error) {
+  console.error(`bump-mwg: ${error.message}`);
+  process.exit(1);
+}
 const sources = JSON.parse(readFileSync(sourcesPath, "utf-8"));
 const mwg = sources[pkg];
 const ext = sources["chrome-extensions"];
@@ -122,6 +159,7 @@ for (const [name, src] of [[pkg, mwg], ["chrome-extensions", ext]]) {
   if (!src || typeof src !== "object") problems.push("no entry");
   else {
     if (src.repo !== repo) problems.push(`repo ${JSON.stringify(src.repo)}`);
+    if (src.plugin !== name) problems.push(`plugin ${JSON.stringify(src.plugin)}`);
     if (src.path !== `skills/${name}`) problems.push(`path ${JSON.stringify(src.path)}`);
     if (src.licence !== "/LICENSE") problems.push(`licence ${JSON.stringify(src.licence)}`);
     if (src.transform !== "modern-web-guidance") problems.push(`transform ${JSON.stringify(src.transform)}`);
@@ -129,9 +167,15 @@ for (const [name, src] of [[pkg, mwg], ["chrome-extensions", ext]]) {
     if (!Array.isArray(src.files)) problems.push("files");
   }
   if (problems.length) {
-    console.error(`bump-mwg: upstream/sources.json: ${name} has an unexpected ${problems.join(", ")}. The bump knows only the transform "modern-web-guidance", no patches and the folder skills/${name}.`);
+    console.error(`bump-mwg: upstream/sources.json: ${name} has an unexpected ${problems.join(", ")}. The bump knows only the plugin ${name}, the transform "modern-web-guidance", no patches and the folder skills/${name}.`);
     process.exit(1);
   }
+}
+try {
+  checkDestinations();
+} catch (error) {
+  console.error(`bump-mwg: ${error.message}`);
+  process.exit(1);
 }
 if (!/^\d+\.\d+\.\d+$/.test(mwg.npm?.version ?? "")) {
   console.error("bump-mwg: upstream/sources.json has no npm version for modern-web-guidance");
@@ -212,6 +256,7 @@ function shippedContentProblems(tarball) {
 // 3. The change. The integrity is the npm value: the gate compared it with
 // the tarball, and --apply-only reads it from the registry.
 function applyChange(integrity, wanted, paths) {
+  checkDestinations();
   const old = { version: current, commit: mwg.commit, integrity: mwg.npm.integrity, skillVersion: /--skill-version (\S+)/.exec(readFileSync(join(root, "plugins", pkg, "skills", pkg, "SKILL.md"), "utf-8"))?.[1] };
   // README values. Each must be found, so a reworded README fails here.
   const readmePath = join(root, "README.md");
@@ -235,6 +280,7 @@ function applyChange(integrity, wanted, paths) {
   const extRemoved = ext.files.filter((f) => !extFiles.includes(f));
   sources[pkg] = { ...mwg, release: `v${version}`, npm: { ...mwg.npm, version, integrity, published: times[version] } };
   sources["chrome-extensions"] = { ...ext, release: `v${version}`, files: extFiles };
+  checkDestinations();
   writeFileSync(sourcesPath, `${JSON.stringify(sources, null, 2)}\n`);
   writeFileSync(readmePath, readme);
   for (const name of [pkg, "chrome-extensions"]) {
@@ -256,7 +302,7 @@ if (opt.applyOnly) {
   if (problems.length) throw new Error(`the npm metadata of ${version} ${problems.join(" and ")}`);
   const integrity = meta.dist?.integrity;
   if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(integrity ?? "")) throw new Error(`npm gives no sha512 integrity for ${version}`);
-  // The values that the gates of the prepare job checked must not have changed.
+  // The values that the gates job checked must not have changed.
   const changed = preparedProblems({ version, tagCommit: commit, integrity, preparedCommit: opt.commit, preparedIntegrity: opt.integrity });
   if (changed.length) throw new Error(changed.join(", and "));
   // What ships: the commit must be old enough, and each shipped file must be
@@ -266,7 +312,7 @@ if (opt.applyOnly) {
   const url = meta.dist?.tarball ?? "";
   if (!url.startsWith(`https://registry.npmjs.org/${pkg}/-/`)) throw new Error(`npm gives the tarball URL ${url}`);
   const tarball = Buffer.from(await (await fetch(url)).arrayBuffer());
-  if (`sha512-${createHash("sha512").update(tarball).digest("base64")}` !== opt.integrity) throw new Error("the tarball does not have the integrity that the prepare job checked");
+  if (`sha512-${createHash("sha512").update(tarball).digest("base64")}` !== opt.integrity) throw new Error("the tarball does not have the integrity that the gates job checked");
   const shipped = shippedContentProblems(tarball);
   if (shipped.length) throw new Error(`the shipped content is not the checked npm package: ${shipped.join("; ")}`);
   const wanted = upstreamSkillVersion();
@@ -296,38 +342,41 @@ const project = join(work, "audit");
 mkdirSync(project);
 writeFileSync(join(project, "package.json"), '{"name":"audit","version":"0.0.0","private":true}\n');
 run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", `${pkg}@${version}`], { cwd: project });
+// The registry signature and the attestation, as npm verified them. The
+// JSON lists each package with an invalid or missing signature.
 let audit;
 try {
-  audit = { ok: true, out: run("npm", ["audit", "signatures"], { cwd: project }) };
+  audit = { ok: true, out: run("npm", ["audit", "signatures", "--json"], { cwd: project }) };
 } catch (error) {
-  audit = { ok: false, out: `${error.stdout}${error.stderr}` };
+  audit = { ok: false, out: `${error.stdout ?? ""}${error.stderr ?? ""}` };
 }
-const verified = /1 package has a verified attestation/.test(audit.out) && /1 package has a verified registry signature/.test(audit.out);
-gate("npm audit signatures", audit.ok && verified, audit.ok && verified ? "registry signature and attestation verified" : audit.out.trim().split("\n").join(" "));
+const auditProblems = npmAuditProblems(audit.ok, audit.out);
+gate("npm audit signatures", auditProblems.length === 0, auditProblems.length ? auditProblems.join("; ") : "no invalid and no missing signature");
 
-const attestations = await (await fetch(meta.dist?.attestations?.url ?? "https://registry.npmjs.org/-/npm/v1/attestations/none")).json().catch(() => ({}));
-const slsa = (attestations.attestations ?? []).find((a) => a.predicateType === "https://slsa.dev/provenance/v1");
-let provenance = "no SLSA provenance";
-let provenanceOk = false;
-if (slsa) {
-  const statement = JSON.parse(Buffer.from(slsa.bundle.dsseEnvelope.payload, "base64").toString("utf-8"));
-  const subject = statement.subject?.[0];
-  const digest = Buffer.from(integrity.slice(7), "base64").toString("hex");
-  const flow = statement.predicate?.buildDefinition?.externalParameters?.workflow ?? {};
-  const material = slsa.bundle.verificationMaterial ?? {};
-  const raw = material.certificate?.rawBytes ?? material.x509CertificateChain?.certificates?.[0]?.rawBytes;
-  const san = raw ? new X509Certificate(Buffer.from(raw, "base64")).subjectAltName ?? "" : "";
-  const wantSan = `URI:${srcRepo}/${workflow}@`;
-  const problems = [];
-  if (subject?.name !== `pkg:npm/${pkg}@${version}`) problems.push(`subject ${subject?.name}`);
-  if (subject?.digest?.sha512 !== digest) problems.push("subject digest is not the tarball");
-  if (flow.repository !== srcRepo) problems.push(`repository ${flow.repository}`);
-  if (flow.path !== workflow) problems.push(`workflow ${flow.path}`);
-  if (!san.startsWith(wantSan)) problems.push(`certificate ${san || "missing"}`);
-  provenanceOk = problems.length === 0;
-  provenance = provenanceOk ? `${flow.repository} ${flow.path} ${flow.ref}` : problems.join(", ");
+// The SLSA provenance. gh attestation verify checks the bundle of the
+// registry against the packed tarball: the signature, the certificate, the
+// transparency log, the subject digest (sha512), the source repository and
+// the signer workflow. The policy reads only what it printed.
+const tarballDigest = createHash("sha512").update(readFileSync(next.tgz)).digest("hex");
+let provenanceResult;
+try {
+  const attestations = await (await fetch(meta.dist?.attestations?.url ?? "https://registry.npmjs.org/-/npm/v1/attestations/none")).json();
+  const slsa = (attestations.attestations ?? []).filter((a) => a.predicateType === "https://slsa.dev/provenance/v1");
+  if (slsa.length !== 1) throw new Error(`${slsa.length} SLSA provenance bundles, not 1`);
+  const bundle = join(work, "provenance.json");
+  writeFileSync(bundle, JSON.stringify(slsa[0].bundle));
+  const out = run("gh", [
+    "attestation", "verify", next.tgz, "--bundle", bundle, "--digest-alg", "sha512",
+    "--repo", srcRepo.replace("https://github.com/", ""),
+    "--signer-workflow", `${srcRepo.replace("https://github.com/", "")}/${workflow}`,
+    "--predicate-type", "https://slsa.dev/provenance/v1", "--format", "json",
+  ], { env: { ...process.env, GH_PROMPT_DISABLED: "1" } });
+  const problems = provenanceProblems(JSON.parse(out), { name: `pkg:npm/${pkg}@${version}`, digest: tarballDigest, repository: srcRepo, workflow });
+  provenanceResult = problems.length ? { ok: false, detail: problems.join(", ") } : { ok: true, detail: `${srcRepo} ${workflow}, verified by gh attestation verify` };
+} catch (error) {
+  provenanceResult = { ok: false, detail: `${error.message} ${error.stderr ?? ""}`.trim().split("\n").join(" ") };
 }
-gate("provenance", provenanceOk, provenance);
+gate("provenance", provenanceResult.ok, provenanceResult.detail);
 
 const wanted = upstreamSkillVersion();
 const shipped = readFileSync(join(next.files, "skills", "modern-web-guidance", "skill-version.txt"), "utf-8").trim();
@@ -401,7 +450,7 @@ const report = [
 ].join("\n");
 
 // The gate table and the report go to the log and the job summary of the
-// prepare job. They are public data of the npm package.
+// gates job. They are public data of the npm package.
 console.log(`\n${gateTable}\n\nThe skill version is \`${wanted}\`. chrome-extensions files: ${extAdded.length} added${extAdded.length ? ` (${extAdded.join(", ")})` : ""}, ${extRemoved.length} removed${extRemoved.length ? ` (${extRemoved.join(", ")})` : ""}.\n`);
 if (opt.out) {
   mkdirSync(opt.out, { recursive: true });

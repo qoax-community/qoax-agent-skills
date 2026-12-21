@@ -11,6 +11,11 @@
 //   node scripts/sync-upstream.mjs verify           Build each skill again at its pinned commit
 //                                                   and compare the result with plugins/.
 //
+// pull writes only plugins/PLUGIN/skills/NAME and upstream/sources.json of
+// the root. Before a write, each folder on the way must be a real folder and
+// sources.json a regular file (lib/safe-paths.mjs): no write follows a
+// symbolic link out of the root.
+//
 // pull and verify use the same build step: fetch the upstream commit, copy the
 // listed files and the licence into a scratch folder, then apply the patches.
 // A source with "transform": NAME then runs upstream/transforms/NAME.mjs on
@@ -60,12 +65,21 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkDestination } from "./lib/safe-paths.mjs";
 
 const codeRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const argv = process.argv.slice(2);
 // Resolved, so that git apply in a scratch folder finds the patches.
 const repoRoot = resolve(argv[0] === "--root" && argv[1] ? argv.splice(0, 2)[1] : codeRoot);
 const sourcesPath = join(repoRoot, "upstream", "sources.json");
+// sources.json and each plugin folder that pull writes must be in the clone:
+// a regular file and real folders, with no symbolic link on the way.
+try {
+  checkDestination(repoRoot, "upstream/sources.json", "file");
+} catch (error) {
+  console.error(`sync-upstream: ${error.message}`);
+  process.exit(1);
+}
 const sources = JSON.parse(readFileSync(sourcesPath, "utf-8"));
 const base = process.env.UPSTREAM_GIT_BASE ?? "https://github.com/";
 
@@ -256,9 +270,13 @@ function check() {
 async function pull(name, ref = "HEAD") {
   const src = Object.hasOwn(sources, name) ? sources[name] : null;
   if (!src) throw new Error(`no source named ${name} in upstream/sources.json`);
+  const dest = `plugins/${src.plugin}/skills/${name}`;
+  checkDestination(repoRoot, dest, "dir");
   const { dir, out, commit, tree, dropped } = await build(name, src, ref);
   try {
-    const to = join(repoRoot, "plugins", src.plugin, "skills", name);
+    const to = join(repoRoot, dest);
+    checkDestination(repoRoot, dest, "dir");
+    checkDestination(repoRoot, "upstream/sources.json", "file");
     rmSync(to, { recursive: true, force: true });
     for (const file of listFiles(out)) copyFile(join(out, file), join(to, file));
     sources[name] = { ...src, commit, tree };

@@ -1501,6 +1501,98 @@ done
 grep -lq "from and to:" "$work"/messages/* || fail "the message of the move was not checked"
 ok "each of the $count commit messages of the bot passes the commit-msg hook"
 
+# 57. sync-upstream.mjs and bump-mwg.mjs write only into the clone: a
+# destination or a folder on the way that is a symbolic link stops them
+# before any write, and the plugin folders of the bump are exact.
+sync_sources '{"plugin":"p","repo":"o/r","path":"skills/good","commit":"","tree":"","files":["SKILL.md"],"licence":"/LICENSE","patches":[]}'
+mkdir -p "$work/outside-plugin"
+ln -s "$work/outside-plugin" "$work/sync/plugins/p"
+if UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root "$work/sync" pull x >"$work/run.log" 2>&1; then
+  fail "sync-upstream.mjs wrote through a plugin folder that is a symbolic link"
+fi
+grep -q "plugins/p: is a symbolic link" "$work/run.log" || { show; fail "no message about the plugin link"; }
+[[ -z $(ls -A "$work/outside-plugin") ]] || fail "sync-upstream.mjs wrote outside the root"
+rm "$work/sync/plugins/p"
+cp "$work/sync/upstream/sources.json" "$work/sources-before.json"
+mv "$work/sync/upstream" "$work/outside-upstream"
+ln -s "$work/outside-upstream" "$work/sync/upstream"
+if UPSTREAM_GIT_BASE="file://$work/up/" node "$here/scripts/sync-upstream.mjs" --root "$work/sync" pull x >"$work/run.log" 2>&1; then
+  fail "sync-upstream.mjs wrote sources.json through a folder that is a symbolic link"
+fi
+grep -q "upstream: is a symbolic link" "$work/run.log" || { show; fail "no message about the upstream link"; }
+cmp -s "$work/sources-before.json" "$work/outside-upstream/sources.json" || fail "sync-upstream.mjs changed a file outside the root"
+rm "$work/sync/upstream" && mv "$work/outside-upstream" "$work/sync/upstream"
+m=$work/mwg-dest
+mwg_root() {
+  rm -rf "$m" && mkdir -p "$m/plugins"
+  cp -R "$here/upstream" "$here/README.md" "$m/"
+  cp -R "$here/plugins/modern-web-guidance" "$here/plugins/chrome-extensions" "$m/plugins/"
+}
+mwg_refuse() { # $1 = case, $2 = message
+  if node "$here/scripts/bump-mwg.mjs" --root "$m" --check-only >"$work/run.log" 2>&1; then fail "bump-mwg.mjs took $1"; fi
+  grep -qF "$2" "$work/run.log" || { show; fail "no message '$2' for $1"; }
+}
+printf 'outside\n' >"$work/outside-readme"
+mwg_root && rm "$m/README.md" && ln -s "$work/outside-readme" "$m/README.md"
+mwg_refuse "README.md as a symbolic link" "README.md: is a symbolic link"
+mwg_root && mv "$m/plugins/modern-web-guidance" "$work/outside-mwg" && ln -s "$work/outside-mwg" "$m/plugins/modern-web-guidance"
+mwg_refuse "a plugin folder as a symbolic link" "plugins/modern-web-guidance: is a symbolic link"
+rm -rf "$work/outside-mwg"
+mwg_root && mv "$m/upstream" "$work/outside-up2" && ln -s "$work/outside-up2" "$m/upstream"
+mwg_refuse "upstream/ as a symbolic link" "upstream: is a symbolic link"
+rm -rf "$work/outside-up2"
+mwg_root
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node -e '
+  const fs = require("fs"); const p = process.argv[1]; const s = JSON.parse(fs.readFileSync(p, "utf-8"));
+  s["chrome-extensions"].plugin = "qoax-agent-skills";
+  fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");
+' -- "$m/upstream/sources.json"
+mwg_refuse "another plugin folder" "has an unexpected plugin"
+[[ $(cat "$work/outside-readme") == outside ]] || fail "bump-mwg.mjs changed a file outside the root"
+rm -rf "$m" "$work/outside-readme"
+ok "sync-upstream.mjs and bump-mwg.mjs refuse a destination through a symbolic link, and the bump needs the exact plugin folders"
+
+# 58. The gate policies of bump-mwg.mjs read only verified data: the JSON of
+# npm audit signatures, and what gh attestation verify printed after it
+# checked the bundle against the packed tarball. bump-mwg.mjs does not
+# decode an attestation itself.
+# shellcheck disable=SC2016 # JavaScript, not shell.
+node --input-type=module -e '
+  import { npmAuditProblems, provenanceProblems } from "'"$here"'/scripts/lib/release-age.mjs";
+  const repository = "https://github.com/GoogleChrome/modern-web-guidance-src", workflow = ".github/workflows/publish.yml";
+  const digest = "ab".repeat(64), name = "pkg:npm/modern-web-guidance@1.0.2";
+  const result = (edit = (r) => r) => [edit({ verificationResult: {
+    statement: { predicateType: "https://slsa.dev/provenance/v1", subject: [{ name, digest: { sha512: digest } }],
+      predicate: { buildDefinition: { externalParameters: { workflow: { repository, path: workflow, ref: "refs/heads/main" } } } } },
+    signature: { certificate: { sourceRepositoryURI: repository, subjectAlternativeName: `${repository}/${workflow}@refs/heads/main`,
+      buildSignerURI: `${repository}/${workflow}@refs/heads/main` } } } })];
+  const want = { name, digest, repository, workflow };
+  const expect = (label, results, bad) => {
+    const problems = provenanceProblems(results, want);
+    if (bad ? problems.length === 0 : problems.length !== 0) throw new Error(`${label}: ${JSON.stringify(problems)}`);
+  };
+  expect("the verified provenance", result(), false);
+  expect("another digest", result((r) => { r.verificationResult.statement.subject[0].digest.sha512 = "cd".repeat(64); return r; }), true);
+  expect("a second subject", result((r) => { r.verificationResult.statement.subject.push({ name, digest: { sha512: digest } }); return r; }), true);
+  expect("another version", result((r) => { r.verificationResult.statement.subject[0].name = "pkg:npm/modern-web-guidance@9.9.9"; return r; }), true);
+  expect("another workflow", result((r) => { r.verificationResult.statement.predicate.buildDefinition.externalParameters.workflow.path = ".github/workflows/x.yml"; return r; }), true);
+  expect("another signer", result((r) => { r.verificationResult.signature.certificate.subjectAlternativeName = "https://github.com/evil/repo/.github/workflows/publish.yml@refs/heads/main"; return r; }), true);
+  expect("no verified result", [], true);
+  expect("two verified results", [...result(), ...result()], true);
+  if (provenanceProblems(result(), { ...want, digest: "" }).length === 0) throw new Error("an empty tarball digest passed");
+  if (npmAuditProblems(true, JSON.stringify({ invalid: [], missing: [] })).length !== 0) throw new Error("a clean audit is a problem");
+  if (npmAuditProblems(true, JSON.stringify({ invalid: [{ name: "x", version: "1" }], missing: [] })).length === 0) throw new Error("an invalid signature passed");
+  if (npmAuditProblems(true, JSON.stringify({ invalid: [], missing: [{ name: "x", version: "1" }] })).length === 0) throw new Error("a missing signature passed");
+  if (npmAuditProblems(true, "1 package has a verified registry signature\n1 package has a verified attestation\n").length === 0) throw new Error("text output passed");
+  if (npmAuditProblems(false, JSON.stringify({ invalid: [], missing: [] })).length === 0) throw new Error("a failed audit passed");
+' || fail "the gate policies of bump-mwg.mjs"
+for part in '"attestation", "verify", next.tgz' '"--digest-alg", "sha512"' '"--signer-workflow"'; do
+  grep -qF -- "$part" "$here/scripts/bump-mwg.mjs" || fail "bump-mwg.mjs does not verify the provenance with gh attestation verify on the packed tarball"
+done
+grep -q 'dsseEnvelope\|X509Certificate' "$here/scripts/bump-mwg.mjs" && fail "bump-mwg.mjs still reads an attestation that no verifier checked"
+ok "the provenance and signature gates decide on verified data only"
+
 # 61. apply-update.mjs writes the bytes of the source that it compared, not
 # a second read of the artifact.
 grep -q 'writeFileSync(file, skill.files.get(path).data)' "$here/scripts/apply-update.mjs" || fail "apply-update.mjs does not write the compared bytes"
