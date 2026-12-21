@@ -1593,6 +1593,27 @@ done
 grep -q 'dsseEnvelope\|X509Certificate' "$here/scripts/bump-mwg.mjs" && fail "bump-mwg.mjs still reads an attestation that no verifier checked"
 ok "the provenance and signature gates decide on verified data only"
 
+# 59. self-test.sh installs the skills CLI from the pinned lock, not with
+# npx, which would resolve its dependencies again.
+mkdir -p "$work/npx-trap"
+printf '#!/bin/sh\necho "npx $*" >>"%s/npx.log"\nexit 97\n' "$work" >"$work/npx-trap/npx"
+chmod +x "$work/npx-trap/npx"
+rm -f "$work/npx.log"
+PATH="$work/npx-trap:$PATH" DISABLE_TELEMETRY=1 sh "$here/scripts/self-test.sh" >"$work/run.log" 2>&1 || { show; fail "self-test.sh failed without npx"; }
+[[ ! -e $work/npx.log ]] || fail "self-test.sh ran npx: $(cat "$work/npx.log")"
+ok "self-test.sh runs the skills CLI of the pinned lock, not npx"
+
+# 60. Each workflow of this repository pins an exact Node.js release and
+# turns the cache of setup-node off.
+for wf in "$here"/.github/workflows/*.yml; do
+  grep -q 'actions/setup-node@' "$wf" || continue
+  [[ $(grep -c 'actions/setup-node@' "$wf") == $(grep -cE 'node-version: "[0-9]+\.[0-9]+\.[0-9]+"' "$wf") ]] ||
+    fail "$(basename "$wf") does not pin an exact Node.js release"
+  [[ $(grep -c 'actions/setup-node@' "$wf") == $(grep -c 'package-manager-cache: false' "$wf") ]] ||
+    fail "$(basename "$wf") does not turn the cache of setup-node off"
+done
+ok "each setup-node step pins an exact Node.js release with no cache"
+
 # 61. apply-update.mjs writes the bytes of the source that it compared, not
 # a second read of the artifact.
 grep -q 'writeFileSync(file, skill.files.get(path).data)' "$here/scripts/apply-update.mjs" || fail "apply-update.mjs does not write the compared bytes"
