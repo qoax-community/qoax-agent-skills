@@ -88,7 +88,13 @@ Local changes to third-party skills:
   nested item, an indented line, a line that starts with `#` or `<`, a
   fence or HTML in Step 3), when the item is missing, is there more than
   one time or is not in Step 3, and when Step 3 still names the tool or asks
-  for credit after the change. A person then reads the new Step 3.
+  for credit after the change. It also stops on a carriage return anywhere
+  in SKILL.md, and on a `<`, `[`, `]`, a character reference (`&#77;`,
+  `&nbsp;`) or a character that is not printable ASCII in Step 3, because
+  Markdown shows these as other text than the check reads. A person then
+  reads the new Step 3. The check cannot find wording that asks for credit
+  without naming the tool, so a person reads the SKILL.md diff of each
+  upstream update.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
