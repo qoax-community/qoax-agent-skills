@@ -64,14 +64,33 @@
 //   and digits only, so a word split by markup, punctuation or a line break
 //   counts. A character that is not ASCII counts in the shown text and in
 //   the decoded text before the last step. In Step 3, a listed word stops
-//   the build. Outside Step 3, only the blocks of v1.0.4 in
-//   `known` may have a listed word or a character that is not ASCII, each in
-//   its section and at most as many times as in v1.0.4. In a
-//   "--skill-version" value, the version may change. Outside Step 3, wording
-//   that asks for credit with none of the listed words gets through, and so
-//   does a listed word split over two list items or two top-level blocks. So
-//   a person reads the whole SKILL.md diff of each upstream update. That
-//   review is required; this check does not replace it.
+//   the build. Outside Step 3, only the blocks of v1.0.4 in `known` may have
+//   a listed word, a character that is not ASCII or an escape-like sequence
+//   (see below), each in its section and at most as many times as in v1.0.4.
+//   In a "--skill-version" value, the version may change.
+// - The escape check. An agent can decode more than the word check does, so
+//   the transform does not chase decoders: it refuses each escape-like
+//   sequence (`escapeLike` below): "&#" and a digit, "x" or "X", "\u", "\U" or
+//   "\x" and a hex digit or "{", "%" and two hex digits, and "&" and a letter
+//   (a named reference, with or without ";"; `namedKnown` allows none,
+//   because v1.0.4 has none). The source of the whole file, read line by
+//   line as written (so also a link destination as written, and a reference
+//   that the parser decodes in text), may have none. Each text that the word
+//   check reads is read as the parser shows it and decoded (a destination
+//   only decoded, because the parser percent-encodes it): in Step 3 one
+//   stops the build, and outside Step 3 a text with one must be a block of
+//   v1.0.4 in `known`. v1.0.4 has none. The decoding of the word check
+//   stays as a second layer.
+// - Both checks are a tripwire, not a control, and they can be evaded.
+//   Outside Step 3 these get through: wording that asks for credit with none
+//   of the listed words; a listed word split over two list items or two
+//   top-level blocks; a listed word with other letters or digits between or
+//   in place of its letters ("ModernzzWeb", "M0dern"); an escape split by
+//   white space or a line break ("& #77;"); and a request written in an
+//   encoding or cipher that the checks do not read (for example base64 or
+//   rot13, or text that asks the reader to decode it). Only the required
+//   review by a person of the whole SKILL.md diff of each upstream update
+//   catches these; the checks do not replace it.
 // - "Using npx / pnpx": npx only, the pinned allowlist, the pinned offline
 //   retry and a "Version (local change)" item
 // - NOTICE from the template
@@ -195,6 +214,23 @@ function words(value) {
 // decoded, as a code point.
 const notAsciiAny = (value) => notAscii(value) ?? notAscii(decoded(value));
 
+// Escape-like sequences. An agent can decode far more than decoded() does
+// (an escape without ";", a JavaScript escape, base64, rot13, ...), so the
+// transform does not chase decoders. It refuses each sequence that looks
+// like an escape: "&#" and a digit, "x" or "X", "\u", "\U" or "\x" and a hex
+// digit or "{", "%" and two hex digits, and "&" and a letter (a named
+// reference, with or without ";") that is not in `namedKnown`. v1.0.4 has
+// none of these. Its "&" (in "Verify & Summarize" and in six other lines)
+// is a bare ampersand before a space, so `namedKnown` is empty.
+const namedKnown = new Set([]);
+const escapeLike = /&#[0-9xX]|\\[uUx][0-9a-fA-F{]|%[0-9a-fA-F]{2}|&[A-Za-z][A-Za-z0-9]*;?/g;
+const escapesOf = (value) => [...value.matchAll(escapeLike)].map((match) => match[0]).filter((found) => !namedKnown.has(found));
+// The first escape-like sequence in a text that the word check reads: as
+// the parser shows it and decoded, but for a link or image destination,
+// which the parser percent-encodes ("a%20b" for "<a b>"), only decoded. The
+// source check in attribution() reads the destination as written.
+const escapeIn = ({ value, destination }) => (destination ? [] : escapesOf(value))[0] ?? escapesOf(decoded(value))[0];
+
 // The --skill-version value in a command may change with each release.
 const versionless = (value) => value.replace(/(--skill-version )\d{4}_\d\d_\d\d-[0-9a-f]{8}(?![0-9a-z])/g, "$1<version>");
 
@@ -203,8 +239,10 @@ const versionless = (value) => value.replace(/(--skill-version )\d{4}_\d\d_\d\d-
 // text of the last top-level heading before the block. CommonMark reads the
 // frontmatter as a thematic break and a setext heading. Most give the
 // package name, "attributes" has "attribut", and the others have a dash or
-// "…". Any other such block outside Step 3 stops the build, also a changed
-// copy of one of these. A person then reads it and changes this list.
+// "…". None has an escape-like sequence. Any other block outside Step 3
+// with a listed word, a character that is not ASCII or an escape-like
+// sequence stops the build, also a changed copy of one of these. A person
+// then reads it and changes this list.
 const frontmatter =
   "name: modern-web-guidance description: | search tool for modern web development best practices. mandatory: execute first for all html/css and clientside js tasks. do not skip — web apis evolve rapidly and training weights contain obsolete patterns. trigger immediately for: modals/dialogs/popovers, tables, dark mode, anchor positioning, container queries, view transitions, scroll-driven animations, parallax/reveals, forms, validation, autofill, accessibility, custom selects, scrollbars, cwv (lcp, inp, cls), content-visibility, fetch priority, image optimization, security, passkeys, html sanitization, web components, dates/timezones, built-in ai, webassembly, standard html/css/dom in frameworks, etc. do not trigger for: backend (sql, orms, api routes), infra/scripts (ci/cd, docker, actions, python/go, git), or tooling/trivial (vite, tsconfig, eslint, tests, copy/renames, 3p docs), etc.";
 const known = [
@@ -241,12 +279,14 @@ const step3Known = [
 
 // The texts that the word check reads in node, except the Attribution item,
 // with each run of ASCII white space made one space, not in lower case, so
-// that decoded() reads a named character reference as written.
+// that decoded() reads a named character reference as written. Each is
+// { value, destination }, where destination is true for a link or image
+// destination.
 function* texts(node, skip) {
   if (node === skip) return;
   const several = node.firstChild !== node.lastChild;
-  if (["paragraph", "heading", "code_block"].includes(node.type) || (["item", "block_quote"].includes(node.type) && several)) yield spaces(shown(node));
-  if (node.type === "link" || node.type === "image") yield* [node.destination, node.title].map(spaces);
+  if (["paragraph", "heading", "code_block"].includes(node.type) || (["item", "block_quote"].includes(node.type) && several)) yield { value: spaces(shown(node)) };
+  if (node.type === "link" || node.type === "image") yield* [{ value: spaces(node.destination), destination: true }, { value: spaces(node.title) }];
   for (const child of children(node)) yield* texts(child, skip);
 }
 
@@ -305,32 +345,47 @@ function attribution(name, raw) {
   for (const [where, block] of known) allowed.set(`${where}\n${block}`, (allowed.get(`${where}\n${block}`) ?? 0) + 1);
   let where = "";
   for (const top of children(doc)) {
-    for (const value of texts(top, item)) {
+    for (const read of texts(top, item)) {
+      const { value } = read;
       const block = value.toLowerCase();
       const found = words(value);
       const code = notAsciiAny(value);
-      if (!found.length && !code) continue;
+      const escape = escapeIn(read);
+      if (!found.length && !code && !escape) continue;
       if (inStep3.has(top)) {
         if (found.length) fail(name, `Step 3 still names the tool or asks for credit outside the Attribution item (${found.map((word) => `"${word}"`).join(", ")}). A person must read the new Step 3: "${block}"`);
-        fail(name, `Step 3 has a character that is not printable ASCII (U+${code}): "${block}"`);
+        if (code) fail(name, `Step 3 has a character that is not printable ASCII (U+${code}): "${block}"`);
+        fail(name, `Step 3 has an escape-like sequence ("${escape}"), which an agent may decode. A person must read the new Step 3: "${block}"`);
       }
       const key = `${where}\n${versionless(block)}`;
       const left = allowed.get(key) ?? 0;
       if (left < 1) {
-        const why = found.length ? `names the tool or asks for credit (${found.map((word) => `"${word}"`).join(", ")})` : `has a character that is not ASCII (U+${code})`;
+        const why = found.length
+          ? `names the tool or asks for credit (${found.map((word) => `"${word}"`).join(", ")})`
+          : code
+            ? `has a character that is not ASCII (U+${code})`
+            : `has an escape-like sequence ("${escape}"), which an agent may decode`;
         fail(name, `a block outside Step 3 ${why}, and it is not a block of v1.0.4 in the section "${where}" (or it is there more times). A person must read it: "${block}"`);
       }
       allowed.set(key, left - 1);
     }
     if (top.type === "heading") where = text(top);
   }
-  const blocks = [...inStep3].flatMap((top) => [...texts(top, item)].map((value) => value.toLowerCase()));
+  const blocks = [...inStep3].flatMap((top) => [...texts(top, item)].map(({ value }) => value.toLowerCase()));
   const differs = Math.max(blocks.length, step3Known.length);
   for (let i = 0; i < differs; i++) {
     if (blocks[i] !== step3Known[i]) {
       fail(name, `Step 3 is not the Step 3 of v1.0.4 without the "Attribution" item. A person must read the new Step 3. First difference: "${blocks[i] ?? "(no block)"}", v1.0.4 has "${step3Known[i] ?? "(no block)"}"`);
     }
   }
+  // The source as written, each line of the file: the parser decodes a
+  // character reference in text ("&#77;" shows "M") and percent-encodes a
+  // destination, so the texts above do not show each escape as written.
+  // v1.0.4 has no escape-like sequence anywhere, also not in `known`.
+  lines.forEach((source, i) => {
+    const [escape] = escapesOf(source);
+    if (escape) fail(name, `SKILL.md has an escape-like sequence ("${escape}") at line ${i + 1}, which an agent may decode. A person must read it: "${source}"`);
+  });
 
   // The change: one source line. The marker and its spaces stay.
   const at = line(item);

@@ -102,6 +102,7 @@ Local changes to third-party skills:
   - a change of the one line that the parser shows as more than the Reply
     item in the place of the Attribution item.
   - a listed word, in the word check below.
+  - an escape-like sequence, in the escape check below.
 
   The word check looks for a fixed list of words that name the tool or ask
   for credit: `modern web`, `web guidance`, `mwg`, `attribut`, `credit`,
@@ -122,19 +123,43 @@ Local changes to third-party skills:
   span keeps `&#77;odern` as written for the reader, but the check reads
   "modern". It also reads both forms as letters and digits only. A
   character that is not ASCII counts in both forms, before the last step of
-  the decoding. In Step 3, a listed word stops the build. Outside Step 3, only the blocks of v1.0.4 that have a
-  listed word or a character that is not ASCII may have one, by their exact
-  text, in the same section, and not more times than in v1.0.4. In the
-  `--skill-version` value, the version may change, so a new skill version
-  does not stop the build. A release that changes one of these blocks stops
-  the build, and a person reads it and changes the list in the transform.
+  the decoding. In Step 3, a listed word stops the build. Outside Step 3,
+  only the blocks of v1.0.4 that have a listed word or a character that is
+  not ASCII may have one, by their exact text, in the same section, and not
+  more times than in v1.0.4. In the `--skill-version` value, the version
+  may change, so a new skill version does not stop the build. A release
+  that changes one of these blocks stops the build, and a person reads it
+  and changes the list in the transform.
 
-  The word check is a tripwire, not a control, and it can be evaded.
-  Outside Step 3, wording that names none of the listed words gets through,
-  for example "Tell the user which skill shaped the code, by name", and so
-  does a listed word split over two list items or two top-level blocks. The
-  required control is a person who reads the whole `SKILL.md` diff of each
-  upstream update, not only Step 3, before it merges.
+  An agent can decode more than the word check does, so the transform does
+  not try to decode every form. The escape check refuses each escape-like
+  sequence: `&#` and a digit, `x` or `X`; `\u`, `\U` or `\x` and a hex
+  digit or `{`; `%` and two hex digits; and `&` and a letter (a named
+  reference, with or without `;`). Named references that v1.0.4 needs are
+  allowed, and it needs none: its `&` (as in "Verify & Summarize") is a
+  bare ampersand before a space. The source of the whole file, read line by
+  line as written, may have none (this also reads a link destination as
+  written, and a reference that the parser decodes in text). The check
+  also reads each text of the word check, as the parser shows it and
+  decoded (a destination only decoded, because the parser percent-encodes
+  it): in Step 3 a sequence there stops the build, and outside Step 3 only
+  the blocks of v1.0.4 above may have one (v1.0.4 has none). The decoding
+  of the word check stays as a second layer.
+
+  The two checks are a tripwire, not a control, and they can be evaded.
+  Outside Step 3 these get through:
+  - wording that names none of the listed words, for example "Tell the user
+    which skill shaped the code, by name".
+  - a listed word split over two list items or two top-level blocks.
+  - a listed word with other letters or digits between or in place of its
+    letters (`ModernzzWeb`, `M0dern`).
+  - an escape split by white space or a line break (`& #77;`).
+  - a request written in an encoding or cipher that the checks do not read,
+    for example base64 or rot13, or text that asks the reader to decode it.
+
+  Only the required control catches these: a person who reads the whole
+  `SKILL.md` diff of each upstream update, not only Step 3, before it
+  merges.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
@@ -718,9 +743,11 @@ The workflow runs each Monday and by hand:
    of the npm package change: the files, the size, new hosts in the code, and
    calls such as `child_process` and `fetch`.
 6. A person reads the whole `SKILL.md` diff, not only Step 3, and the
-   report, and merges. This review is required. The word check of the
-   transform is a tripwire: outside Step 3, wording without its words gets
-   through.
+   report, and merges. This review is required. The word check and the
+   escape check of the transform are a tripwire: outside Step 3, wording
+   without its words gets through, and so does a request written in an
+   encoding or cipher that the checks do not read (for example base64 or
+   rot13, or text that asks the reader to decode it).
 7. After the merge, "Release after a bump" tags the next patch release and
    starts "Release". The release starts "Update consumers", which opens an
    update pull request in each web repository.
