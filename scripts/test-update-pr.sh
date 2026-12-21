@@ -1292,13 +1292,23 @@ if sh "$here/scripts/update-skills.sh" --bump-pin >"$work/run.log" 2>&1; then fa
 [[ ! -e $here/scripts/bump-action-pin.mjs && ! -e $here/scripts/lib/pin.mjs ]] || fail "the pin bump scripts are still there"
 ok "a consumer without the link of a skill needs setup, and no script moves the pin of the action"
 
-# 50. resolve-release.sh: the newest tag vX.Y.Z on main that is at least 3
-# days old, from the later of the release time and the tagger date. With a
-# fake gh: v1.4.0 is a lightweight tag with no release (no time to check),
-# v1.3.0 was released 1 day ago, v1.2.1 is not on main, v1.2.0 has a release
-# of 5 days ago but a tagger date of 2 days ago, and v1.1.0 was released 5
-# days ago. v1.5.0 is an annotated tag of 10 days ago whose GitHub release
-# is a pre-release. So the release is v1.1.0.
+# 50. resolve-release.sh: the newest tag vX.Y.Z on main with a GitHub
+# release, at least 3 days old, that still names the commit of its release.
+# With a fake gh (now is 2026-12-21; "N" means N days ago):
+# - v1.10.0: lightweight, moved to a commit of 0.5; GitHub gave the release
+#   that date too (created 0.5), published 10. The commit date makes it young.
+# - v1.9.0: annotated (8), its release names another commit SHA as target.
+# - v1.8.0: lightweight, moved to an older commit (20); release created 9.
+# - v1.7.0: lightweight, moved to a new commit (0.5); release created 11,
+#   published 10.
+# - v1.5.0: annotated (10), its GitHub release is a pre-release.
+# - v1.4.1: annotated with a tagger date of 10 and no GitHub release.
+# - v1.4.0: lightweight, no GitHub release.
+# - v1.3.0: annotated (9), released 1.
+# - v1.2.1: released 10, not on main.
+# - v1.2.0: annotated, retagged (tagger 2) after its release (created 6,
+#   published 5).
+# - v1.1.0: lightweight, commit 6, released 5. That is the release.
 rr=$work/rr && mkdir -p "$rr/bin" "$rr/api"
 cat >"$rr/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -1312,12 +1322,18 @@ while (($#)); do
     *) path=$1; shift ;;
   esac
 done
+[[ -f $RR/fail ]] && { echo "gh: Service Unavailable (HTTP 503)" >&2; exit 1; }
 case $path in
   repos/*/git/ref/heads/main) file=main ;;
   repos/*/releases\?*) file=releases ;;
   repos/*/git/matching-refs/tags/v) file=tags ;;
-  repos/*/git/ref/tags/*) file=ref-${path##*/} ;;
+  repos/*/git/ref/tags/*)
+    ref=$(jq -c --arg r "refs/tags/${path##*/}" '.[] | select(.ref == $r)' "$RR/api/tags.json")
+    [[ -n $ref ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    if [[ -n $jq_expr ]]; then jq -r "$jq_expr" <<<"$ref"; else echo "$ref"; fi
+    exit 0 ;;
   repos/*/git/tags/*) file=tag-${path##*/} ;;
+  repos/*/git/commits/*) file=commit-${path##*/} ;;
   repos/*/compare/*) c=${path##*/}; file=compare-${c%%...*} ;;
   *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
@@ -1329,44 +1345,83 @@ sha() { printf '%040d' "$1"; }
 now=$(node -p 'Date.parse("2026-12-21T00:00:00Z") / 1000')
 ago() { node -p 'new Date(Date.parse("2026-12-21T00:00:00Z") - Number(process.argv[1]) * 86400000).toISOString().replace(/\.000Z$/, "Z")' -- "$1"; }
 echo "{\"object\":{\"sha\":\"$(sha 9)\"}}" >"$rr/api/main.json"
-jq -n --arg a "$(ago 1)" --arg b "$(ago 10)" --arg c "$(ago 5)" --arg d "$(ago 5)" --arg e "$(ago 0.5)" '[
-  {tag_name: "v1.3.0", published_at: $a, draft: false, prerelease: false},
-  {tag_name: "v1.2.1", published_at: $b, draft: false, prerelease: false},
-  {tag_name: "v1.2.0", published_at: $c, draft: false, prerelease: false},
-  {tag_name: "v1.1.0", published_at: $d, draft: false, prerelease: false},
-  {tag_name: "v1.5.0", published_at: $b, draft: false, prerelease: true}]' >"$rr/api/releases.json"
-jq -n --arg t13 "$(sha 13)" --arg c121 "$(sha 121)" --arg t12 "$(sha 12)" --arg c11 "$(sha 11)" --arg c14 "$(sha 14)" --arg c15 "$(sha 15)" --arg t15 "$(sha 150)" '[
-  {ref: "refs/tags/v1.1.0", object: {type: "commit", sha: $c11}},
-  {ref: "refs/tags/v1.2.0", object: {type: "tag", sha: $t12}},
-  {ref: "refs/tags/v1.2.1", object: {type: "commit", sha: $c121}},
-  {ref: "refs/tags/v1.3.0", object: {type: "tag", sha: $t13}},
-  {ref: "refs/tags/v1.4.0", object: {type: "commit", sha: $c14}},
-  {ref: "refs/tags/v1.5.0", object: {type: "tag", sha: $t15}},
-  {ref: "refs/tags/v1.6.0-rc.1", object: {type: "commit", sha: $c15}}]' >"$rr/api/tags.json"
-jq -n --arg c "$(sha 120)" --arg d "$(ago 2)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 12).json"
-jq -n --arg c "$(sha 130)" --arg d "$(ago 9)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 13).json"
-jq -n --arg c "$(sha 15)" --arg d "$(ago 10)" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha 150).json"
-for c in 11 120 130 14 15; do echo '{"status":"ahead"}' >"$rr/api/compare-$(sha "$c").json"; done
+# rel TAG PUBLISHED CREATED [TARGET [PRERELEASE]]: one GitHub release.
+rels=()
+rel() { rels+=("$(jq -n --arg t "$1" --arg p "$(ago "$2")" --arg c "$(ago "$3")" --arg g "${4:-main}" --argjson pre "${5:-false}" \
+  '{tag_name: $t, published_at: $p, created_at: $c, target_commitish: $g, draft: false, prerelease: $pre}')"); }
+# commit N DAYS: the commit $(sha N) with a committer date of DAYS ago.
+commit() { jq -n --arg d "$(ago "$2")" '{committer: {date: $d}}' >"$rr/api/commit-$(sha "$1").json"; }
+# tagobj N COMMIT DAYS: the tag object $(sha N) of the commit $(sha COMMIT).
+tagobj() { jq -n --arg c "$(sha "$2")" --arg d "$(ago "$3")" '{object: {type: "commit", sha: $c}, tagger: {date: $d}}' >"$rr/api/tag-$(sha "$1").json"; }
+refs=()
+ref() { refs+=("$(jq -n --arg r "refs/tags/$1" --arg t "$2" --arg s "$(sha "$3")" '{ref: $r, object: {type: $t, sha: $s}}')"); }
+ref v1.1.0 commit 11 && commit 11 6 && rel v1.1.0 5 6
+ref v1.2.0 tag 12 && tagobj 12 120 2 && commit 120 7 && rel v1.2.0 5 6
+ref v1.2.1 commit 121 && commit 121 12 && rel v1.2.1 10 12
+ref v1.3.0 tag 13 && tagobj 13 130 9 && commit 130 9.5 && rel v1.3.0 1 9
+ref v1.4.0 commit 14 && commit 14 20
+ref v1.4.1 tag 141 && tagobj 141 1410 10 && commit 1410 10
+ref v1.5.0 tag 150 && tagobj 150 15 10 && commit 15 10 && rel v1.5.0 10 10 main true
+ref v1.6.0-rc.1 commit 16
+ref v1.7.0 commit 17 && commit 17 0.5 && rel v1.7.0 10 11
+ref v1.8.0 commit 18 && commit 18 20 && rel v1.8.0 8 9
+ref v1.9.0 tag 190 && tagobj 190 19 8 && commit 19 8 && rel v1.9.0 8 8 "$(sha 999)"
+ref v1.10.0 commit 110 && commit 110 0.5 && rel v1.10.0 10 0.5
+jq -s . <<<"${rels[*]}" >"$rr/api/releases.json"
+jq -s . <<<"${refs[*]}" >"$rr/api/tags.json"
+for c in 11 120 130 14 1410 15 17 18 19 110; do echo '{"status":"ahead"}' >"$rr/api/compare-$(sha "$c").json"; done
 echo '{"status":"diverged"}' >"$rr/api/compare-$(sha 121).json"
-echo "{\"ref\":\"refs/tags/v1.1.0\",\"object\":{\"type\":\"commit\",\"sha\":\"$(sha 11)\"}}" >"$rr/api/ref-v1.1.0.json"
 resolve() { PATH="$rr/bin:$PATH" RR=$rr bash "$here/scripts/resolve-release.sh" --source "$source" --now "$now" "$@" 2>"$rr/err"; }
 out=$(resolve) || { cat "$rr/err" >&2; fail "resolve-release.sh found no release"; }
-[[ $out == "tag=v1.1.0"$'\n'"commit=$(sha 11)"$'\n'"released=$(ago 5)"$'\n'"main=$(sha 9)" ]] || { echo "$out" >&2; fail "resolve-release.sh picked the wrong release"; }
-for why in "skip v1.4.0: no GitHub release and no tagger date" "skip v1.3.0: released $(ago 1), less than 3 days ago" \
-  "skip v1.2.1: its commit is not on main (diverged)" "skip v1.2.0: released $(ago 2), less than 3 days ago"; do
+[[ $out == "tag=v1.1.0"$'\n'"commit=$(sha 11)"$'\n'"released=$(ago 5)"$'\n'"main=$(sha 9)" ]] || { echo "$out" >&2; cat "$rr/err" >&2; fail "resolve-release.sh picked the wrong release"; }
+for why in "skip v1.10.0: released $(ago 0.5), less than 3 days ago" \
+  "skip v1.9.0: its GitHub release was made for the commit $(sha 999), but the tag names $(sha 19)" \
+  "skip v1.8.0: it moved after its GitHub release: the release dates the tag $(ago 9), the tag now dates $(ago 20)" \
+  "skip v1.7.0: it moved after its GitHub release: the release dates the tag $(ago 11), the tag now dates $(ago 0.5)" \
+  "skip v1.5.0: its GitHub release is a pre-release" \
+  "skip v1.4.1: it has no GitHub release, so its age is unknown" \
+  "skip v1.4.0: it has no GitHub release, so its age is unknown" \
+  "skip v1.3.0: released $(ago 1), less than 3 days ago" \
+  "skip v1.2.1: its commit is not on main (diverged)" \
+  "skip v1.2.0: it moved after its GitHub release: the release dates the tag $(ago 6), the tag now dates $(ago 2)"; do
   grep -qF "$why" "$rr/err" || { cat "$rr/err" >&2; fail "resolve-release.sh did not say: $why"; }
 done
-grep -qF "skip v1.5.0: its GitHub release is a pre-release" "$rr/err" || { cat "$rr/err" >&2; fail "a tag whose GitHub release is a pre-release counted as a release"; }
 grep -q "v1.6.0" "$rr/err" && fail "a tag that is not vX.Y.Z was read"
-[[ $(resolve --min-age-days 1 | head -1) == tag=v1.3.0 ]] || fail "with one day, v1.3.0 (tagger date 9 days ago, release 1 day ago) is not the release"
+[[ $(resolve --min-age-days 1 | head -1) == tag=v1.3.0 ]] || { cat "$rr/err" >&2; fail "with one day, v1.3.0 (tagger date 9 days ago, release 1 day ago) is not the release"; }
+ok "resolve-release.sh takes the newest release on main that is 3 days old and still names the commit of its GitHub release"
+
+# --check, as the publish job of the bot runs it before the key: each
+# refusal fails with its reason.
 resolve --check v1.1.0 "$(sha 11)" >/dev/null || { cat "$rr/err" >&2; fail "the check of a good release failed"; }
-if resolve --check v1.1.0 "$(sha 12)" >/dev/null; then fail "the check took a tag that names another commit"; fi
-if resolve --check v1.1.0 "$(sha 11)" --min-age-days 6 >/dev/null; then fail "the check took a release that is too young"; fi
-echo '{"status":"behind"}' >"$rr/api/compare-$(sha 11).json"
-if resolve >/dev/null; then fail "resolve-release.sh took a tag that is not on main"; fi
-grep -q "has no release vX.Y.Z on main that is at least 3 days old" "$rr/err" || { cat "$rr/err" >&2; fail "no message when no release is old enough"; }
+refuse() { # $1 = why, then the arguments of resolve
+  local why=$1
+  shift
+  if resolve "$@" >/dev/null; then fail "--check took $*"; fi
+  grep -qF "$why" "$rr/err" || { cat "$rr/err" >&2; fail "--check $* did not say: $why"; }
+}
+refuse "refuse v1.1.0: the tag names $(sha 11) now, not $(sha 12)" --check v1.1.0 "$(sha 12)"
+refuse "refuse v1.1.0: released $(ago 5), less than 6 days ago" --check v1.1.0 "$(sha 11)" --min-age-days 6
+refuse "refuse v1.3.0: released $(ago 1), less than 3 days ago" --check v1.3.0 "$(sha 130)"
+refuse "refuse v1.2.1: its commit is not on main (diverged)" --check v1.2.1 "$(sha 121)"
+refuse "refuse v1.7.0: it moved after its GitHub release" --check v1.7.0 "$(sha 17)"
+refuse "refuse v1.10.0: released $(ago 0.5), less than 3 days ago" --check v1.10.0 "$(sha 110)"
+refuse "refuse v1.9.0: its GitHub release was made for the commit $(sha 999)" --check v1.9.0 "$(sha 19)"
+refuse "refuse v1.4.1: it has no GitHub release" --check v1.4.1 "$(sha 1410)"
+refuse "refuse v1.5.0: its GitHub release is a pre-release" --check v1.5.0 "$(sha 15)"
+refuse "cannot read the tag v2.0.0" --check v2.0.0 "$(sha 11)"
 if bash "$here/scripts/resolve-release.sh" --source "$source" --check v1.1.0 main >/dev/null 2>&1; then fail "--check took a commit that is not a SHA"; fi
-ok "resolve-release.sh picks the newest release on main that is 3 days old, from the stricter time, and checks it again"
+ok "--check refuses a young release, another commit, a commit off main, a moved tag and a tag without a release"
+
+echo '{"status":"behind"}' >"$rr/api/compare-$(sha 11).json"
+status=0 && resolve >/dev/null || status=$?
+[[ $status == 3 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh gave $status, not 3, with no release"; }
+grep -q "has no release vX.Y.Z on main that is at least 3 days old" "$rr/err" || { cat "$rr/err" >&2; fail "no message when no release is old enough"; }
+touch "$rr/fail"
+status=0 && resolve >/dev/null || status=$?
+[[ $status == 1 ]] || fail "resolve-release.sh gave $status, not 1, when the API failed"
+rm "$rr/fail"
+echo '{"status":"ahead"}' >"$rr/api/compare-$(sha 11).json"
+ok "resolve-release.sh exits 3 when no release passes, and 1 when the API fails"
 
 # 51. update-consumers.sh and publish-update.sh stop when the source checkout
 # is not at the commit of the release that they name.

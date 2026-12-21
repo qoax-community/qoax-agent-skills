@@ -461,18 +461,36 @@ The "Update consumers" workflow of the bot runs:
 - by hand, with "dry-run" (on by default) and, as an option, one consumer.
 
 The bot takes the skills from a release, never from the head of `main`: the
-newest release tag `vX.Y.Z` of this repository that is at least 3 days old
-and whose commit is on `main` (`scripts/resolve-release.sh`). 3 days is the
-short cooldown of the organisation for its own releases; packages and
-actions from outside keep the rule of 14 days. The age counts from the
-later of two times: the publish time of the GitHub release of the tag, and
-the tagger date of the annotated tag. A tag with neither, a tag whose
-GitHub release is a pre-release, and a tag whose commit is not on `main` do
-not count; an older release can then be the newest one that counts. The
-first job of a run resolves the release to one commit. The build, the
+newest release tag `vX.Y.Z` of this repository that has a GitHub release,
+is at least 3 days old and whose commit is on `main`
+(`scripts/resolve-release.sh`). 3 days is the short cooldown of the
+organisation for its own releases; packages and actions from outside keep
+the rule of 14 days. The rules fail closed:
+
+- A tag with no GitHub release does not count, and neither does a tag whose
+  GitHub release is a draft or a pre-release. The tagger sets the tagger
+  date, so it cannot give the age alone.
+- The tag must still name the commit of its GitHub release. When the
+  release names a commit SHA as its target, the tag must name that commit
+  (the release workflow sets it). GitHub dates a release with the date of
+  its tag when it makes the release: the tagger date of an annotated tag,
+  or the committer date of the commit of a lightweight tag. A tag that
+  moved to another commit or tag object since then has another date, and
+  does not count.
+- The age counts from the latest of the publish time of the GitHub release,
+  the tagger date and the committer date of the commit. A tag that moved
+  to a new commit waits its 3 days again.
+- A tag whose commit is not on `main` does not count.
+
+An older release can then be the newest one that counts. One gap stays: an
+organisation admin who moves a tag, on a release whose target is the name
+of a branch, to a commit or tag object with a forged date equal to the date
+of the release. Only admins can push release tags; do not move one.
+
+The first job of a run resolves the release to one commit. The build, the
 publish job, the commit message, the body and the marker of the run all use
-that tag and that commit, and the publish job checks the tag, its commit and
-its age again before it uses the key.
+that tag and that commit, and the publish job checks each rule again with
+the same script before it uses the key.
 
 In each consumer, the pull request does these things:
 
@@ -567,7 +585,8 @@ repository: the commit of the release that a first job resolves with
 2. "Open the pull requests" has the environment `skills-bot` of the bot
    repository. It is the only job with the key, and it runs no third-party
    code. It runs `scripts/resolve-release.sh --check` first: the tag must
-   still name the same commit, be on `main` and be at least 3 days old. It
+   still name the same commit, have its GitHub release, still name the
+   commit of that release, be on `main` and be at least 3 days old. It
    checks out the pinned scripts and this repository at that commit, with
    the full history and the tags, and stops when a checkout is at another
    commit or the tag names another commit there.
@@ -919,15 +938,18 @@ the release workflow, which makes the GitHub release, with notes from the
 merged pull requests. The skills bot in the private bot repository looks
 for a new release every six hours, and opens the update pull requests once
 the release is 3 days old (see "Update pull requests"). A run by hand there
-takes the same release, so it cannot skip the 3 days. If the release
-workflow does not start, run it by hand:
+takes the same release, so it cannot skip the 3 days. The bot does not take
+a tag without a GitHub release. If the release workflow does not start, run
+it by hand:
 
 ```sh
 gh workflow run release.yml -R qoax-community/qoax-agent-skills --ref main -f tag=vX.Y.Z
 ```
 
 Consumers pin the action by the commit of the tag, not by the tag name. Do not
-move or delete a tag after you push it. The skills CLI does not read the tags.
+move or delete a tag after you push it: the bot and "Skills are current" skip
+a tag that no longer names the commit of its GitHub release, and a tag with
+no GitHub release. The skills CLI does not read the tags.
 
 ## Claude Code
 

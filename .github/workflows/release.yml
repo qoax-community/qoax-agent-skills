@@ -2,6 +2,8 @@ name: Release
 
 # Makes the GitHub release of each tag, because consumers pin the action by the
 # commit of a release tag. Run it by hand for a tag that has no release.
+# The release names the commit of the tag as its target (target_commitish),
+# so scripts/resolve-release.sh can refuse the tag if it moves later.
 on:
   push:
     tags: ["v*.*.*"]
@@ -20,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+      EVENT: ${{ github.event_name }}
+      PUSHED: ${{ github.sha }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -27,6 +31,12 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists."
-          else
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+            exit 0
           fi
+          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Cannot read the commit of $TAG."; exit 1; }
+          if [[ $EVENT == push && $commit != "$PUSHED" ]]; then
+            echo "::error::$TAG names $commit now, not $PUSHED as when it was pushed."
+            exit 1
+          fi
+          gh release create "$TAG" --verify-tag --target "$commit" --title "$TAG" --generate-notes

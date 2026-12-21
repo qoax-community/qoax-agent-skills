@@ -1,33 +1,48 @@
 #!/usr/bin/env bash
 # Pick the release of SOURCE that consumer update pull requests take their
 # skills from, and resolve it to one commit. Consumers never get the head of
-# main.
+# main. The skills bot, the update mode of the action and the "Skills are
+# current" check of the action all use this script, so they agree on the
+# release.
 #
-# The release is the newest tag vX.Y.Z of SOURCE that is at least
-# --min-age-days old (default 3) and whose commit is on main:
+# The release is the newest tag vX.Y.Z of SOURCE that has a GitHub release,
+# is at least --min-age-days old (default 3) and whose commit is on main:
+# - A tag with no GitHub release (or only a draft) does not count. Its tagger
+#   date is set by the tagger, so it cannot give the age.
 # - A tag whose GitHub release is a pre-release does not count.
-# - Its age counts from the later of two times: published_at of its GitHub
-#   release (not a draft), and the tagger date of an annotated tag. GitHub
-#   sets published_at; the tagger sets the tagger date, so the later one is
-#   the stricter. A tag with neither (a lightweight tag with no release) has
-#   no time that the script can check, and does not count. The repository
-#   activity API has no time for a tag push.
+# - The tag must still name the commit that its GitHub release was made for:
+#   - When target_commitish of the release is a commit SHA, it must be the
+#     commit of the tag.
+#   - GitHub sets created_at of a release to the date of its tag when the
+#     release is made: the tagger date of an annotated tag, or the committer
+#     date of the commit of a lightweight tag. That date must still be the
+#     date of the tag. A tag that moved to another tag object or commit after
+#     the release has another date.
+# - Its age counts from the latest of: published_at of the release, the
+#   tagger date and the committer date of its commit. A tag that moved to a
+#   new commit then waits again, also if GitHub gave the release the date of
+#   the new tag.
 # - Its commit must be main or an ancestor of main (the compare API): a tag
 #   on another branch does not count.
-# A newer tag that is too young or not on main is skipped, and an older one
-# can be the release. 3 days is the cooldown for releases of this
-# organisation; packages from outside keep the org rule of 14 days.
+# A newer tag that fails a rule is skipped, and an older one can be the
+# release. 3 days is the cooldown for releases of this organisation; packages
+# from outside keep the org rule of 14 days.
+# What the API cannot prove: an admin (only admins push release tags) who
+# moves a tag to a commit or tag object with a forged date equal to the date
+# of the release, on a release whose target_commitish is a branch name. Do
+# not move or delete a release tag.
 #
 # --check TAG COMMIT checks one release again, for the job that publishes:
-# the tag must still name COMMIT, be on main and be old enough.
+# the tag must still name COMMIT and pass each rule above. Each refusal
+# names its reason.
 #
 # Usage: bash resolve-release.sh --source OWNER/REPO [--min-age-days N]
 #          [--check TAG COMMIT] [--now EPOCH]
 # Output (stdout): tag=vX.Y.Z, commit=SHA, released=ISO time (the time the
 # age counts from), main=SHA. Notes about skipped tags go to stderr.
 # Environment: GH_TOKEN for gh. --now is for tests.
-# Exit status: 0 with a release, 1 when there is none or on an error, 2 on
-# bad usage.
+# Exit status: 0 with a release, 3 when no tag passes the rules (not with
+# --check), 1 on a refusal of --check or an error, 2 on bad usage.
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "resolve-release: needs bash 4 or later" >&2; exit 2; }
 source='' min_age=3 check_tag='' check_commit='' now=''
@@ -47,16 +62,27 @@ done
 [[ -z $now || $now =~ ^[0-9]+$ ]] || { echo "resolve-release: --now needs seconds since 1970" >&2; exit 2; }
 [[ -n $now ]] || now=$(date -u +%s)
 die() { echo "resolve-release: $*" >&2; exit 1; }
-skip() { echo "resolve-release: skip $1: $2" >&2; }
-# A time of the API as seconds since 1970 (jq needs Z and no fraction).
-epoch() { jq -rn --arg t "$1" '$t | sub("\\.[0-9]+"; "") | fromdateiso8601'; }
+# With --check, a tag that fails a rule is a refusal, with the reason.
+skip() {
+  [[ -z $check_tag ]] || die "refuse $1: $2"
+  echo "resolve-release: skip $1: $2" >&2
+}
+# A time of the API as seconds since 1970: Z or an offset, with or without a
+# fraction.
+epoch() {
+  jq -rn --arg t "$1" '$t | sub("\\.[0-9]+"; "") | if endswith("Z") then fromdateiso8601
+    else capture("^(?<t>.{19})(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})$")
+      | (.t + "Z" | fromdateiso8601) - (if .s == "+" then 1 else -1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60) end'
+}
 
 main=$(gh api "repos/$source/git/ref/heads/main" --jq .object.sha) || die "cannot read main of $source"
 [[ $main =~ ^[0-9a-f]{40}$ ]] || die "cannot read main of $source"
 
-# Each published release (not a draft): "tag<TAB>published_at<TAB>prerelease".
+# Each published release (not a draft):
+# "tag<TAB>published_at<TAB>prerelease<TAB>created_at<TAB>target_commitish".
 releases=$(gh api --paginate "repos/$source/releases?per_page=100" \
-  --jq '.[] | select((.draft | not) and .published_at != null) | [.tag_name, .published_at, (.prerelease | tostring)] | @tsv') ||
+  --jq '.[] | select((.draft | not) and .published_at != null)
+    | [.tag_name, .published_at, (.prerelease | tostring), (.created_at // "-"), (.target_commitish // "-")] | @tsv') ||
   die "cannot list the releases of $source"
 
 # Each tag vX.Y.Z, newest version first: "tag<TAB>type<TAB>sha".
@@ -71,26 +97,41 @@ tags=$(awk -F '\t' '$1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/' <<<"$tags" | sort -t $'\t'
 
 while IFS=$'\t' read -r tag type sha; do
   [[ -n $tag ]] || continue
-  # An annotated tag names a tag object: its commit, and the tagger date.
+  # An annotated tag names a tag object: its commit, and the tagger date of
+  # the outer tag object.
   tagged=''
   for _ in 1 2 3; do
     [[ $type == tag ]] || break
-    read -r type sha date < <(gh api "repos/$source/git/tags/$sha" --jq '[.object.type, .object.sha, (.tagger.date // "")] | @tsv') ||
+    IFS=$'\t' read -r type sha date < <(gh api "repos/$source/git/tags/$sha" --jq '[.object.type, .object.sha, (.tagger.date // "")] | @tsv') ||
       die "cannot read the tag object of $tag"
     [[ -n $tagged ]] || tagged=$date
   done
   if [[ $type != commit || ! $sha =~ ^[0-9a-f]{40}$ ]]; then skip "$tag" "it does not name a commit"; continue; fi
-  if [[ -n $check_tag && $sha != "$check_commit" ]]; then die "the tag $tag names $sha now, not $check_commit"; fi
-  read -r published prerelease < <(awk -F '\t' -v t="$tag" '$1 == t { print $2, $3; exit }' <<<"$releases") || true
+  if [[ -n $check_tag && $sha != "$check_commit" ]]; then die "refuse $tag: the tag names $sha now, not $check_commit"; fi
+  published='' prerelease='' created='' target=''
+  IFS=$'\t' read -r published prerelease created target < <(awk -F '\t' -v t="$tag" '$1 == t { print $2 "\t" $3 "\t" $4 "\t" $5; exit }' <<<"$releases") || true
+  if [[ -z $published ]]; then skip "$tag" "it has no GitHub release, so its age is unknown"; continue; fi
   # A person marked the release of this tag as not ready.
   if [[ $prerelease == true ]]; then skip "$tag" "its GitHub release is a pre-release"; continue; fi
+  if [[ $target =~ ^[0-9a-f]{40}$ && $target != "$sha" ]]; then
+    skip "$tag" "its GitHub release was made for the commit $target, but the tag names $sha"
+    continue
+  fi
+  committed=$(gh api "repos/$source/git/commits/$sha" --jq '.committer.date // ""') || die "cannot read the commit of $tag"
+  [[ -n $committed ]] || die "the commit of $tag has no committer date"
+  # The date of the tag now, as GitHub dates a release.
+  dated=${tagged:-$committed}
+  if [[ -z $created || $created == - ]]; then skip "$tag" "its GitHub release has no created_at"; continue; fi
+  if [[ $(epoch "$created") != "$(epoch "$dated")" ]]; then
+    skip "$tag" "it moved after its GitHub release: the release dates the tag $created, the tag now dates $dated"
+    continue
+  fi
   time=0 released=''
-  for value in "$published" "$tagged"; do
+  for value in "$published" "$tagged" "$committed"; do
     [[ -n $value ]] || continue
     seconds=$(epoch "$value") || die "bad time $value of $tag"
     if ((seconds > time)); then time=$seconds released=$value; fi
   done
-  if ((time == 0)); then skip "$tag" "no GitHub release and no tagger date, so its age is unknown"; continue; fi
   age=$((now - time))
   if ((age < min_age * 86400)); then
     skip "$tag" "released $released, less than $min_age days ago"
@@ -101,5 +142,6 @@ while IFS=$'\t' read -r tag type sha; do
   printf 'tag=%s\ncommit=%s\nreleased=%s\nmain=%s\n' "$tag" "$sha" "$released" "$main"
   exit 0
 done <<<"$tags"
-if [[ -n $check_tag ]]; then die "the release $check_tag is no longer at least $min_age days old on main"; fi
-die "$source has no release vX.Y.Z on main that is at least $min_age days old"
+if [[ -n $check_tag ]]; then die "refuse $check_tag: there is no such tag vX.Y.Z"; fi
+echo "resolve-release: $source has no release vX.Y.Z on main that is at least $min_age days old" >&2
+exit 3
