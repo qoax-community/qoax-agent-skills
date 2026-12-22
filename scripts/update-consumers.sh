@@ -15,13 +15,25 @@
 #   repositories of the installation. That list is the inventory: an owner
 #   adds a consumer when it selects the repository for the App.
 # - for each repository, a token for that one repository with contents=read,
-#   to read skills-lock.json. A dry run keeps it (with pull_requests=read
-#   too) for the clone and the dry run.
-# - for a real run and a consumer, a token for that one repository with
-#   contents and pull_requests write. No workflows permission: the update
-#   changes only .agents/skills and skills-lock.json, and Dependabot moves
-#   the pin of the action.
-# It revokes each token after use.
+#   to read skills-lock.json and to clone a consumer.
+# - for a consumer whose lock is good and whose clone is there, a token for
+#   that one repository with contents and pull_requests write (read in a dry
+#   run), for publish-update.sh. No workflows permission: the update changes
+#   only .agents/skills and skills-lock.json, and Dependabot moves the pin of
+#   the action.
+# It revokes each token after use, and the read token before it makes the
+# next one.
+#
+# The content of a consumer is not trusted. lib/git-safe.sh turns off the git
+# config of the runner, filters (also Git LFS), hooks and fsmonitor for the
+# clone and each later git command. lock-status.mjs checks the lock entries
+# before the clone: a lock that needs a fix by a person is needs-setup, and no
+# token that can write is made.
+#
+# The log of a consumer and the errors about the build can hold text of the
+# consumer or of the build. The runner reads a line that starts with "::",
+# also after blanks, as a command. So quote_log prints such text between
+# ::stop-commands:: with a random word and that word.
 #
 # The bot runs this script in the private bot repository of the
 # organisation, with --log-names. Without --log-names, the script prints only
@@ -51,6 +63,8 @@
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "update-consumers: needs bash 4 or later" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/git-safe.sh
+. "$here/scripts/lib/git-safe.sh"
 owners=() only='' source='' source_dir='' build='' release=''
 dry_run=false log_names=false
 publish_args=()
@@ -81,24 +95,39 @@ unset SKILLS_BOT_PRIVATE_KEY
 app_token() { SKILLS_BOT_PRIVATE_KEY=$app_key node "$here/scripts/app-token.mjs" "$@"; }
 revoke() { GH_TOKEN=$1 node "$here/scripts/app-token.mjs" revoke >/dev/null 2>&1 || echo "update-consumers: a token revoke failed" >&2; }
 mask() { [[ ${GITHUB_ACTIONS:-} == true ]] && echo "::add-mask::$1"; return 0; }
+# quote_log FILE: prints text that this script does not trust. awk ends each
+# line, so that the line that turns the commands on again stands alone. A
+# mask command in the text would only show its value: this script masks each
+# token itself.
+quote_log() {
+  local word=
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    word=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+    [[ $word =~ ^[0-9a-f]{32}$ ]] || die "cannot make the word for stop-commands"
+    echo "::stop-commands::$word"
+  fi
+  LC_ALL=C awk '!/^[ \t]*::add-mask::/ { print "  " $0 }' "$1"
+  [[ -z $word ]] || echo "::$word::"
+}
+safe_git_env ""
 
 source_dir=$(cd "$source_dir" && pwd -P)
 build=$(cd "$build" && pwd -P)
 commit=$(git -C "$source_dir" rev-parse HEAD) || die "cannot read the commit of the source checkout"
 [[ $(git -C "$source_dir" rev-parse --verify -q "refs/tags/$release^{commit}") == "$commit" ]] ||
   die "the source checkout is not at the commit of the release $release"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 # build.json is data of a job that ran third-party code: lib/skills.mjs reads
-# it with O_NOFOLLOW and JSON.parse.
+# it with O_NOFOLLOW and JSON.parse. An error of JSON.parse quotes the text.
 # shellcheck disable=SC2016 # JavaScript, not shell.
 built=$(node -e '
   import(process.argv[1])
     .then(({ readBuild }) => { const { build } = readBuild(process.argv[2]); console.log(`${build.source} ${build.commit}`); })
     .catch((error) => { console.error(error.message); process.exit(1); });
-' -- "$here/scripts/lib/skills.mjs" "$build") || die "cannot read build.json"
+' -- "$here/scripts/lib/skills.mjs" "$build" 2>"$work/build.err") || { quote_log "$work/build.err"; die "cannot read build.json"; }
 [[ $built == "$source $commit" ]] || die "the build is not of $source at the commit of the source checkout"
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 
 slug=$(app_token app) || die "cannot read the App"
@@ -158,59 +187,73 @@ while IFS= read -r repo; do
     note "$repo" "failed (cannot read skills-lock.json)" "?"
     continue
   fi
-  # 0: a skill from SOURCE, 1: none, 2: not valid JSON.
-  status=0
-  # shellcheck disable=SC2016 # JavaScript, not shell.
-  node -e '
-    let lock;
-    try { lock = JSON.parse(require("fs").readFileSync(process.argv[1], "utf-8")); } catch { process.exit(2); }
-    if (!lock || typeof lock !== "object" || !lock.skills || typeof lock.skills !== "object") process.exit(2);
-    process.exit(Object.values(lock.skills).some((e) => e?.source === process.argv[2]) ? 0 : 1);
-  ' -- "$lock" "$source" 2>/dev/null || status=$?
+  # The reason is no text of the consumer (see lock-status.mjs).
+  read -r state reason < <(node "$here/scripts/lock-status.mjs" --source "$source" "$lock") || state=
   rm -f "$lock"
-  if ((status == 1)); then
-    revoke "$token"
-    # A valid lock with no skill from SOURCE: no consumer. With --only, the
-    # named repository must be one.
-    if [[ -z $only ]]; then continue; fi
-    count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
-    note "$repo" "failed (skills-lock.json has no skill from the source)" "?"
-    continue
-  elif ((status != 0)); then
-    # The App is installed, but the lock is not valid JSON: a person must fix
-    # it. The run reports it and goes on.
-    revoke "$token"
-    count[needs-setup]=$((${count[needs-setup]:-0} + 1))
-    note "$repo" "needs-setup (skills-lock.json is not a valid lock)" "?"
-    continue
-  fi
+  case $state in
+    consumer) ;;
+    none)
+      revoke "$token"
+      # A valid lock with no skill from SOURCE: no consumer. With --only, the
+      # named repository must be one.
+      if [[ -z $only ]]; then continue; fi
+      count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
+      note "$repo" "failed (skills-lock.json has no skill from the source)" "?"
+      continue ;;
+    invalid)
+      # The App is installed, but the lock is not a skills lock: a person
+      # must fix it. The run reports it and goes on.
+      revoke "$token"
+      count[needs-setup]=$((${count[needs-setup]:-0} + 1))
+      note "$repo" "needs-setup (skills-lock.json is not a valid lock)" "?"
+      continue ;;
+    needs-setup)
+      # A consumer with an entry that the bot does not update.
+      revoke "$token"
+      consumers=$((consumers + 1))
+      count[needs-setup]=$((${count[needs-setup]:-0} + 1))
+      [[ $log_names == true ]] || reason="skills-lock.json needs a fix"
+      note "$repo" "needs-setup ($reason)" "$consumers"
+      continue ;;
+    *)
+      revoke "$token"
+      count[failed]=$((${count[failed]:-0} + 1)); failed=$((failed + 1))
+      note "$repo" "failed (cannot check skills-lock.json)" "?"
+      continue ;;
+  esac
   consumers=$((consumers + 1))
-  revoke "$token"
   log=$work/log-$consumers
   : >"$log"
-  token=$(app_token token --owner "$owner" --repo "$name" "${access[@]}" 2>>"$log") || token=
-  [[ -n $token ]] || echo "update-consumers: cannot make the token for the update" >>"$log"
   outcome=failed
+  clone=$work/clone-$consumers
+  # The clone and its checkout get only the token that can read. The token
+  # that can write comes after them.
+  b64=$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')
+  mask "$b64"
+  cloned=false
+  if git_with_token "$b64" clone -q --no-tags --no-recurse-submodules "https://github.com/$repo.git" "$clone" >>"$log" 2>&1; then cloned=true; fi
+  revoke "$token"
+  token=
+  if [[ $cloned == true ]]; then
+    token=$(app_token token --owner "$owner" --repo "$name" "${access[@]}" 2>>"$log") || token=
+    [[ -n $token ]] || echo "update-consumers: cannot make the token for the update" >>"$log"
+  fi
   if [[ -n $token ]]; then
     mask "$token"
-    b64=$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')
-    mask "$b64"
-    clone=$work/clone-$consumers
-    if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" GIT_TERMINAL_PROMPT=0 \
-      git clone -q --no-tags "https://github.com/$repo.git" "$clone" >"$log" 2>&1 &&
-      (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
-        --source-dir "$source_dir" --build "$build" --release "$release" --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
+    # publish-update.sh gives this form to git.
+    mask "$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"
+    if (cd "$clone" && GH_TOKEN=$token bash "$here/scripts/publish-update.sh" --repo "$repo" --source "$source" \
+      --source-dir "$source_dir" --build "$build" --release "$release" --require-review --outcome "$work/outcome" "${publish_args[@]}") >>"$log" 2>&1; then
       outcome=$(cat "$work/outcome")
       [[ $outcome =~ ^(opened|updated|current|closed|none|held|declined|manual|needs-setup)$ ]] || outcome=failed
     fi
-    rm -rf "$clone" "$work/outcome"
     revoke "$token"
   fi
+  rm -rf "$clone" "$work/outcome"
   count[$outcome]=$((${count[$outcome]:-0} + 1))
   [[ $outcome == failed ]] && failed=$((failed + 1))
   note "$repo" "$outcome" "$consumers"
-  if [[ $log_names == true ]]; then sed 's/^/  /' "$log"; fi
+  if [[ $log_names == true ]]; then quote_log "$log"; fi
 done <"$work/repos"
 
 {

@@ -155,26 +155,51 @@ export function sourceSkill(tree, name) {
   return { skillPath, files, hash: folderHash(files) };
 }
 
+// The skills-lock.json of a consumer from its text, or null when it is not a
+// skills lock: no JSON, or no object "skills".
+export function parseLock(text) {
+  let lock;
+  try {
+    lock = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  return object(lock) && object(lock.skills) ? lock : null;
+}
+
+// Why the bot cannot update the entries of SOURCE in a lock, or null. A
+// person fixes the lock. The text of the consumer does not go into the
+// reason, except a name that is a skill name.
+export function lockProblem(lock, source) {
+  for (const [name, entry] of Object.entries(lock.skills)) {
+    if (entry?.source !== source) continue;
+    if (!NAME_RE.test(name)) return "a lock entry of the source has a name that is not a skill name";
+    if (entry.sourceType !== "github") return `the lock entry ${name} does not have the sourceType "github"`;
+    if ((entry.ref ?? null) !== null) return `the lock entry ${name} has a ref. Remove the ref, or update that skill by hand`;
+  }
+  return null;
+}
+
 // The lock that an update must write. Only the entries of the source change,
 // and only skillPath and computedHash. An entry of a skill that the source no
-// longer has goes, with its folder and link (the names in `gone`). The text is
-// the base text when nothing changed. Else it is the lock as the skills CLI
-// writes it, JSON.stringify with 2 spaces: a field of an entry keeps its
-// value, but other formatting of the base text does not stay.
+// longer has goes, with its folder (the names in `gone`). Its link in
+// .claude/skills stays: the bot changes no file there, and the pull request
+// asks a person to delete the link. The text is the base text when nothing
+// changed. Else it is the lock as the skills CLI writes it, JSON.stringify
+// with 2 spaces: a field of an entry keeps its value, but other formatting of
+// the base text does not stay.
 export function expectedLock(baseText, source, tree) {
-  const lock = JSON.parse(baseText);
-  if (!lock || typeof lock !== "object" || !lock.skills || typeof lock.skills !== "object") {
-    throw new Error("skills-lock.json has no skills");
-  }
+  const lock = parseLock(baseText);
+  if (!lock) throw new Error("skills-lock.json is not a skills lock");
+  const problem = lockProblem(lock, source);
+  if (problem) throw new Error(problem);
   const names = [];
   const gone = [];
   const changes = [];
   const skills = new Map();
   for (const [name, entry] of Object.entries(lock.skills)) {
     if (!entry || entry.source !== source) continue;
-    if (!NAME_RE.test(name)) throw new Error(`bad skill name in skills-lock.json: ${name}`);
-    if (entry.sourceType !== "github") throw new Error(`the lock entry ${name} has the source type ${entry.sourceType}`);
-    if (entry.ref) throw new Error(`the lock entry ${name} has a ref. The bot updates only entries without one.`);
     const skill = sourceSkill(tree, name);
     if (!skill) {
       gone.push(name);
