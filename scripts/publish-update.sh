@@ -17,8 +17,10 @@
 #    the build. The body says only what this run did: where the skills CLI
 #    ran (--same-job when it ran in this job, as in update-pr.sh), which
 #    checks ran, a skill that moved to another plugin (skillPath), and a
-#    removed skill as a breaking change. For a change of skill text it ticks
-#    neither box: the bot does not check what the new text does.
+#    removed skill as a breaking change. When the update changes a file of a
+#    skill, also when it only replaces a local change with the text of the
+#    source, it ticks neither box: the bot does not check what the text does.
+#    It ticks "No" only when no skill file changes.
 # When no skill of SOURCE in the lock is left in the source, the script
 # changes nothing and gives the outcome "manual": a person moves the
 # repository to the new skills by hand.
@@ -41,7 +43,9 @@
 # and the approval of the last push. update-consumers.sh sets it, so that a
 # consumer without the ruleset of the setup gets no pull request of the App.
 # A dry run prints the files of each commit and the body.
-# A failure exits 1 and writes nothing.
+# A failure exits 1 and writes no outcome file. It can leave a completed
+# change on GitHub, for example a push whose pull request edit failed. The
+# next run finds that state and completes it (lib/bot-pr.sh).
 # Environment: see lib/bot-pr.sh. CHECKS_NEED_APPROVAL=true adds a line to
 # the body for a pull request that GITHUB_TOKEN opens.
 set -euo pipefail
@@ -103,11 +107,15 @@ needs_setup() {
 }
 
 [[ -f skills-lock.json && ! -L skills-lock.json ]] || needs_setup "skills-lock.json is missing or not a regular file."
-names=$(node "$here/scripts/check-skills-lock.mjs" --root . --source "$source" --names) ||
-  needs_setup "skills-lock.json is not a lock with a skill of $source that the lock check can read."
-# A lock entry of SOURCE with a ref: the bot updates only entries without one.
-jq -e --arg s "$source" '[.skills[]? | select(.source == $s and .ref != null)] | length == 0' skills-lock.json >/dev/null ||
-  needs_setup "a lock entry of $source has a ref. Remove the ref, or update that skill by hand."
+# The entries of SOURCE that the bot can update (see lock-status.mjs).
+read -r state reason < <(node "$here/scripts/lock-status.mjs" --source "$source" skills-lock.json) || state=
+case $state in
+  consumer) ;;
+  none | invalid) needs_setup "skills-lock.json is not a lock with a skill of $source." ;;
+  needs-setup) needs_setup "$reason." ;;
+  *) die "cannot check skills-lock.json" ;;
+esac
+names=$(node "$here/scripts/check-skills-lock.mjs" --root . --source "$source" --names) || die "cannot read the names of the skills"
 # .agents and .agents/skills must be real folders (or absent) in the default
 # branch: the update writes there.
 for dir in .agents .agents/skills; do
@@ -194,6 +202,14 @@ node -e '
   fs.writeFileSync(process.argv[4], moves.join(""));
  ' -- "$work/lock-before.json" "$work/lock-after.json" "$work/table" "$work/moves" || die "cannot compare the locks"
 awk '$3 == "removed" { print $1 }' "$work/table" >"$work/removed"
+# Each skill with a changed file in the staged tree. The lock alone does not
+# show it: a person can change a vendored skill and leave its hash, and the
+# update then replaces that text. check-staged-update.mjs checked each path.
+git diff --cached --no-renames --name-only -z "$bot_base_sha" -- .agents/skills >"$work/changed" || die "git diff failed"
+tr '\0' '\n' <"$work/changed" | awk -F / '$3 ~ /^[a-z0-9][a-z0-9._-]*$/ { print $3 }' | sort -u >"$work/touched"
+# The skills whose text changes with no change of the lock hash.
+awk 'FILENAME == ARGV[1] { hash[$1] = 1; next } !($1 in hash)' "$work/table" "$work/touched" >"$work/local"
+[[ ! -s $work/changed || -s $work/touched ]] || die "cannot read the changed skills"
 
 # The key of this update: the lock entries of the source. A person declines
 # an update when they close its pull request without a merge.
@@ -226,7 +242,7 @@ if [[ -s $work/table ]]; then
 elif [[ -s $work/moves ]]; then
   title="chore: move the agent skills from $name"
   printf '%s\n\n%s\n\n%s\n' "$title" \
-    "$(wrap "Update skillPath in skills-lock.json to $at of $source, where these skills are in another plugin. Their files did not change.")" \
+    "$(wrap "Update skillPath in skills-lock.json to $at of $source, where these skills are in another plugin.$([[ -s $work/touched ]] || echo " Their files did not change.")")" \
     "$(awk '{ printf "- %s, from and to:\n  %s\n  %s\n", $1, $2, $3 }' "$work/moves")" >"$work/message"
 else
   title="chore: repair the agent skills from $name"
@@ -254,6 +270,10 @@ fi
     echo "| --- | --- | --- |"
     awk '{ printf "| `%s` | `%s` | `%s` |\n", $1, $2, $3 }' "$work/moves"
   fi
+  if [[ -s $work/local ]]; then
+    echo
+    echo "A file of these skills on the default branch is not the file that \`skills-lock.json\` pins, for example because a person changed it: $(awk '{ printf "%s`%s`", (NR > 1 ? ", " : ""), $0 }' "$work/local"). The update replaces it with the file of the source. To keep such a change, make it in \`$source\`."
+  fi
   if [[ -n $release ]]; then
     echo
     echo "The skills come from the release tag \`$release\`, not from the head of \`main\`."
@@ -279,7 +299,7 @@ fi
     removed_list=$(awk '{ printf "%s`%s`", (NR > 1 ? ", " : ""), $0 }' "$work/removed")
     links_list=$(awk '{ printf "%s`.claude/skills/%s`", (NR > 1 ? ", " : ""), $0 }' "$work/removed")
     echo "The update removes these skills, because \`$source\` no longer has them: $removed_list. Agents in this repository can no longer use them. Remove each mention of them, for example in \`AGENTS.md\`. The bot changes only \`.agents/skills\` and \`skills-lock.json\`, so delete their links by hand: $links_list. Do it after the merge, or on this branch, which the bot then leaves to you."
-  elif [[ -s $work/table ]]; then
+  elif [[ -s $work/table || -s $work/touched ]]; then
     echo "- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently."
     echo "- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below)."
     echo
@@ -315,13 +335,7 @@ git switch -q -C "$branch" || die "git switch failed"
 bot_commit "$work/message"
 [[ -z $(git status --porcelain --untracked-files=all) ]] || die "files are left after the commit"
 
-if [[ $dry_run == true ]]; then
-  echo "dry run: title: $title"
-  echo "dry run: commits: $(git rev-list --count "$bot_base_sha..HEAD")"
-  git -c core.quotePath=false log --reverse --format='dry run: commit: %s' --stat "$bot_base_sha..HEAD" || die "git log failed"
-  echo "dry run: body:"
-  sed 's/^/  | /' "$work/body.md"
-fi
+if [[ $dry_run == true ]]; then bot_show_dry_run "$title" "$work/body.md"; fi
 bot_push
 bot_pull_request "$title" "$work/body.md"
 echo "Done: $bot_outcome."

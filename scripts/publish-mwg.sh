@@ -37,7 +37,10 @@
 #          [--dry-run]
 # --base is the commit of main that the gates and the checks ran on. The
 # script stops when the clone is at another commit, so that it publishes
-# the change that the checks saw.
+# the change that the checks saw. main can move while the script downloads
+# and checks: just before it changes anything on GitHub, it reads main there
+# again and stops when it is not at the commit of the clone.
+# A dry run prints the title, the files of the commit and the body.
 # The body links the public workflow "Check modern-web-guidance" of --repo,
 # which runs the same gates with a public job summary, and no private run.
 # Environment: see lib/bot-pr.sh.
@@ -75,6 +78,10 @@ bot_init "$repo" "$branch" "$dry_run"
 [[ -z $base || $bot_base_sha == "$base" ]] ||
   die "main is at ${bot_base_sha:0:12}, not at ${base:0:12}, where the gates and the checks ran. Run the bump again."
 
+check_main() {
+  bot_base_is_current || die "main moved from ${bot_base_sha:0:12} during the run. Run the bump again."
+}
+
 work=$(mktemp -d)
 cleanup() {
   rm -rf "$work"
@@ -95,7 +102,7 @@ node "$here/scripts/check-staged-paths.mjs" --root . --base "$bot_base_sha" \
   --allow-file upstream/sources.json --allow-file README.md || die "the bump changes other paths"
 
 if git diff --cached --quiet; then
-  if [[ -n $bot_held ]]; then bot_outcome=none; else bot_close_stale; fi
+  if [[ -n $bot_held ]]; then bot_outcome=none; else check_main; bot_close_stale; fi
   echo "No update."
   exit 0
 fi
@@ -188,7 +195,8 @@ printf '%s\n\n%s\n' "$title" "$(fold -s -w 72 <<<"Update the modern-web-guidance
 git switch -q -C "$branch" || die "git switch failed"
 bot_commit "$work/message"
 [[ -z $(git status --porcelain --untracked-files=all) ]] || die "files are left after the commit"
-[[ $dry_run == true ]] && echo "dry run: title: $title"
+if [[ $dry_run == true ]]; then bot_show_dry_run "$title" "$work/body.md"; fi
+check_main
 bot_push
 bot_pull_request "$title" "$work/body.md"
 echo "Done: $bot_outcome."

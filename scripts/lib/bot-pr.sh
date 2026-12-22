@@ -39,11 +39,14 @@
 # so that this close is not a decline.
 #
 # Environment:
-#   GH_TOKEN        Token for git and gh, for this one repository.
+#   GH_TOKEN        Token for git and gh, for this one repository. The remote
+#                   origin must be an https URL (lib/git-safe.sh).
 #   BOT_LOGIN       User login of the App, SLUG[bot]. Default: github-actions[bot].
 #   BOT_EMAIL       Commit email. Default: the noreply email of BOT_LOGIN.
 #   BOT_USER_ID     User ID of BOT_LOGIN, for the default BOT_EMAIL.
 
+# shellcheck source=scripts/lib/git-safe.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git-safe.sh"
 bot_die() { echo "${bot_name_of_script:-bot}: $*" >&2; exit 1; }
 bot_closed_marker='<!-- skills-bot: closed by the bot -->'
 
@@ -52,6 +55,9 @@ bot_init() {
   bot_repo=$1 bot_branch=$2 bot_dry_run=$3
   [[ $bot_repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || bot_die "bad repository name"
   : "${GH_TOKEN:?set GH_TOKEN}"
+  # The repository chooses the content of the clone: no filter, hook or
+  # config of the machine for any git command from here on.
+  safe_git_env "$(pwd -P)"
   bot_login=${BOT_LOGIN:-github-actions[bot]}
   [[ $bot_login =~ ^[a-z0-9-]+\[bot\]$ ]] || bot_die "BOT_LOGIN must be SLUG[bot]"
   bot_slug=${bot_login%\[bot\]}
@@ -70,13 +76,15 @@ bot_init() {
   bot_base_sha=$(git rev-parse HEAD)
 }
 
-# Hooks and fsmonitor stay off for each git command of the bot.
-bot_git() {
-  GIT_CONFIG_COUNT=3 \
-    GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $bot_b64" \
-    GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
-    GIT_CONFIG_KEY_2=core.fsmonitor GIT_CONFIG_VALUE_2=false \
-    git "$@"
+# A git command that needs the token.
+bot_git() { git_with_token "$bot_b64" "$@"; }
+
+# bot_base_is_current: true when the default branch on GitHub is still at the
+# commit of the checkout.
+bot_base_is_current() {
+  local out
+  out=$(bot_git ls-remote --refs origin "refs/heads/$bot_base") || bot_die "cannot read the default branch"
+  [[ $(awk -F '\t' -v ref="refs/heads/$bot_base" '$2 == ref { print $1 }' <<<"$out") == "$bot_base_sha" ]]
 }
 
 bot_gh_change() {
@@ -128,6 +136,16 @@ bot_commit() {
     commit -q --no-verify -F "$message" "$@" || bot_die "git commit failed"
 }
 
+# bot_show_dry_run TITLE BODY_FILE: the title, the files of each commit and
+# the body, for a dry run.
+bot_show_dry_run() {
+  echo "dry run: title: $1"
+  echo "dry run: commits: $(git rev-list --count "$bot_base_sha..HEAD")"
+  git -c core.quotePath=false log --reverse --format='dry run: commit: %s' --stat "$bot_base_sha..HEAD" || bot_die "git log failed"
+  echo "dry run: body:"
+  sed 's/^/  | /' "$2"
+}
+
 # bot_marker KEY: the line near the end of a body of the bot that names the
 # update. bot_pull_request adds bot_tip_marker after it.
 bot_marker() { echo "<!-- skills-bot: $bot_branch $1 -->"; }
@@ -162,8 +180,15 @@ bot_push() {
       bot_tip=$bot_remote_sha
       return 0
     fi
-    # merge-tree fails on a conflict, or with no merge base (a shallow
-    # clone): then the bot pushes.
+    # A shallow clone does not have the merge base after a new commit on the
+    # default branch: get the history first. It needs this only here, when
+    # the branch is there and the default branch moved.
+    if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+      bot_git fetch -q --no-tags --unshallow origin "+refs/heads/$bot_base:refs/remotes/origin/$bot_base" \
+        "+refs/heads/$bot_branch:refs/remotes/origin/$bot_branch" || bot_die "cannot fetch the history"
+      [[ $(git rev-parse "origin/$bot_branch") == "$bot_remote_sha" ]] || bot_die "the branch changed during the run"
+    fi
+    # merge-tree fails on a conflict: then the bot pushes.
     if merged=$(git merge-tree --write-tree "$bot_base_sha" "origin/$bot_branch" 2>/dev/null) &&
       [[ ${merged%%$'\n'*} == "$head_tree" ]]; then
       echo "The branch still gives this update on the default branch, so the bot does not push."
