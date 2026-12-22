@@ -440,17 +440,20 @@ The `update` command does not add a skill that is new in this repository. Use
 
 The "Skills are current" job of `agent-skills.yml` runs once a week. It
 compares the lock with the release that the update pull requests take
-(`scripts/resolve-release.sh`, see below), never with the head of `main`.
-It fails when that release has another version of a skill than the lock.
-Then the bot has an update pull request open, or opens one on its next run:
-review it and merge it. So the job does not fail while a new release waits
-its 3 days, or while `main` has skill changes that no release has. While no
-release is 3 days old, it passes with a notice and compares nothing. It
-reads the releases with the API and `GITHUB_TOKEN` of the workflow, and
-clones the tag from github.com, as the old check cloned `main`. Only this
-mode (`upstream: "true"`) gets the token: the default check runs offline,
-also on `pull_request`, with no token. The upstream mode needs bash 4 or
-later, `gh` and `jq` on the runner. GitHub-hosted runners have them; on a
+(`scripts/resolve-release.sh`, see below), never with the head of `main`. It
+fails when that release has another version of a skill than the lock. Then the
+bot has an update pull request open, or opens one on its next run: review it
+and merge it. When the release has no skill at the path of the lock, the
+message names that path and the new path of a skill that moved. The bot opens
+no pull request when the release has no skill of the repository left; then
+follow the steps by hand in the message. So the job does not fail while a new
+release waits its 3 days, or while `main` has skill changes that no release
+has. While no release is 3 days old, it passes with a notice and compares
+nothing. It reads the releases with the API and `GITHUB_TOKEN` of the
+workflow, and clones the tag from github.com, as the old check cloned `main`.
+Only this mode (`upstream: "true"`) gets the token: the default check runs
+offline, also on `pull_request`, with no token. The upstream mode needs bash 4
+or later, `gh` and `jq` on the runner. GitHub-hosted runners have them; on a
 runner without one, the check fails and names what is missing.
 
 ## Update pull requests
@@ -494,7 +497,11 @@ the rule of 14 days. The rules fail closed:
 - The age counts from the latest of the publish time of the GitHub release,
   the tagger date and the committer date of the commit. A tag that moved
   to a new commit with honest dates waits its 3 days again.
-- A tag whose commit is not on `main` does not count.
+- A tag whose commit is not on `main` does not count, also when the two have
+  no common history.
+- A time that is not a valid ISO time stops the script. The 3 days count to
+  the fraction of a second. An annotated tag with no tagger date does not
+  count.
 
 An older release can then be the newest one that counts. One gap stays:
 an admin moves a tag to a commit on `main` with backdated dates (a tagger
@@ -508,7 +515,9 @@ move. Only admins can push release tags; do not move one.
 The first job of a run resolves the release to one commit. The build, the
 publish job, the commit message, the body and the marker of the run all use
 that tag and that commit, and the publish job checks each rule again with
-the same script before it uses the key.
+the same script before it uses the key. The release must then still be the
+newest one that counts: a new attempt of an old run stops, so it cannot take
+the consumers back to an older release.
 
 In each consumer, the pull request does these things:
 
@@ -527,8 +536,10 @@ In each consumer, the pull request does these things:
   "manual": a person moves it to the new skills by hand.
 - A skill that moved to another plugin here gets its new `skillPath`, and
   the body shows the path before and after.
-- For a change of skill text the body ticks neither box under "Breaking
+- When a file of a skill changes, the body ticks neither box under "Breaking
   Changes": the bot cannot tell what new instructions do in a repository.
+  That is also so when a person changed a copied skill and the update puts
+  the text of the source back; the body then names the skill.
 - The bot opens no pull request in a repository whose default branch does
   not need a pull request with one approval and the approval of the last
   push. It reports that repository as "held". So a new consumer gets pull
@@ -536,7 +547,8 @@ In each consumer, the pull request does these things:
 - The bot changes nothing in a repository whose setup needs a fix by a
   person, and reports it as "needs-setup": no `-text` attribute on
   `.agents/skills`, a `skills-lock.json` that is not a valid lock, a lock
-  entry of this repository with a `ref`, `.agents` or a skill folder that is
+  entry of this repository with a `ref`, with another `sourceType` than
+  `github` or with a bad name, `.agents` or a skill folder that is
   a symbolic link, or a skill without its link `.claude/skills/NAME` in the
   default branch. The run goes on with the other consumers and does not
   fail for it.
@@ -547,9 +559,10 @@ only for another update, or when the branch no longer merges into the
 default branch with the result of this update (a conflict). Then it makes
 the branch again from the default branch. A new commit on the default
 branch alone makes no push, so the approvals and the checks of the pull
-request stay. When nothing changed and the pull request of the bot is still
-open, the bot marks it as closed by the bot and closes it. It does not
-delete the branch.
+request stay. To see this, the bot needs the common history of the two
+branches; in a shallow clone it gets the full history first. When nothing
+changed and the pull request of the bot is still open, the bot marks it as
+closed by the bot and closes it. It does not delete the branch.
 
 Each body ends with two hidden markers: one names the update (the lock
 entries of this repository), and one names the commit that the bot
@@ -587,33 +600,46 @@ The App token makes the pull request, so the checks of the consumer run as
 they do for a person. A pull request from `GITHUB_TOKEN` starts no workflow
 run until a person approves it.
 
-### The two jobs
+### The three jobs
 
 The skills CLI is third-party code. It never runs in a job that can read the
-App key. Both jobs of "Update consumers" use the same commit of this
-repository: the commit of the release that a first job resolves with
-`scripts/resolve-release.sh`.
+App key. "Update consumers" has three jobs, and the last two use the commit
+that the first one resolves:
 
-1. "Build the skills" has no environment and no secret. It checks out the
+1. "Resolve the release" has no secret. It picks the release with
+   `scripts/resolve-release.sh`, resolves it to one commit, and decides if
+   the run goes on.
+2. "Build the skills" has no environment and no secret. It checks out the
    pinned scripts and this repository at that commit. That input is public.
    `scripts/build-skills.sh` runs the pinned skills CLI on it. The CLI
    installs each skill into a scratch repository. The artifact has the skill
    folders and their lock entries, so it holds only public content. The job
    reads no consumer.
-2. "Open the pull requests" has the environment `skills-bot` of the bot
+3. "Open the pull requests" has the environment `skills-bot` of the bot
    repository. It is the only job with the key, and it runs no third-party
    code. It runs `scripts/resolve-release.sh --check` first: the tag must
    still name the same commit, have its GitHub release, still name the
-   commit of that release, be on `main` and be at least 3 days old. It
+   commit of that release, be on `main`, be at least 3 days old and be the
+   newest release that counts. It
    checks out the pinned scripts and this repository at that commit, with
    the full history and the tags, and stops when a checkout is at another
    commit or the tag names another commit there.
    `scripts/update-consumers.sh` lists the repositories of the installations
    and, for each consumer, runs `scripts/publish-update.sh`:
-   - It makes a token for that one repository with
-     `scripts/app-token.mjs`: read-only in a dry run, and contents and pull
-     requests write in a real run, with no workflows permission. Each token
-     is revoked after use.
+   - `scripts/app-token.mjs` makes each token for that one repository. A
+     token that can only read contents gets the lock and the clone. Then the
+     script revokes it and makes the token for the update: read-only in a dry
+     run, and contents and pull requests write in a real run, with no
+     workflows permission. `scripts/lock-status.mjs` checks the lock entries
+     first, so a repository whose lock needs a fix gets no token that can
+     write.
+   - The content of a consumer starts nothing. `scripts/lib/git-safe.sh`
+     turns off the git config of the runner, filters (also Git LFS), hooks,
+     fsmonitor and credential helpers, and allows only https. A file of Git
+     LFS stays its pointer.
+   - Text of a consumer or of the artifact goes into the log between
+     `::stop-commands::` and a random word, so that no line of it is a
+     command for the runner.
    - `scripts/apply-update.mjs` reads `build.json` of the artifact as data:
      it opens the file without following a link and parses it with
      `JSON.parse`. It compares each skill folder of the artifact with the git
@@ -689,6 +715,8 @@ job to its `agent-skills.yml`:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          # The bot compares its branch with the history of the default branch.
+          fetch-depth: 0
           persist-credentials: false
       - uses: qoax-community/qoax-agent-skills@<commit> # vX.Y.Z
         with:
@@ -708,8 +736,12 @@ In this mode, `scripts/update-pr.sh` picks the same release as the central
 bot (`scripts/resolve-release.sh`: the newest `vX.Y.Z` on `main` that is at
 least 3 days old), clones this repository and checks out the commit of that
 release (file content only for the checkout), runs `build-skills.sh` in a
-subshell without the token, and then runs `publish-update.sh` with the same
-checks as the central bot. While no release is 3 days old, it passes
+subshell without the token, and then runs `publish-update.sh`. That makes the
+same checks of the skills, the lock and the staged tree as the central bot.
+One check is only in the central bot: this mode does not look at the rules of
+the default branch, so it opens a pull request also in a repository that needs
+no review. Add a ruleset that needs one approval and the approval of the last
+push yourself. While no release is 3 days old, it passes
 with a notice and changes nothing; an error of the API fails it. Like the
 upstream check, it needs bash 4 or later, `gh` and `jq` on the runner. The
 skills CLI runs in the same job as the token, and a process of the same job
@@ -868,7 +900,8 @@ The bump workflow of the bot runs each Tuesday and by hand:
    the clone of `main`: `sync-upstream.mjs` imports only a transform of the
    pinned scripts, by a plain name, and refuses a patch that makes a link.
    `scripts/publish-mwg.sh` of the pinned scripts stops when `main` is no
-   longer at the commit of the gates (`--base`), and makes the change again
+   longer at the commit of the gates (`--base`), also when `main` moves
+   while the script runs, and makes the change again
    with `bump-mwg.mjs --apply-only`. That checks the age of the version and
    of the upstream commit again, that npm still has the version, that the
    tag still names the same commit and npm still gives the same integrity,
@@ -894,7 +927,7 @@ The bump workflow of the bot runs each Tuesday and by hand:
 To bump to one version, run the bot workflow by hand and give the version.
 The version must be newer than the pin and at least 14 days old. "force"
 bumps also when the pin is less than 28 days old. "dry-run" is on by
-default.
+default. A dry run prints the title, the files of the commit and the body.
 
 To bump on a computer, run this command in a clean clone. Then commit and
 open a pull request:
@@ -926,8 +959,10 @@ Use these steps when a CLI release is bad or the skill must go:
   session. No permanent personal opt-out is tested.
 
 An npm version cannot change after its publish. But the publisher can
-unpublish a version in the first 72 hours. Pin a version only when it is
-older than 72 hours.
+unpublish a version in the first 72 hours. Pin a package or an action from
+outside only when its release is at least 14 days old: that is the rule of
+the organisation, also for a bump by hand. The 3 days of "Update pull
+requests" are only for the releases of this repository.
 
 ## Releases
 
@@ -956,10 +991,15 @@ vX.Y.Z" with the commands, once for each tag. When a second bump lands
 before the tag, it puts the commands for the new commit into the open
 issue. The tag push starts
 the release workflow, which makes the GitHub release, with notes from the
-merged pull requests. The skills bot in the private bot repository looks
+merged pull requests. The workflow gives the commit of the tag as the target
+of the release, then reads the release again. It fails when the release does
+not name that commit or when the tag moved meanwhile. Do not use such a
+release: make a new tag. A release that was there before gets only a warning
+when it names no commit. The skills bot in the private bot repository looks
 for a new release every six hours, and opens the update pull requests once
 the release is 3 days old (see "Update pull requests"). A run by hand there
-takes the same release, so it cannot skip the 3 days. The bot does not take
+cannot skip the 3 days: before they pass, it takes the newest release that is
+old enough, which is an older one. The bot does not take
 a tag without a GitHub release. If the release workflow does not start, run
 it by hand:
 
