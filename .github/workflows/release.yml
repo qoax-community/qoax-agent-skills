@@ -2,8 +2,13 @@ name: Release
 
 # Makes the GitHub release of each tag, because consumers pin the action by the
 # commit of a release tag. Run it by hand for a tag that has no release.
-# The release names the commit of the tag as its target (target_commitish),
-# so scripts/resolve-release.sh can refuse the tag if it moves later.
+# The tag is there before the release, so --target makes no tag. GitHub still
+# stores its value in the release (target_commitish), and
+# scripts/resolve-release.sh refuses the tag when it names another commit
+# later. GitHub does not promise to store it, so the job reads the release
+# again: it fails when the release does not name the commit, or when the tag
+# moved. Then no consumer is at risk (resolve-release.sh still has its other
+# rules), but the protection against a moved tag is weaker.
 on:
   push:
     tags: ["v*.*.*"]
@@ -29,8 +34,12 @@ jobs:
     steps:
       - name: Make the release
         run: |
+          target() { gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .target_commitish; }
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists."
+            named=$(target)
+            [[ $named =~ ^[0-9a-f]{40}$ ]] ||
+              echo "::warning::The release $TAG names $named and no commit, so resolve-release.sh has only its dates to see a moved tag."
             exit 0
           fi
           commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
@@ -40,3 +49,10 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" --verify-tag --target "$commit" --title "$TAG" --generate-notes
+          named=$(target)
+          now=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          if [[ $named != "$commit" || $now != "$commit" ]]; then
+            echo "::error::The release $TAG is there, but it names $named and the tag names $now, not $commit. Do not use this release: make a new tag."
+            exit 1
+          fi
+          echo "Release $TAG names the commit $commit."
