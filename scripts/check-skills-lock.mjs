@@ -242,6 +242,30 @@ async function fetchOtherSources() {
 
 const updateCommand = (name) => `DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y ${name}`;
 
+// The lock names a skill folder that the release does not have: the skill
+// moved to another plugin, or it went. The bot has a pull request for both,
+// except when no skill of the repository is left in the release: then it
+// opens none and gives the outcome "manual". So the message has both ways.
+async function missingInRelease(name, entry) {
+  const found = [];
+  const plugins = join(upstream, "plugins");
+  const pluginsStat = await exists(plugins);
+  if (/^[a-z0-9][a-z0-9._-]*$/.test(name) && pluginsStat?.isDirectory()) {
+    for (const plugin of (await readdir(plugins)).sort()) {
+      const path = `plugins/${plugin}/skills/${name}/SKILL.md`;
+      if ((await exists(join(upstream, path)))?.isFile()) found.push(path);
+    }
+  }
+  const inRelease = `${release} of ${entry.source}, the release that the update pull requests take`;
+  if (found.length > 0) {
+    return `${entry.skillPath} is not in ${inRelease}: the skill moved to ${found.join(", ")}. Merge the open update pull request, which changes the skillPath. ` +
+      `With no such pull request, run: DISABLE_TELEMETRY=1 npx skills@1.7.3 add ${entry.source} --skill ${name}`;
+  }
+  return `${entry.skillPath} is not in ${inRelease}: the source removed or renamed the skill. If an update pull request is open, merge it: it removes the skill. ` +
+    `If the bot opened none (it reports "manual" when the release has no skill of this repository), do it by hand: add the skill that replaces it, if there is one, ` +
+    `then run: DISABLE_TELEMETRY=1 npx skills@1.7.3 remove ${name}`;
+}
+
 // Compare each lock entry with the skill folder in a checkout of its source.
 // The skills CLI takes the hash on the source folder, so the two must match.
 async function checkUpstream() {
@@ -254,7 +278,7 @@ async function checkUpstream() {
     const dir = join(upstream, dirname(entry.skillPath));
     const stat = await exists(dir);
     if (!stat || !stat.isDirectory()) {
-      if (release) fail(name, `${name} is not in ${release} of ${entry.source}, the release that the update pull requests take. Merge the open update pull request, which removes it.`);
+      if (release) fail(name, await missingInRelease(name, entry));
       else fail(name, `${name} is no longer in ${entry.source}. Run: DISABLE_TELEMETRY=1 npx skills@1.7.3 remove ${name}`);
       continue;
     }
