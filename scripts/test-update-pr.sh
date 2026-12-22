@@ -17,8 +17,12 @@
 # - a local HTTP server is the App API for app-token.mjs. It checks the JWT
 #   and records each token request and revoke.
 #
-# Needs bash 4, node, git, jq and npm (the skills CLI comes from the npm
-# registry).
+# The scripts read no global git config (lib/git-safe.sh), and they allow only
+# https. So the git wrapper itself adds the rule that sends the URL of the
+# consumer to "origin", and allows files.
+#
+# Needs bash 4, node, git, jq and npm (npm ci gets the skills CLI from the
+# npm registry, at the versions of scripts/skills-cli/package-lock.json).
 set -euo pipefail
 ((BASH_VERSINFO[0] >= 4)) || { echo "test-update-pr: needs bash 4 or later" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -53,7 +57,6 @@ release() { # $1 = tag. Changes grill-me and tags the result.
 
 export GIT_CONFIG_GLOBAL="$work/gitconfig"
 git config --file "$GIT_CONFIG_GLOBAL" "url.file://$work/src.insteadOf" "https://github.com/$source.git"
-git config --file "$GIT_CONFIG_GLOBAL" "url.file://$work/origin.git.insteadOf" "https://github.com/test/consumer.git"
 git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
 
 mkdir -p "$work/bin" "$work/activity"
@@ -141,6 +144,7 @@ real_git=$(command -v git)
 cat >"$work/bin/git" <<EOF
 #!/usr/bin/env bash
 real="$real_git"
+rules=(-c "url.file://$work/origin.git.insteadOf=https://github.com/test/consumer.git" -c protocol.file.allow=always)
 EOF
 cat >>"$work/bin/git" <<'EOF'
 # Each commit message that a script gives with -F, for the check of the
@@ -154,12 +158,19 @@ if [[ " $* " == *" commit "* ]]; then
     fi
   done
 fi
+# The token that a clone gets, from the config in its environment.
+if [[ $1 == clone ]]; then
+  for ((i = 0; i < ${GIT_CONFIG_COUNT:-0}; i++)); do
+    value=GIT_CONFIG_VALUE_$i
+    [[ ${!value} != "AUTHORIZATION: basic "* ]] || { base64 -d <<<"${!value##* }" | sed 's/^x-access-token://'; echo; } >>"$FAKE_WORK/clone-tokens.log"
+  done
+fi
 push=false
 for arg in "$@"; do [[ $arg == push ]] && { push=true; break; }; done
-[[ $push == true && -d $FAKE_WORK/origin.git ]] || exec "$real" "$@"
+[[ $push == true && -d $FAKE_WORK/origin.git ]] || exec "$real" "${rules[@]}" "$@"
 refs() { "$real" --git-dir="$FAKE_WORK/origin.git" for-each-ref --format='%(refname) %(objectname)' refs/heads; }
 before=$(refs)
-"$real" "$@"
+"$real" "${rules[@]}" "$@"
 status=$?
 if ((status == 0)); then
   while read -r ref sha; do
@@ -177,7 +188,10 @@ cat >"$work/bin/node" <<EOF
 case "\$*" in *skills/bin/cli.mjs*) env >"$work/cli.env" ;; esac
 exec "$real_node" "\$@"
 EOF
-chmod +x "$work/bin/gh" "$work/bin/git" "$work/bin/node"
+# npx would resolve the dependencies of the skills CLI again, with no 14-day
+# rule. No script and no fixture of this test may run it.
+printf '#!/bin/sh\necho "npx $*" >>"%s/npx-calls.log"\nexit 97\n' "$work" >"$work/bin/npx"
+chmod +x "$work/bin/gh" "$work/bin/git" "$work/bin/node" "$work/bin/npx"
 export PATH="$work/bin:$PATH"
 
 # The App API for app-token.mjs.
@@ -219,9 +233,9 @@ createServer((req, res) => {
     const m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(url.pathname);
     if (req.method === "POST" && m) {
       const body = JSON.parse(data || "{}");
-      appendFileSync(`${w}/mints.log`, `${JSON.stringify({ installation: m[1], ...body })}\n`);
-      if (existsSync(`${w}/api-fail-write`) && body.permissions?.contents === "write") return send(res, 403, { message: "Forbidden" });
       const token = `tok-${++n}`;
+      appendFileSync(`${w}/mints.log`, `${JSON.stringify({ installation: m[1], ...body, token })}\n`);
+      if (existsSync(`${w}/api-fail-write`) && body.permissions?.contents === "write") return send(res, 403, { message: "Forbidden" });
       const permissions = { ...body.permissions, metadata: "read" };
       if (existsSync(`${w}/api-extra-permission`)) permissions.administration = "write";
       const out = { token, permissions, repository_selection: "selected" };
@@ -242,12 +256,15 @@ export SKILLS_BOT_CLIENT_ID=client-id-test
 
 # The consumer: two shared skills, one skill of another source, a tracked
 # docs file and a workflow that pins the action at v1.0.0. The .npmrc comes
-# after the add, because npx reads it.
+# after the add, because npm reads it.
 mkdir -p "$work/consumer" && cd "$work/consumer"
 git_q init -q
 printf '/.agents/skills/** -text\n' >.gitattributes
-mkdir -p "$work/home/.claude"
-HOME="$work/home" DISABLE_TELEMETRY=1 npx --yes skills@1.7.3 add "$source" \
+# The skills CLI of the pinned lock, as in build-skills.sh, which finds it here.
+mkdir -p "$work/home/.claude" "$SKILLS_CLI_DIR"
+cp "$here/scripts/skills-cli/package.json" "$here/scripts/skills-cli/package-lock.json" "$SKILLS_CLI_DIR/"
+(cd "$SKILLS_CLI_DIR" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error) >&2 || fail "cannot install the skills CLI"
+HOME="$work/home" DISABLE_TELEMETRY=1 node "$SKILLS_CLI_DIR/node_modules/skills/bin/cli.mjs" add "$source" \
   --skill grill-me writing-code-comments -a claude-code codex gemini-cli -y >/dev/null
 printf 'registry=http://127.0.0.1:9/\n' >.npmrc
 mkdir -p .agents/skills/other-skill .github/workflows docs
@@ -480,9 +497,13 @@ git_q commit -q --allow-empty -m "chore: move main again"
 git push -q origin main
 git clone -q --depth 1 "file://$work/origin.git" "$work/shallow"
 cd "$work/shallow"
+tip=$(remote)
+: >"$work/gh.log"
 run
-git merge-base --is-ancestor origin/main "$(remote)" || { show; fail "the branch is not on the new main"; }
-ok "a shallow clone works, and the branch moves to the new main"
+[[ $(remote) == "$tip" ]] || { show; fail "a shallow clone pushed again only because main moved"; }
+grep -q "Done: current" "$work/run.log" || { show; fail "the pull request is not current in a shallow clone"; }
+grep -q "^gh pr edit " "$work/gh.log" && fail "the bot edited the pull request in a shallow clone"
+ok "a shallow clone finds the merge base: a move of main alone makes no push"
 
 # 10. A token kept in .git/config: the bot stops.
 git config http.https://github.com/.extraheader "AUTHORIZATION: basic eA=="
@@ -498,7 +519,7 @@ ok "a token in .git/config stops the bot"
 cd "$work/consumer"
 : >"$work/bodies.log"
 git fetch -q origin
-git merge -q --ff-only "origin/$branch"
+git_q merge -q --no-edit "origin/$branch"
 git push -q origin main
 : >"$work/gh.log"
 run
@@ -914,6 +935,8 @@ commands() { (cd "$rel" && GITHUB_REPOSITORY=qoax-community/qoax-agent-skills GI
 commands "$before" || { show; fail "release-commands.sh failed"; }
 grep -qF "git tag -a v1.0.1 -m v1.0.1 -m 'modern-web-guidance v1.0.1 to v1.0.2.' $(git -C "$rel" rev-parse HEAD) && git push origin refs/tags/v1.0.1" "$work/rel.md" ||
   { cat "$work/rel.md" >&2; fail "release-commands.sh printed the wrong tag command"; }
+grep -q "takes a release only once it is 3 days old. Until then, .*also a run of its .* by hand" "$work/rel.md" ||
+  { cat "$work/rel.md" >&2; fail "release-commands.sh does not say that a run by hand takes the older release for 3 days"; }
 before=$(git -C "$rel" rev-parse HEAD)
 set_release "v1.0.3 \$(touch $work/PWNED)" three
 : >"$work/rel.md"
@@ -1167,6 +1190,7 @@ grep -q "^dry run: title: chore: move the agent skills from qoax-agent-skills$" 
 grep -qF '| `grill-me` | `plugins/qoax-agent-skills/skills/grill-me/SKILL.md` | `plugins/asd-ste100/skills/grill-me/SKILL.md` |' "$work/run.log" ||
   { show; fail "the body does not show the move"; }
 grep -q "repair" "$work/run.log" && { show; fail "a move is called a repair"; }
+grep -qF -- "- [x] **No**" "$work/run.log" || { show; fail "a move that changes no skill file is not marked as compatible"; }
 git switch -q main
 rm -rf "$work/src-move"
 ok "a skill that moves to another plugin is called a move, with its skillPath before and after"
@@ -1335,7 +1359,9 @@ case $path in
     exit 0 ;;
   repos/*/git/tags/*) file=tag-${path##*/} ;;
   repos/*/git/commits/*) file=commit-${path##*/} ;;
-  repos/*/compare/*) c=${path##*/}; file=compare-${c%%...*} ;;
+  repos/*/compare/*)
+    [[ -f $RR/fail-compare ]] && { echo "gh: Service Unavailable (HTTP 503)" >&2; exit 1; }
+    c=${path##*/}; file=compare-${c%%...*} ;;
   *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
 [[ -f $RR/api/$file.json ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -1409,7 +1435,7 @@ refuse "refuse v1.10.0: released $(ago 0.5), less than 3 days ago" --check v1.10
 refuse "refuse v1.9.0: its GitHub release was made for the commit $(sha 999)" --check v1.9.0 "$(sha 19)"
 refuse "refuse v1.4.1: it has no GitHub release" --check v1.4.1 "$(sha 1410)"
 refuse "refuse v1.5.0: its GitHub release is a pre-release" --check v1.5.0 "$(sha 15)"
-refuse "cannot read the tag v2.0.0" --check v2.0.0 "$(sha 11)"
+refuse "refuse v2.0.0: there is no such tag" --check v2.0.0 "$(sha 11)"
 if bash "$here/scripts/resolve-release.sh" --source "$source" --check v1.1.0 main >/dev/null 2>&1; then fail "--check took a commit that is not a SHA"; fi
 ok "--check refuses a young release, another commit, a commit off main, a moved tag and a tag without a release"
 
@@ -1423,6 +1449,49 @@ status=0 && resolve >/dev/null || status=$?
 rm "$rr/fail"
 echo '{"status":"ahead"}' >"$rr/api/compare-$(sha 11).json"
 ok "resolve-release.sh exits 3 when no release passes, and 1 when the API fails"
+
+# The publish job of an old run, started again after a newer release passed
+# the rules: --check refuses the older release with the exit status 4.
+status=0 && resolve --check v1.1.0 "$(sha 11)" --min-age-days 1 >/dev/null || status=$?
+[[ $status == 4 ]] || { cat "$rr/err" >&2; fail "--check of a release that is no longer the newest gave $status, not 4"; }
+grep -qF "refuse v1.1.0: v1.3.0 is the release to take now" "$rr/err" || { cat "$rr/err" >&2; fail "--check did not name the newer release"; }
+ok "--check refuses a release when a newer one passes the rules, so an old run cannot take consumers back"
+
+# A tag with no common history with main (an orphan branch): the compare API
+# gives 404. The tag is skipped; another error of that API still stops.
+mv "$rr/api/compare-$(sha 121).json" "$rr/compare-121"
+[[ $(resolve | head -1) == tag=v1.1.0 ]] || { cat "$rr/err" >&2; fail "a tag with no common history with main stopped resolve-release.sh"; }
+grep -qF "skip v1.2.1: its commit is not on main (no common history)" "$rr/err" || { cat "$rr/err" >&2; fail "no reason for the tag with no common history"; }
+mv "$rr/compare-121" "$rr/api/compare-$(sha 121).json"
+touch "$rr/fail-compare"
+status=0 && resolve >/dev/null || status=$?
+rm "$rr/fail-compare"
+[[ $status == 1 ]] || fail "resolve-release.sh gave $status, not 1, when the compare API failed"
+ok "resolve-release.sh skips a tag with no common history with main, and stops on another error of the compare API"
+
+# The times of a release: a bad one stops the script, and the 3 days count to
+# the fraction of a second.
+cp "$rr/api/releases.json" "$rr/releases-good"
+published() { jq --arg p "$1" 'map(if .tag_name == "v1.1.0" then .published_at = $p else . end)' "$rr/releases-good" >"$rr/api/releases.json"; }
+for value in yesterday 2026-12-16 2026-02-30T00:00:00Z 2026-12-16T00:00:00 "2026-12-16T00:00:00Z x" ""; do
+  published "$value"
+  status=0 && resolve >/dev/null || status=$?
+  [[ $status == 1 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh gave $status, not 1, for the published_at '$value'"; }
+  grep -q "bad time" "$rr/err" || { cat "$rr/err" >&2; fail "no message about the published_at '$value'"; }
+done
+published 2026-12-18T00:00:00.900Z
+status=0 && resolve >/dev/null || status=$?
+[[ $status == 3 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh took a release 0.9 seconds before its 3 days"; }
+[[ $(resolve --now "$now.9" | head -1) == tag=v1.1.0 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh refused a release of exactly 3 days"; }
+published 2026-12-18T02:00:00+02:00
+[[ $(resolve | head -1) == tag=v1.1.0 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh did not read a time with an offset"; }
+cp "$rr/releases-good" "$rr/api/releases.json"
+cp "$rr/api/tag-$(sha 13).json" "$rr/tag-13"
+jq 'del(.tagger)' "$rr/tag-13" >"$rr/api/tag-$(sha 13).json"
+resolve --min-age-days 1 >/dev/null || true
+grep -qF "skip v1.3.0: its tag object has no tagger date" "$rr/err" || { cat "$rr/err" >&2; fail "an annotated tag with no tagger date used another date"; }
+mv "$rr/tag-13" "$rr/api/tag-$(sha 13).json"
+ok "resolve-release.sh stops on a time that is not valid, and counts the 3 days to the fraction of a second"
 
 # 50b. The one-job update (update-pr.sh, the action with update "true"):
 # with no release that is 3 days old it has nothing to do and passes with a
@@ -1526,7 +1595,7 @@ ok "a move of the default branch alone makes no push; a conflict makes the branc
 
 # 54. A lock entry with a ref, or .agents as a symbolic link, is a setup
 # problem of the consumer: the outcome is needs-setup and nothing changes.
-for setup in ref agents-link; do
+for setup in ref no-type agents-link; do
   git_q switch -q -c "main-$setup" main
   case $setup in
     ref)
@@ -1536,6 +1605,13 @@ for setup in ref agents-link; do
         lock.skills["grill-me"].ref = "main";
         fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
       ' && why="has a ref" ;;
+    no-type)
+      # shellcheck disable=SC2016 # JavaScript, not shell.
+      node -e '
+        const fs = require("fs"); const lock = JSON.parse(fs.readFileSync("skills-lock.json", "utf-8"));
+        delete lock.skills["grill-me"].sourceType;
+        fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
+      ' && why='grill-me does not have the sourceType "github"' ;;
     agents-link) git_q mv .agents .agents-real && ln -s .agents-real .agents && why=".agents is not a folder in the default branch" ;;
   esac
   git_q add -A && git_q commit -q -m "chore: setup $setup"
@@ -1550,7 +1626,7 @@ for setup in ref agents-link; do
   [[ -z $(git ls-remote origin "refs/heads/agent-skills/$setup") ]] || fail "the bot pushed with a setup problem ($setup)"
   git switch -q -f main
 done
-ok "a lock entry with a ref and .agents as a symbolic link are needs-setup, not a failure"
+ok "a lock entry with a ref or no sourceType and .agents as a symbolic link are needs-setup, not a failure"
 
 # 55. update-consumers.sh tries each consumer and then exits 3 when one
 # failed, so that the workflow still writes the marker of the release and
@@ -1571,18 +1647,6 @@ status=0
 release_tag=v1.4.0 build="$work/build-e" central --dry-run || status=$?
 ((status == 0)) || { show; fail "a dry run with no failure gave the exit status $status"; }
 ok "update-consumers.sh exits 3 after it tried each consumer and one failed, and 1 with --only"
-
-# 56. Each commit message that the scripts wrote in this test passes the
-# commit-msg hook, also the long paths of a move (test 41).
-count=0
-for msg in "$work"/messages/*; do
-  COMMIT_MSG_REPORT_ONLY=1 bash "$here/.githooks/commit-msg" "$msg" >"$work/hook.log" 2>&1 ||
-    { cat "$msg" "$work/hook.log" >&2; fail "the commit-msg hook rejects a message of the bot"; }
-  count=$((count + 1))
-done
-((count >= 10)) || fail "only $count commit messages were checked"
-grep -lq "from and to:" "$work"/messages/* || fail "the message of the move was not checked"
-ok "each of the $count commit messages of the bot passes the commit-msg hook"
 
 # 57. sync-upstream.mjs and bump-mwg.mjs write only into the clone: a
 # destination or a folder on the way that is a symbolic link stops them
@@ -1732,16 +1796,20 @@ ok "apply-update.mjs writes the source bytes that it compared, also when the art
 # the head of main. A source "cur": v2.0.0 has the skills of the lock of the
 # consumer (10 days old), v2.1.0 changes grill-me, and main changes it again
 # (no release). A fake gh answers the API from the git objects.
-awk '
-  /^    - name: Check agent skills against skills-lock.json$/ { found = 1 }
-  found && !inrun && /^ *run: \|$/ { match($0, /^ */); indent = RLENGTH; inrun = 1; next }
-  inrun {
-    if ($0 ~ /^ *$/) { print ""; next }
-    match($0, /^ */)
-    if (RLENGTH <= indent) exit
-    print substr($0, indent + 3)
-  }
-' "$here/action.yml" >"$work/current.sh"
+run_block() { # $1 = file, $2 = name of the step: prints its run: script
+  awk -v name="$2" '
+    { line = $0; sub(/^ *- name: /, "", line) }
+    /^ *- name: / && line == name { found = 1 }
+    found && !inrun && /^ *run: \|$/ { match($0, /^ */); indent = RLENGTH; inrun = 1; next }
+    inrun {
+      if ($0 ~ /^ *$/) { print ""; next }
+      match($0, /^ */)
+      if (RLENGTH <= indent) exit
+      print substr($0, indent + 3)
+    }
+  ' "$1"
+}
+run_block "$here/action.yml" "Check agent skills against skills-lock.json" >"$work/current.sh"
 grep -q "check-skills-lock.mjs" "$work/current.sh" || fail "no run: block of the check step in action.yml"
 cur=$work/cur
 rm -rf "$cur" && git clone -q --no-local "$work/src" "$cur"
@@ -1845,5 +1913,252 @@ if [[ -x /bin/bash ]] && (($(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"') < 4)); t
   grep -q "Missing: bash-4-or-later" "$work/run.log" || { show; fail "the upstream check did not name the old bash"; }
 fi
 ok "the upstream check names a missing gh, jq or bash 4"
+
+# Round 12 of the review. Each case below failed before.
+# 63. The content of a consumer starts nothing in the job with the key. The
+# runner has Git LFS in its system config, and a consumer names filters in
+# its .gitattributes. Here the system and the global config have filters,
+# hooks and an fsmonitor that leave a mark.
+cd "$work/consumer"
+git switch -q main && git reset -q --hard origin/main && git clean -fdq
+clean_main=$(git rev-parse HEAD)
+mkdir -p "$work/trap/hooks"
+for trap_name in smudge clean process other fsmonitor hooks/post-checkout hooks/reference-transaction; do
+  printf '#!/bin/sh\necho "%s" >>"%s/trap.log"\nexit 1\n' "$trap_name" "$work" >"$work/trap/$trap_name"
+  chmod +x "$work/trap/$trap_name"
+done
+git config --file "$work/trap/system" filter.lfs.smudge "$work/trap/smudge"
+git config --file "$work/trap/system" filter.lfs.clean "$work/trap/clean"
+git config --file "$work/trap/system" filter.lfs.process "$work/trap/process"
+git config --file "$work/trap/system" filter.lfs.required true
+cp "$GIT_CONFIG_GLOBAL" "$work/trap/global"
+git config --file "$work/trap/global" filter.other.smudge "$work/trap/other"
+git config --file "$work/trap/global" core.hooksPath "$work/trap/hooks"
+git config --file "$work/trap/global" core.fsmonitor "$work/trap/fsmonitor"
+printf 'docs/** filter=lfs diff=lfs merge=lfs\n.github/** filter=other\n' >>.gitattributes
+printf '[lfs]\n\turl = https://lfs.example.invalid/\n' >.lfsconfig
+git_q add -A && git_q commit -q -m "chore: use Git LFS"
+git push -q origin main
+open_pr app/test-app
+echo '[]' >"$work/closed.json"
+PUSH_ACTOR=person git push -q origin --delete "$branch"
+rm -f "$work/trap.log"
+: >"$work/mints.log"
+: >"$work/clone-tokens.log"
+GIT_CONFIG_SYSTEM="$work/trap/system" GIT_CONFIG_GLOBAL="$work/trap/global" release_tag=v1.4.0 build="$work/build-e" central --log-names ||
+  { show; cat "$work/trap.log" >&2; fail "a consumer with Git LFS failed the run"; }
+[[ ! -e $work/trap.log ]] || { sort "$work/trap.log" | uniq -c >&2; fail "the clone of a consumer ran a filter, a hook or an fsmonitor"; }
+grep -q "^test/consumer: updated" "$work/run.log" || { show; fail "a consumer with Git LFS got no update"; }
+ok "a consumer whose .gitattributes names filters starts no filter, hook or fsmonitor of the runner"
+
+# The clone gets a token that can only read. The token that can write comes
+# after the clone, and not at all when the clone fails.
+[[ $(wc -l <"$work/clone-tokens.log") -eq 1 ]] || { cat "$work/clone-tokens.log" >&2; fail "not exactly one clone with a token"; }
+jq -se --arg t "$(cat "$work/clone-tokens.log")" '(.[] | select(.token == $t) | .permissions) == {"contents":"read"}' "$work/mints.log" >/dev/null ||
+  { cat "$work/mints.log" >&2; fail "the clone got a token that can write"; }
+git show main:skills-lock.json >"$work/consumer-lock"
+mv "$work/origin.git" "$work/origin-away.git"
+: >"$work/mints.log"
+status=0
+release_tag=v1.4.0 build="$work/build-e" central --log-names || status=$?
+mv "$work/origin-away.git" "$work/origin.git"
+((status == 3)) || { show; fail "a clone that fails gave the exit status $status, not 3"; }
+grep -q '"contents":"write"' "$work/mints.log" && fail "the bot made a token that can write for a clone that failed"
+ok "the clone gets a read-only token, and the token that can write comes only after it"
+
+# 64. A lock entry that the bot cannot update is found with the read-only
+# token: needs-setup, and no token that can write.
+for entry in '{"sourceType":"local"}' '{"sourceType":null}' '{"ref":"main"}'; do
+  git show main:skills-lock.json | jq --argjson e "$entry" '.skills["grill-me"] += $e' >"$work/consumer-lock"
+  : >"$work/mints.log"
+  for only in "" test/consumer; do
+    status=0
+    release_tag=v1.4.0 build="$work/build-e" central --log-names ${only:+--only "$only"} || status=$?
+    ((status == 0)) || { show; fail "a lock entry with $entry gave the exit status $status"; }
+    grep -q "^test/consumer: needs-setup (the lock entry grill-me " "$work/run.log" || { show; fail "a lock entry with $entry is not needs-setup"; }
+  done
+  grep -q '"contents":"write"' "$work/mints.log" && fail "the bot made a token that can write for a lock entry with $entry"
+done
+git show main:skills-lock.json | jq --arg s "$source" '.skills["::error::x"] = {source: $s, sourceType: "github"}' >"$work/consumer-lock"
+release_tag=v1.4.0 build="$work/build-e" central --log-names || { show; fail "a bad skill name in the lock failed the run"; }
+grep -q "^test/consumer: needs-setup (a lock entry of the source has a name that is not a skill name)" "$work/run.log" || { show; fail "a bad skill name is not needs-setup"; }
+grep -q "::error::x" "$work/run.log" && fail "the log has the bad skill name"
+rm "$work/consumer-lock"
+ok "a lock entry with another sourceType, a ref or a bad name is needs-setup before a token that can write exists"
+
+# 65. Text of the build or of a consumer in the log cannot be a workflow
+# command. The runner reads a line that starts with "::", also after blanks.
+# commands_of prints each command that the runner would read, except masks.
+commands_of() {
+  awk '
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    stopped != "" { if (line == "::" stopped "::") stopped = ""; else if (line ~ /^::add-mask::/) print "shown: " line; next }
+    line ~ /^::stop-commands::/ { stopped = substr(line, 18); next }
+    line ~ /^::add-mask::/ { next }
+    line ~ /^::/ { print line }
+    END { if (stopped != "") print "the commands stay off" }
+  ' "$1"
+}
+rm -rf "$work/build-cmd" && cp -R "$work/build-e" "$work/build-cmd"
+ln -s nowhere "$work/build-cmd/skills/grill-me/"$'x\n::error::PWNED'
+status=0
+GITHUB_ACTIONS=true release_tag=v1.4.0 build="$work/build-cmd" central --log-names || status=$?
+((status == 3)) || { show; fail "a build with a link gave the exit status $status, not 3"; }
+grep -q "::error::PWNED" "$work/run.log" || { show; fail "the log does not show the name of the link"; }
+[[ -z $(commands_of "$work/run.log") ]] || { show; fail "the log of a consumer has a workflow command: $(commands_of "$work/run.log")"; }
+grep -q "::stop-commands::[0-9a-f]\{32\}$" "$work/run.log" || { show; fail "no random word for stop-commands"; }
+rm -rf "$work/build-cmd" && cp -R "$work/build-e" "$work/build-cmd"
+printf 'x\n::error::PWNED\n' >"$work/build-cmd/build.json"
+if GITHUB_ACTIONS=true release_tag=v1.4.0 build="$work/build-cmd" central --log-names; then fail "the run took a build.json that is no JSON"; fi
+grep -q "::error::PWNED" "$work/run.log" || { show; fail "the log does not quote the bad build.json"; }
+[[ -z $(commands_of "$work/run.log") ]] || { show; fail "the error about build.json has a workflow command: $(commands_of "$work/run.log")"; }
+rm -rf "$work/build-cmd"
+ok "text of the build or of a consumer in the log is no workflow command"
+git reset -q --hard "$clean_main"
+git push -q --force origin main
+
+# 66. publish-mwg.sh with a fake bump: main moves while the bump runs, so
+# the script stops before it pushes. A dry run prints the files and the body.
+mw=$work/mw && mkdir -p "$mw/bot/scripts/lib"
+cp "$here"/scripts/*.sh "$here"/scripts/*.mjs "$mw/bot/scripts/" && cp "$here"/scripts/lib/* "$mw/bot/scripts/lib/"
+cat >"$mw/bot/scripts/bump-mwg.mjs" <<'EOF'
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const p = "upstream/sources.json", s = JSON.parse(readFileSync(p, "utf-8")), m = s["modern-web-guidance"];
+Object.assign(m, { commit: "c".repeat(40) });
+Object.assign(m.npm, { version: "99.0.0", published: "2026-11-01T00:00:00Z" });
+writeFileSync(p, `${JSON.stringify(s, null, 2)}\n`);
+appendFileSync("plugins/modern-web-guidance/skills/modern-web-guidance/SKILL.md", "\nA new line.\n");
+if (process.env.MOVE_MAIN) execFileSync("git", ["-C", process.env.MOVE_MAIN, "push", "-q", "origin", "main"]);
+EOF
+mkdir -p "$mw/one" && cp -R "$here/plugins" "$here/upstream" "$here/README.md" "$mw/one/"
+git_q -C "$mw/one" init -q
+git_q -C "$mw/one" add -A && git_q -C "$mw/one" commit -q -m "feat: one"
+git_q clone -q --bare "$mw/one" "$mw/main.git"
+git clone -q "$mw/main.git" "$mw/src" && git clone -q "$mw/main.git" "$mw/other"
+git_q -C "$mw/other" commit -q --allow-empty -m "chore: move main"
+mwg() { # the arguments of publish-mwg.sh after the fixed ones
+  PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$mw/bot/scripts/publish-mwg.sh" --repo test/consumer --root "$mw/src" --version 99.0.0 \
+    --commit "$(printf 'c%.0s' {1..40})" --integrity sha512-AAAA== --base "$(git -C "$mw/one" rev-parse HEAD)" "$@" >"$work/run.log" 2>&1
+}
+mwg_branch() { git ls-remote "$mw/main.git" refs/heads/upstream/modern-web-guidance; }
+echo '[]' >"$work/prs.json"
+cd "$mw/src"
+mwg --dry-run || { show; fail "the dry run of publish-mwg.sh failed"; }
+grep -q "plugins/modern-web-guidance/skills/modern-web-guidance/SKILL.md *|" "$work/run.log" || { show; fail "the dry run of publish-mwg.sh does not print the files"; }
+grep -q "^  | ### Description" "$work/run.log" || { show; fail "the dry run of publish-mwg.sh does not print the body"; }
+[[ -z $(mwg_branch) ]] || fail "the dry run of publish-mwg.sh pushed"
+: >"$work/gh.log"
+if MOVE_MAIN="$mw/other" mwg; then show; fail "publish-mwg.sh published after main moved"; fi
+grep -q "main moved from" "$work/run.log" || { show; fail "no message about the move of main"; }
+[[ -z $(mwg_branch) ]] || fail "publish-mwg.sh pushed after main moved"
+grep -qE "^gh pr (create|edit|close)" "$work/gh.log" && fail "publish-mwg.sh touched a pull request after main moved"
+git -C "$mw/main.git" update-ref refs/heads/main "$(git -C "$mw/one" rev-parse HEAD)"
+mwg || { show; fail "publish-mwg.sh failed with main at the commit of the gates"; }
+[[ -n $(mwg_branch) ]] || { show; fail "publish-mwg.sh did not push"; }
+cd "$work/consumer"
+rm -rf "$mw"
+ok "publish-mwg.sh stops when main moves during the run, and a dry run prints the files and the body"
+
+# 67. A person changed a vendored skill and left the lock: the update puts
+# the text of the source back. The bot cannot tell if that is safe, so it
+# ticks neither box, and it names the skill.
+git switch -q main && git reset -q --hard "$clean_main"
+printf '\nA rule of this repository.\n' >>.agents/skills/grill-me/SKILL.md
+git_q commit -q -am "docs: a local rule in grill-me"
+git clone -q "$work/src" "$work/src-repair"
+git_q -C "$work/src-repair" reset -q --hard "$commit_b"
+PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/update-pr.sh" --repo test/consumer --source-dir "$work/src-repair" \
+  --dry-run --branch agent-skills/repair >"$work/run.log" 2>&1 || { show; fail "the run with a changed skill failed"; }
+grep -q "^dry run: title: chore: repair the agent skills" "$work/run.log" || { show; fail "the title of a repair is wrong"; }
+grep -qF -- "- [x]" "$work/run.log" && { show; fail "the body ticks a box for an update that removes the text of a person"; }
+grep -qF "Not checked: the update changes the text of skills" "$work/run.log" || { show; fail "the body does not say that nobody checked the text"; }
+# shellcheck disable=SC2016 # Markdown, not shell.
+grep -qF 'because a person changed it: `grill-me`.' "$work/run.log" || { show; fail "the body does not name the changed skill"; }
+git switch -q main && git reset -q --hard "$clean_main"
+rm -rf "$work/src-repair"
+ok "an update that replaces a local change of a skill ticks neither box and names the skill"
+
+# 68. "Skills are current" with a skill that the release has not at the path
+# of the lock: it names that path, and says what to do with and without an
+# update pull request. A skill that moved gets no advice to remove it.
+up=$work/up68 && mkdir -p "$up/plugins/new/skills" && cp -R "$work/src/plugins/qoax-agent-skills/skills/grill-me" "$up/plugins/new/skills/"
+missing() { node "$here/scripts/check-skills-lock.mjs" --root "$work/consumer" --source "$source" --upstream "$up" --release v9.9.9 >"$work/run.log" 2>&1; }
+if missing; then fail "the upstream check passed with a moved skill"; fi
+line=$(grep "^FAIL grill-me: " "$work/run.log") || { show; fail "no finding for the moved skill"; }
+[[ $line == *"plugins/qoax-agent-skills/skills/grill-me/SKILL.md is not in v9.9.9"*"moved to plugins/new/skills/grill-me/SKILL.md"* ]] ||
+  { show; fail "the finding does not name both paths of the moved skill"; }
+[[ $line != *remove* ]] || { show; fail "the finding for a moved skill tells to remove it"; }
+rm -rf "$up/plugins/new/skills/grill-me"
+if missing; then fail "the upstream check passed with a removed skill"; fi
+line=$(grep "^FAIL grill-me: " "$work/run.log") || { show; fail "no finding for the removed skill"; }
+[[ $line == *"If an update pull request is open, merge it"*'reports "manual"'*"skills@1.7.3 remove grill-me"* ]] ||
+  { show; fail "the finding for a removed skill does not give both ways"; }
+rm -rf "$up"
+ok "the upstream check names the missing path, a new path, and the way with and without an update pull request"
+
+# 69. The update mode of the action with the login of an App on a runner
+# without gh: it names the missing tools before it reads the user.
+run_block "$here/action.yml" "Update agent skills in a pull request" >"$work/update-step.sh"
+grep -q "update-pr.sh" "$work/update-step.sh" || fail "no run: block of the update step in action.yml"
+status=0
+PATH="$work/empty-bin" GH_TOKEN=x SOURCE=$source UPSTREAM=false BUMP_PIN=false BOT_LOGIN="test-app[bot]" GITHUB_REPOSITORY=test/consumer \
+  GITHUB_ACTION_PATH=$here "$BASH" --noprofile --norc -eo pipefail "$work/update-step.sh" >"$work/run.log" 2>&1 || status=$?
+[[ $status == 1 ]] || { show; fail "the update step gave $status, not 1, without gh"; }
+grep -qF "::error::The update needs bash 4 or later, gh and jq on the runner. Missing: gh jq." "$work/run.log" || { show; fail "the update step did not name the missing tools"; }
+ok "the update mode names a missing gh or jq before it reads the user of bot-login"
+
+# 70. release.yml reads the release that it made: the release and the tag
+# must name the commit. A release that was there gets a warning.
+run_block "$here/.github/workflows/release.yml" "Make the release" >"$work/release-step.sh"
+grep -q "gh release create" "$work/release-step.sh" || fail "no run: block in release.yml"
+rl=$work/rl && mkdir -p "$rl/bin"
+cat >"$rl/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "release view") [[ -f $RL/target ]] ;;
+  "release create")
+    while (($#)); do [[ $1 == --target ]] && target=$2; shift; done
+    if [[ -f $RL/ignores-target ]]; then echo main; else echo "$target"; fi >"$RL/target"
+    if [[ -f $RL/next-commit ]]; then mv "$RL/next-commit" "$RL/commit"; fi ;;
+  "api repos/o/r/commits/v1.0.0") cat "$RL/commit" ;;
+  "api repos/o/r/releases/tags/v1.0.0") cat "$RL/target" ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$rl/bin/gh"
+release_step() { # as GitHub runs a step with no shell key
+  PATH="$rl/bin:$PATH" RL=$rl TAG=v1.0.0 EVENT=push PUSHED=$(sha 1) GH_REPO=o/r bash -e "$work/release-step.sh" >"$work/run.log" 2>&1
+}
+sha 1 >"$rl/commit"
+release_step || { show; fail "the release step failed for a good release"; }
+[[ $(cat "$rl/target") == "$(sha 1)" ]] || fail "the release step did not give the commit as the target"
+echo main >"$rl/target"
+release_step || { show; fail "the release step failed for a release that was there"; }
+grep -q "^::warning::The release v1.0.0 names main and no commit" "$work/run.log" || { show; fail "no warning for a release that names no commit"; }
+rm "$rl/target" && touch "$rl/ignores-target"
+if release_step; then show; fail "the release step passed for a release that does not name the commit"; fi
+grep -q "^::error::The release v1.0.0 is there, but it names main" "$work/run.log" || { show; fail "no error for a release that does not name the commit"; }
+rm "$rl/target" "$rl/ignores-target" && sha 2 >"$rl/next-commit"
+if release_step; then show; fail "the release step passed for a tag that moved"; fi
+rm -rf "$rl"
+ok "release.yml fails when the release that it made or the tag does not name the commit"
+
+# 56. Each commit message that the scripts wrote in this test passes the
+# commit-msg hook, also the long paths of a move (test 41).
+count=0
+for msg in "$work"/messages/*; do
+  COMMIT_MSG_REPORT_ONLY=1 bash "$here/.githooks/commit-msg" "$msg" >"$work/hook.log" 2>&1 ||
+    { cat "$msg" "$work/hook.log" >&2; fail "the commit-msg hook rejects a message of the bot"; }
+  count=$((count + 1))
+done
+((count >= 10)) || fail "only $count commit messages were checked"
+grep -lq "from and to:" "$work"/messages/* || fail "the message of the move was not checked"
+grep -lq "^chore: repair the agent skills" "$work"/messages/* || fail "the message of a repair was not checked"
+grep -lq "^chore: update modern-web-guidance" "$work"/messages/* || fail "the message of the bump was not checked"
+ok "each of the $count commit messages of the bot passes the commit-msg hook"
+
+[[ ! -e $work/npx-calls.log ]] || fail "a script or a fixture ran npx: $(cat "$work/npx-calls.log")"
+ok "no script and no fixture ran npx"
 
 echo "$pass checks passed."
