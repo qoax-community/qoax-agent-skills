@@ -1319,7 +1319,9 @@ ok "a consumer without the link of a skill needs setup, and no script moves the 
 
 # 50. resolve-release.sh: the newest tag vX.Y.Z on main with a GitHub
 # release, at least 3 days old, that still names the commit of its release.
-# With a fake gh (now is 2026-12-21; "N" means N days ago):
+# With a fake gh. Each time is relative to the clock of this run, because
+# update-pr.sh (50b) gives no --now: a fixed date would make each release old
+# enough some day ("N" means N days ago):
 # - v1.10.0: lightweight, moved to a commit of 0.5; GitHub gave the release
 #   that date too (created 0.5), published 10. The commit date makes it young.
 # - v1.9.0: annotated (8), its release names another commit SHA as target.
@@ -1369,8 +1371,8 @@ if [[ -n $jq_expr ]]; then jq -r "$jq_expr" "$RR/api/$file.json"; else cat "$RR/
 SH
 chmod +x "$rr/bin/gh"
 sha() { printf '%040d' "$1"; }
-now=$(node -p 'Date.parse("2026-12-21T00:00:00Z") / 1000')
-ago() { node -p 'new Date(Date.parse("2026-12-21T00:00:00Z") - Number(process.argv[1]) * 86400000).toISOString().replace(/\.000Z$/, "Z")' -- "$1"; }
+now=$(date -u +%s)
+ago() { node -p 'new Date((Number(process.argv[1]) - Number(process.argv[2]) * 86400) * 1000).toISOString().replace(/\.000Z$/, "Z")' -- "$now" "$1"; }
 echo "{\"object\":{\"sha\":\"$(sha 9)\"}}" >"$rr/api/main.json"
 # rel TAG PUBLISHED CREATED [TARGET [PRERELEASE]]: one GitHub release.
 rels=()
@@ -1479,11 +1481,13 @@ for value in yesterday 2026-12-16 2026-02-30T00:00:00Z 2026-12-16T00:00:00 "2026
   [[ $status == 1 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh gave $status, not 1, for the published_at '$value'"; }
   grep -q "bad time" "$rr/err" || { cat "$rr/err" >&2; fail "no message about the published_at '$value'"; }
 done
-published 2026-12-18T00:00:00.900Z
+# 3 days ago, but 0.9 seconds later; then 3 days ago as a time with an offset.
+three=$(ago 3)
+published "${three%Z}.900Z"
 status=0 && resolve >/dev/null || status=$?
 [[ $status == 3 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh took a release 0.9 seconds before its 3 days"; }
 [[ $(resolve --now "$now.9" | head -1) == tag=v1.1.0 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh refused a release of exactly 3 days"; }
-published 2026-12-18T02:00:00+02:00
+published "$(node -p 'new Date((Number(process.argv[1]) - 3 * 86400 + 2 * 3600) * 1000).toISOString().replace(/\.000Z$/, "+02:00")' -- "$now")"
 [[ $(resolve | head -1) == tag=v1.1.0 ]] || { cat "$rr/err" >&2; fail "resolve-release.sh did not read a time with an offset"; }
 cp "$rr/releases-good" "$rr/api/releases.json"
 cp "$rr/api/tag-$(sha 13).json" "$rr/tag-13"
