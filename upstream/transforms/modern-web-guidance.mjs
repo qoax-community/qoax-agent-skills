@@ -198,9 +198,9 @@ function check(raw, copy) {
   if (differs >= 0) fail(`Step 3 is not the Step 3 of the reviewed copy. First difference: "${have3[differs] ?? "(end)"}", the reviewed copy has "${want3[differs] ?? "(end)"}"`);
 
   const at = items.map(({ under, line }) => {
-    const found = file.tops.filter((top) => top.under === under).flatMap(({ node }) => children(node)).filter((node) => node.type === "item" && file.source(node) === line);
-    if (found.length !== 1) fail(`expected one list item of one line under "${under}", found ${found.length}: "${line}"`);
-    return file.first(found[0]);
+    const item = file.tops.filter((top) => top.under === under).flatMap(({ node }) => children(node)).find((node) => file.source(node) === line);
+    if (!item) fail(`expected this list item of one line under "${under}": "${line}"`);
+    return file.first(item);
   });
 
   const known = [...flagged(texts(want))].map(({ key }) => key);

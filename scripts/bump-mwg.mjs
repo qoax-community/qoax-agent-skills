@@ -105,14 +105,18 @@ for (const line of run("git", ["ls-remote", "--tags", `https://github.com/${repo
   if (match && (match[2] || !tags.has(match[1]))) tags.set(match[1], sha);
 }
 const now = Date.now();
-// The publish time of a version. npm gives a full ISO time in UTC. Date.parse
-// also reads "0", "2026-12" and "2026-11-31", so the time must be the same
-// after a round trip.
+function stop(message) {
+  console.error(`bump-mwg: ${message}`);
+  process.exit(1);
+}
+// The publish time of a version, or NaN. npm gives a full ISO time in UTC.
+// Date.parse also reads "0", "2026-12" and "2026-11-31", so the time must be
+// the same after a round trip.
 function published(v) {
   const time = new Date(times[v]);
-  if (Number.isNaN(time.getTime()) || time.toISOString() !== times[v]) throw new Error(`npm gives no valid publish time for ${pkg}@${v}: ${JSON.stringify(times[v])}`);
-  return time.getTime();
+  return !Number.isNaN(time.getTime()) && time.toISOString() === times[v] ? time.getTime() : NaN;
 }
+const invalid = (v) => Number.isNaN(published(v)) && `npm gives no valid publish time for ${pkg}@${v}: ${JSON.stringify(times[v])}`;
 const eligible = (v) => published(v) + opt.cooldown * day;
 const age = (v) => Math.floor((now - published(v)) / day);
 let version = opt.version;
@@ -120,12 +124,8 @@ if (!version) {
   const ready = Object.keys(times)
     .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && compare(v, current) > 0 && tags.has(v))
     .filter((v) => {
-      try {
-        return now >= eligible(v);
-      } catch (error) {
-        console.log(`${error.message}. The bump does not pick it.`);
-        return false;
-      }
+      if (invalid(v)) console.log(`${invalid(v)}. The bump does not pick it.`);
+      return now >= eligible(v);
     })
     .sort(compare);
   version = ready.pop();
@@ -133,14 +133,16 @@ if (!version) {
     console.log(`No release of ${pkg} after ${current} is ${opt.cooldown} days old and has a tag.`);
     process.exit(0);
   }
+  if (!opt.force && invalid(current)) stop(invalid(current));
   if (!opt.force && now < published(current) + opt.minInterval * day) {
     console.log(`${version} is ready, but the pin ${current} is ${age(current)} days old. The bump waits until ${opt.minInterval} days. Use --force to bump now.`);
     process.exit(0);
   }
 }
-if (!times[version]) throw new Error(`npm has no ${pkg}@${version}`);
-if (!tags.has(version)) throw new Error(`${repo} has no tag v${version}`);
-if (now < eligible(version)) throw new Error(`${pkg}@${version} is not eligible before ${new Date(eligible(version)).toISOString()}: npm published it at ${times[version]}, and the cooldown is ${opt.cooldown} days`);
+if (!times[version]) stop(`npm has no ${pkg}@${version}`);
+if (!tags.has(version)) stop(`${repo} has no tag v${version}`);
+if (invalid(version)) stop(invalid(version));
+if (now < eligible(version)) stop(`${pkg}@${version} is not eligible before ${new Date(eligible(version)).toISOString()}: npm published it at ${times[version]}, and the cooldown is ${opt.cooldown} days`);
 const commit = tags.get(version);
 console.log(`Release: ${pkg}@${version}, v${version} = ${commit}, published ${times[version]}`);
 

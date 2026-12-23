@@ -139,7 +139,7 @@ for (const [what, version] of [["missing", null], ["older", "0.30.0"]]) {
 }
 
 // Rule 1: the replaced items. Rule 2 also covers the Attribution item.
-const item = (start) => new RegExp(`expected one list item of one line under ".*", found 0: "- \\*\\*${start}`);
+const item = (start) => new RegExp(`expected this list item of one line under ".*": "- \\*\\*${start}`);
 stops("1: an Offline item with another instruction", v104(offline, "- **Offline**: If the command hangs, stop and tell the user that the network is down."), item("Offline"));
 stops("1: a Runner & Permissions item with another instruction", v104(runner, "- **Runner & Permissions**: Never run a command as root."), item("Runner"));
 stops("1: an Offline item wrapped before its command", v104(offline, offline.replace("with `npx", "with\n  `npx")), item("Offline"));
@@ -228,6 +228,8 @@ for (const [what, input] of [
   ["with more text after the --skill-version value", v104("2026_12_03-43a3eefc", "2026_12_03-43a3eefc --verbose")],
 ]) stops(`3: a reviewed block ${what}`, input, notReviewed);
 passes("a new --skill-version value", v104("2026_12_03-43a3eefc", "2027_01_15-0123abcd"), 'search "<query>" --skill-version 2027_01_15-0123abcd\n');
+passes("a new heading of level 3 after Step 3", step3(last, "\n### Later\n\nKeep the summary short."), "### Later");
+passes('a line break after "&"', guideline("- Search &\n  filter."), "- Search &\n  filter.");
 passes("a new item with no listed word outside Step 3", guideline("- Prefer short examples."), "- Prefer short examples.");
 
 // Rule 4: escape-like sequences, in the source and as the parser shows them.
@@ -379,7 +381,7 @@ test("bump: by default, a release that is exactly 14 days old is picked and pass
 test("bump: --version of a release 1 ms before the 14 days fails, and the message gives the time", () => {
   const result = bump(["--check-only", "--version", newer], { time: ago(14, 1) });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /is not eligible before 2030-01-31T12:00:00\.001Z: npm published it at 2030-01-17T12:00:00\.001Z, and the cooldown is 14 days/);
+  assert.match(result.stderr, /^bump-mwg: .* is not eligible before 2030-01-31T12:00:00\.001Z: npm published it at 2030-01-17T12:00:00\.001Z, and the cooldown is 14 days/);
 });
 
 test("bump: with no --force, a pin less than 28 days old waits", () => {
@@ -392,13 +394,19 @@ for (const time of ["not a date", "0", "2026-12", "2026-11-31T00:00:00.000Z"]) {
   test(`bump: the npm time ${JSON.stringify(time)} is not valid`, () => {
     const named = bump(["--check-only", "--version", newer], { time });
     assert.equal(named.status, 1);
-    assert.match(named.stderr, new RegExp(`npm gives no valid publish time for modern-web-guidance@${quote(newer)}: "${time}"`));
+    assert.match(named.stderr, new RegExp(`^bump-mwg: npm gives no valid publish time for modern-web-guidance@${quote(newer)}: "${time}"\\n$`));
     const picked = bump(["--check-only"], { time });
     assert.equal(picked.status, 0, picked.stderr);
     assert.match(picked.stdout, /npm gives no valid publish time .* The bump does not pick it\./);
     assert.doesNotMatch(picked.stdout, /Release:/);
   });
 }
+
+test("bump: with no --force, a pin with no valid npm time stops the bump", () => {
+  const result = bump(["--check-only"], { pinned: "0" });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, new RegExp(`^bump-mwg: npm gives no valid publish time for modern-web-guidance@${quote(pin)}: "0"\\n$`));
+});
 
 for (const cooldown of ["7", "13.9", "0", "abc"]) {
   test(`bump: --cooldown ${cooldown} is refused`, () => {
@@ -431,7 +439,7 @@ const snapshot = (dir) =>
     .map((path) => `${path.slice(dir.length)} ${statSync(path).mode} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
 
 for (const [what, options, error] of [
-  ["a transform that stops", { upstream: bad }, /expected one list item of one line under "## Using npx \/ pnpx"[^]*The checkout did not change/],
+  ["a transform that stops", { upstream: bad }, /expected this list item of one line under "## Using npx \/ pnpx"[^]*The checkout did not change/],
   // Also npm fails here: the script checks the parser before it calls npm.
   ["a missing parser", { parser: false, fail: "view" }, /commonmark@0\.31\.2 is not installed/],
   ["a gate that fails", { meta: { scripts: { postinstall: "x" } } }, /1 gate\(s\) failed/],
