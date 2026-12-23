@@ -109,11 +109,11 @@ test("transform: NOTICE names the commit, the release and the version", () => {
   const out = folder();
   transform({ name: "chrome-extensions", src, out });
   assert.deepEqual(readdirSync(out), ["NOTICE"]);
-  assert.match(readFileSync(join(out, "NOTICE"), "utf-8"), /Commit: 0{40} \(release v1\.0\.4\)/);
+  assert.ok(readFileSync(join(out, "NOTICE"), "utf-8").includes(`Commit: ${src.commit} (release ${copy.release})`));
   writeFileSync(join(out, "SKILL.md"), fixture);
   transform({ name: "modern-web-guidance", src, out });
   const notice = readFileSync(join(out, "NOTICE"), "utf-8");
-  assert.match(notice, /modern-web-guidance@1\.0\.4/);
+  assert.ok(notice.includes(`modern-web-guidance@${copy.release.slice(1)}`));
   assert.doesNotMatch(notice, /\{\{/);
 });
 
