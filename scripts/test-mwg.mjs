@@ -12,6 +12,7 @@
 // - scripts/bump-mwg.mjs, with a fake npm, a fake fetch and a local copy of the
 //   upstream repository: the cooldown, a complete bump, and failures that must
 //   leave the checkout as it was.
+// - The workflow steps with a pipe: a failure before the pipe must fail them.
 //
 // Usage: node --test scripts/test-mwg.mjs
 
@@ -476,4 +477,82 @@ test("bump: a release that passes changes both skills, the pins and the README, 
   assert.ok(body.includes(`(https://github.com/GoogleChrome/modern-web-guidance/compare/${sources["modern-web-guidance"].commit}..${good.commit}#diff-${anchor})`));
   assert.match(body, /cannot show upstream text that the transform replaces/);
   assert.match(body, /do not replace this review/);
+});
+
+// The workflows. A step with no shell runs with "bash -e", which has no
+// pipefail. "shell: bash" sets it.
+const workflows = readdirSync(join(root, ".github", "workflows"));
+const steps = (file) => readFileSync(join(root, ".github", "workflows", file), "utf-8").split(/^ {6}- /m).slice(1);
+const stepOf = (file, name) => {
+  const step = steps(file).find((text) => text.startsWith(`name: ${name}\n`));
+  assert.ok(step, `${file} has no step "${name}"`);
+  const script = step.split(/^ {8}run: \|\n/m)[1].split("\n").filter((line) => line === "" || line.startsWith("          ")).map((line) => line.slice(10)).join("\n");
+  return { script, shell: /^ {8}shell: bash$/m.test(step) ? ["--noprofile", "--norc", "-eo", "pipefail"] : ["-e"] };
+};
+function runStep({ script, shell }, { cwd, env = {}, node = "exit 0" }) {
+  const bin = folder();
+  writeFileSync(join(bin, "step.sh"), script);
+  writeFileSync(join(bin, "node"), `#!/bin/sh\n${node}\n`);
+  chmodSync(join(bin, "node"), 0o755);
+  const files = { GITHUB_STEP_SUMMARY: join(bin, "summary"), GITHUB_OUTPUT: join(bin, "output"), OUT: join(bin, "out") };
+  writeFileSync(files.GITHUB_OUTPUT, "");
+  const result = spawnSync("bash", [...shell, join(bin, "step.sh")], { cwd, encoding: "utf-8", env: { ...process.env, ...files, PATH: `${bin}:${process.env.PATH}`, ...env } });
+  return { ...result, output: readFileSync(files.GITHUB_OUTPUT, "utf-8"), out: readdirSync(join(bin)).includes("out") ? readdirSync(files.OUT) : [] };
+}
+function commits() {
+  const cwd = folder();
+  git(cwd, "init", "-q");
+  git(cwd, "commit", "-q", "--allow-empty", "-m", "one");
+  return cwd;
+}
+
+for (const file of workflows) {
+  test(`workflows: each step of ${file} with a pipe has shell: bash`, () => {
+    for (const step of steps(file)) {
+      const script = (step.split(/^ {8}run: /m)[1] ?? "").replace(/^\|\n/, "").replace(/^\s*#.*$/gm, "").replace(/'[^']*'/g, "");
+      if (/[^|]\|[^|]/.test(script)) assert.match(step, /^ {8}shell: bash$|^shell: bash$/m, step);
+    }
+  });
+}
+
+test("workflows: a failed bump fails the step and leaves no patch and no change to publish", () => {
+  const result = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd: commits(), node: "echo gate failed; exit 2" });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.deepEqual(result.out, ["base"]);
+  assert.equal(result.output, "");
+});
+
+test("workflows: a git status that fails after the bump fails the step", () => {
+  const cwd = commits();
+  const result = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd, node: `rm -rf "${cwd}/.git"` });
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.output, "");
+});
+
+test("workflows: a run with nothing to bump gives no change to publish, and publish needs one", () => {
+  const result = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd: commits() });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.output, "");
+  assert.match(readFileSync(join(root, ".github", "workflows", "bump-modern-web-guidance.yml"), "utf-8"), /\n  publish:\n(?: {4}.*\n)* {4}if: needs\.prepare\.outputs\.changed == 'true'\n/);
+});
+
+test("workflows: a bump with a change gives a patch to publish", () => {
+  const result = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd: withSelfTest(), node: "echo new >new" });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.out, ["base", "patch"]);
+  assert.equal(result.output, "changed=true\n");
+});
+function withSelfTest() {
+  const cwd = commits();
+  mkdirSync(join(cwd, "scripts"));
+  writeFileSync(join(cwd, "scripts", "self-test.sh"), "exit 0\n");
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-q", "-m", "two");
+  return cwd;
+}
+
+test("workflows: a release step that cannot read the earlier sources.json fails", () => {
+  const cwd = commits();
+  const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { BEFORE: git(cwd, "rev-parse", "HEAD") } });
+  assert.notEqual(result.status, 0, result.stdout);
 });

@@ -300,4 +300,42 @@ fi
 grep -q "does not belong to test" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the other owner"; }
 ok "publish refuses a folder of another owner"
 
+# 15. A bump that failed gives no patch: publish-pr.sh stops, and the open pull
+# request stays.
+cd "$work/consumer"
+[[ -z $(git status --porcelain) && $(git symbolic-ref --short HEAD) == main ]] || fail "the consumer is not clean on main"
+mkdir -p "$work/direct"
+git rev-parse HEAD >"$work/direct/base"
+publish() { GH_TOKEN=x bash "$here/scripts/publish-pr.sh" --repo test/consumer --in "$work/direct" --branch upstream/test "$@" >"$work/run.log" 2>&1; }
+open_pr
+: >"$work/gh.log"
+publish && fail "publish ran with no patch file"
+grep -q "^gh pr" "$work/gh.log" && fail "publish touched the pull request with no patch file"
+ok "with no patch file, publish stops and does not touch the open pull request"
+
+# 16. A binary change of a workflow has no +/- lines: it is not a pin.
+echo '[]' >"$work/prs.json"
+printf '\0run: evil\n' >>.github/workflows/agent-skills.yml
+git_q add -A
+git diff --cached --binary >"$work/direct/patch"
+git_q reset -q --hard HEAD
+publish --pin-of "$source" && fail "publish took a binary change of a workflow as a pin"
+grep -q "changes .github/workflows/agent-skills.yml, which it may not change" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the workflow"; }
+ok "publish refuses a binary change of a workflow"
+
+# 17. git cannot list the paths of the patch: publish stops.
+real_git=$(command -v git)
+cat >"$work/bin/git" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == "diff --cached --name-only" ]] && exit 128
+exec "$real_git" "\$@"
+EOF
+chmod +x "$work/bin/git"
+hash -r
+publish && { rm "$work/bin/git"; fail "publish checked no path and pushed"; }
+rm "$work/bin/git"
+hash -r
+grep -q "cannot list the paths of the patch" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the paths"; }
+ok "publish stops when git cannot list the paths of the patch"
+
 echo "$pass checks passed."

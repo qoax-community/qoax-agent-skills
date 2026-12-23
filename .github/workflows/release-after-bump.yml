@@ -28,7 +28,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # shell: bash sets pipefail. Without it, jq hides a failed git show.
       - name: Tag when the modern-web-guidance release changed
+        shell: bash
         env:
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
@@ -53,7 +55,7 @@ jobs:
             echo "HEAD already has a release tag."
             exit 0
           fi
-          latest=$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)
+          latest=$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*.*.*')
           if ! [[ $latest =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             echo "::error::No vX.Y.Z tag."
             exit 1

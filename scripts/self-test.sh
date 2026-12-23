@@ -23,7 +23,9 @@ fi
 for dir in .agents/skills/*/; do
   [ -f "$dir/LICENSE" ] || { echo "self-test: $dir has no LICENSE" >&2; exit 1; }
 done
-if find "$here/plugins" -type l | grep -q .; then
+# sh has no pipefail, so a command that must not fail is not in a pipe.
+links=$(find "$here/plugins" -type l)
+if [ -n "$links" ]; then
   echo "self-test: symbolic links in plugins/ change the skills CLI hash" >&2
   exit 1
 fi
@@ -71,7 +73,8 @@ check() {
   [ "$status" = "$expected" ] || { echo "self-test: exit $status, expected $expected, for: $*" >&2; echo "$out" >&2; exit 1; }
   printf '%s\n' "$out"
 }
-check 0 | grep -q "theirs" && { echo "self-test: the default check read the other source" >&2; exit 1; }
+default=$(check 0)
+case $default in *theirs*) echo "self-test: the default check read the other source" >&2; exit 1 ;; esac
 check 0 --other-sources report | grep -q "^ok   theirs" || { echo "self-test: the copy of the other source is not ok" >&2; exit 1; }
 printf 'theirs, edited\n' >.claude/skills/theirs/SKILL.md
 check 0 --other-sources report | grep -q "^warn theirs: hash" || { echo "self-test: no warning for an edited copy" >&2; exit 1; }
