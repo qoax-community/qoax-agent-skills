@@ -41,7 +41,10 @@ commit=$(git -C "$source_dir" rev-parse HEAD) || die "$source_dir is not a git c
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/src" "$work/proj" "$work/home/.claude"
-git -C "$source_dir" archive HEAD | tar -x -C "$work/src"
+# As a file, not a pipe: bsdtar can close the pipe before the end of the
+# archive, and git then ends with SIGPIPE.
+git -C "$source_dir" archive --format=tar --output="$work/src.tar" HEAD
+tar -x -f "$work/src.tar" -C "$work/src"
 quiet_git() { git -c init.defaultBranch=main -c user.name=build -c user.email=build@localhost -c core.hooksPath=/dev/null "$@"; }
 quiet_git -C "$work/src" init -q
 quiet_git -C "$work/src" add -A

@@ -763,6 +763,24 @@ grep -q "the check failed" "$work/run.log" || { show; fail "no message when git 
 git reset -q --hard "$base" && git clean -fdq
 ok "check-staged-update.mjs refuses a rename, a link, mode changes, a submodule, any workflow or .claude change, a foreign lock entry, a stray file and tampered content, and fails when git fails"
 
+# 21b. A tar that closes its standard input before the end of the archive, as
+# bsdtar does under load: the archive of the source goes to it as a file.
+mkdir -p "$work/tar-bin"
+cat >"$work/tar-bin/tar" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do [[ \$arg != -f ]] || exec "$(command -v tar)" "\$@"; done
+exec <&-
+exit 0
+EOF
+chmod +x "$work/tar-bin/tar"
+apply
+PATH="$work/tar-bin:$PATH" check || { show; fail "the check needs a tar that reads its input to the end"; }
+PATH="$work/tar-bin:$PATH" bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-tar" >"$work/run.log" 2>&1 ||
+  { show; fail "build-skills.sh needs a tar that reads its input to the end"; }
+rm -rf "$work/build-tar"
+git reset -q --hard "$base" && git clean -fdq
+ok "check-staged-update.mjs and build-skills.sh give tar the archive as a file, so an early close of its input fails nothing"
+
 # 23. check-staged-paths.mjs, which the modern-web-guidance bump uses.
 base=$(git rev-parse HEAD)
 paths() { node "$here/scripts/check-staged-paths.mjs" --root . --base "$base" --allow-dir .agents/skills/grill-me/ --allow-file skills-lock.json >"$work/run.log" 2>&1; }

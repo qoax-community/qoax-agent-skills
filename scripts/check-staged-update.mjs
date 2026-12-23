@@ -31,7 +31,7 @@
 // not or on an error, 2 on bad usage.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -208,13 +208,15 @@ if (problems.length === 0 && expectedNames > 0) {
   lockCheck(...allow);
   // Against the plugins/ folder of the source commit, from git archive, not
   // against the working tree of SOURCE_DIR. sourceTree refused any link in it.
+  // The archive goes to tar as a file: bsdtar can close a pipe before it read
+  // the padding at the end of the archive, and the write then fails (EPIPE).
   const snapshot = mkdtempSync(join(tmpdir(), "check-staged-source-"));
   try {
-    execFileSync("tar", ["-x", "-C", snapshot], {
-      input: execFileSync("git", ["-C", opt.sourceDir, "archive", "--format=tar", sourceCommit, "--", "plugins"], { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }),
-      stdio: ["pipe", "ignore", "pipe"],
-    });
-    lockCheck("--upstream", snapshot);
+    const [archive, files] = [join(snapshot, "source.tar"), join(snapshot, "files")];
+    mkdirSync(files);
+    execFileSync("git", ["-C", opt.sourceDir, "archive", "--format=tar", `--output=${archive}`, sourceCommit, "--", "plugins"], { stdio: ["ignore", "ignore", "pipe"] });
+    execFileSync("tar", ["-x", "-f", archive, "-C", files], { stdio: ["ignore", "ignore", "pipe"] });
+    lockCheck("--upstream", files);
   } catch (error) {
     bad(`cannot export the source commit: ${error.message}`);
   } finally {
