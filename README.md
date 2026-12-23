@@ -995,8 +995,9 @@ the release workflow, which makes the GitHub release, with notes from the
 merged pull requests. The workflow gives the commit of the tag as the target
 of the release, then reads the release again. It fails when the release does
 not name that commit or when the tag moved meanwhile. Do not use such a
-release: make a new tag. A release that was there before gets only a warning
-when it names no commit. The skills bot in the private bot repository looks
+release: make a new tag. A release that was there before also fails the
+workflow when it names another commit than the tag. When it names no commit,
+the workflow only warns, but a new attempt of the run fails. The skills bot in the private bot repository looks
 for a new release every six hours, and opens the update pull requests once
 the release is 3 days old (see "Update pull requests"). A run by hand there
 cannot skip the 3 days: before they pass, it takes the newest release that is

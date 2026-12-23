@@ -2141,7 +2141,8 @@ grep -qF "::error::The update needs bash 4 or later, gh and jq on the runner. Mi
 ok "the update mode names a missing gh or jq before it reads the user of bot-login"
 
 # 70. release.yml reads the release that it made: the release and the tag
-# must name the commit. A release that was there gets a warning.
+# must name the commit. A release that was there must not name another commit;
+# when it names none, a new attempt fails and a first attempt warns.
 run_block "$here/.github/workflows/release.yml" "Make the release" >"$work/release-step.sh"
 grep -q "gh release create" "$work/release-step.sh" || fail "no run: block in release.yml"
 rl=$work/rl && mkdir -p "$rl/bin"
@@ -2160,7 +2161,7 @@ esac
 EOF
 chmod +x "$rl/bin/gh"
 release_step() { # as GitHub runs a step with no shell key
-  PATH="$rl/bin:$PATH" RL=$rl TAG=v1.0.0 EVENT=push PUSHED=$(sha 1) GH_REPO=o/r bash -e "$work/release-step.sh" >"$work/run.log" 2>&1
+  PATH="$rl/bin:$PATH" RL=$rl TAG=v1.0.0 EVENT=${1:-push} PUSHED=$(sha 1) ATTEMPT=${2:-1} GH_REPO=o/r bash -e "$work/release-step.sh" >"$work/run.log" 2>&1
 }
 sha 1 >"$rl/commit"
 release_step || { show; fail "the release step failed for a good release"; }
@@ -2168,13 +2169,23 @@ release_step || { show; fail "the release step failed for a good release"; }
 echo main >"$rl/target"
 release_step || { show; fail "the release step failed for a release that was there"; }
 grep -q "^::warning::The release v1.0.0 names main and no commit" "$work/run.log" || { show; fail "no warning for a release that names no commit"; }
+sha 1 >"$rl/target"
+release_step push 2 || { show; fail "a new attempt failed for a good release that was there"; }
+sha 2 >"$rl/target"
+for event in push workflow_dispatch; do
+  if release_step "$event"; then show; fail "the release step ($event) passed for a release that names another commit than the tag"; fi
+  grep -q "^::error::The release v1.0.0 names $(sha 2), but the tag names $(sha 1)" "$work/run.log" || { show; fail "no error for a release that names another commit"; }
+done
 rm "$rl/target" && touch "$rl/ignores-target"
 if release_step; then show; fail "the release step passed for a release that does not name the commit"; fi
 grep -q "^::error::The release v1.0.0 is there, but it names main" "$work/run.log" || { show; fail "no error for a release that does not name the commit"; }
+if release_step push 2; then show; fail "a new attempt passed for the release that failed its check"; fi
+grep -q "^::error::The release v1.0.0 names main and no commit, and this is attempt 2" "$work/run.log" || { show; fail "no error in the new attempt"; }
 rm "$rl/target" "$rl/ignores-target" && sha 2 >"$rl/next-commit"
 if release_step; then show; fail "the release step passed for a tag that moved"; fi
+if release_step push 2; then show; fail "a new attempt passed for a tag that moved"; fi
 rm -rf "$rl"
-ok "release.yml fails when the release that it made or the tag does not name the commit"
+ok "release.yml fails when the release or the tag does not name the commit, also in a new attempt and for a release that was there"
 
 # 56. Each commit message that the scripts wrote in this test passes the
 # commit-msg hook, also the long paths of a move (test 41).
