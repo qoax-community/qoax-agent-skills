@@ -306,6 +306,8 @@ cd "$work/consumer"
 [[ -z $(git status --porcelain) && $(git symbolic-ref --short HEAD) == main ]] || fail "the consumer is not clean on main"
 mkdir -p "$work/direct"
 git rev-parse HEAD >"$work/direct/base"
+# With these, a check that does not stop the script lets it push.
+for file in title message body.md; do echo "chore: test" >"$work/direct/$file"; done
 publish() { GH_TOKEN=x bash "$here/scripts/publish-pr.sh" --repo test/consumer --in "$work/direct" --branch upstream/test "$@" >"$work/run.log" 2>&1; }
 open_pr
 : >"$work/gh.log"
