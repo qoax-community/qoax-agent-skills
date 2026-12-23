@@ -141,9 +141,17 @@ try {
   console.error(`check-skills-lock: cannot read ${lockPath}: ${error.message}`);
   process.exit(1);
 }
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+if (!isObject(lock)) {
+  console.error(`check-skills-lock: ${lockPath} is not a JSON object`);
+  process.exit(1);
+}
 
 const skillsDir = join(root, ".agents", "skills");
-const entries = Object.entries(lock.skills ?? {});
+const allEntries = Object.entries(lock.skills ?? {});
+// An entry that is not an object, such as null, has no source to compare. It
+// fails below, and no other check reads it.
+const entries = allEntries.filter(([, entry]) => isObject(entry));
 // An entry of another source: with no --source, every entry is one of ours.
 const isOther = (entry) => sources.length > 0 && !sources.includes(entry.source);
 const others = otherSources === "off" ? [] : entries.filter(([, entry]) => isOther(entry));
@@ -167,6 +175,8 @@ const otherFinding = (name, message) => {
   }
 };
 const note = (name, message) => console.log(`skip ${name}: ${message}`);
+
+for (const [name, entry] of allEntries) if (!isObject(entry)) fail(name, "the entry in skills-lock.json is not an object");
 
 // A source that no lock entry has would make the check pass with nothing
 // checked, for example after a typo in the source input of the action.

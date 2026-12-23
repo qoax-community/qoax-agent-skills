@@ -8,15 +8,17 @@
 // Output: one line, the state and, for needs-setup, the reason:
 //   consumer             the lock has entries of SOURCE, all of them good
 //   none                 a valid lock with no entry of SOURCE
-//   invalid              not a skills lock (no JSON, or no "skills" object)
-//   needs-setup REASON   an entry of SOURCE that the bot does not update
-//                        (lib/skills.mjs lockProblem)
+//   invalid              not a skills lock (no JSON, no "skills" object, or
+//                        no entry of SOURCE and an entry that is no object)
+//   needs-setup REASON   the lock has an entry of SOURCE, but also an entry
+//                        that the bot cannot update or read (lib/skills.mjs
+//                        lockProblem)
 // The lock is text of the consumer. The line never holds that text, except a
 // skill name that matches the pattern of a skill name.
 // Exit status: 0 with a state, 1 when FILE cannot be read, 2 on bad usage.
 
 import { readFileSync } from "node:fs";
-import { SOURCE_RE, lockProblem, parseLock } from "./lib/skills.mjs";
+import { SOURCE_RE, isObject, lockProblem, parseLock } from "./lib/skills.mjs";
 
 const [flag, source, file, ...rest] = process.argv.slice(2);
 if (flag !== "--source" || !SOURCE_RE.test(source ?? "") || !file || rest.length > 0) {
@@ -32,8 +34,9 @@ try {
 }
 const lock = parseLock(text);
 if (!lock) console.log("invalid");
-else if (!Object.values(lock.skills).some((entry) => entry?.source === source)) console.log("none");
-else {
+else if (!Object.values(lock.skills).some((entry) => entry?.source === source)) {
+  console.log(Object.values(lock.skills).every(isObject) ? "none" : "invalid");
+} else {
   const problem = lockProblem(lock, source);
   console.log(problem ? `needs-setup ${problem}` : "consumer");
 }

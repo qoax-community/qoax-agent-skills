@@ -155,6 +155,8 @@ export function sourceSkill(tree, name) {
   return { skillPath, files, hash: folderHash(files) };
 }
 
+export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
 // The skills-lock.json of a consumer from its text, or null when it is not a
 // skills lock: no JSON, or no object "skills".
 export function parseLock(text) {
@@ -164,16 +166,17 @@ export function parseLock(text) {
   } catch {
     return null;
   }
-  const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-  return object(lock) && object(lock.skills) ? lock : null;
+  return isObject(lock) && isObject(lock.skills) ? lock : null;
 }
 
-// Why the bot cannot update the entries of SOURCE in a lock, or null. A
-// person fixes the lock. The text of the consumer does not go into the
+// Why the bot cannot update the entries of SOURCE in a lock, or null. An
+// entry that is not an object (null, for example) names no source, so it is a
+// problem of the whole lock. A person fixes the lock. The text of the consumer does not go into the
 // reason, except a name that is a skill name.
 export function lockProblem(lock, source) {
   for (const [name, entry] of Object.entries(lock.skills)) {
-    if (entry?.source !== source) continue;
+    if (!isObject(entry)) return "a lock entry is not an object";
+    if (entry.source !== source) continue;
     if (!NAME_RE.test(name)) return "a lock entry of the source has a name that is not a skill name";
     if (entry.sourceType !== "github") return `the lock entry ${name} does not have the sourceType "github"`;
     if ((entry.ref ?? null) !== null) return `the lock entry ${name} has a ref. Remove the ref, or update that skill by hand`;
@@ -199,7 +202,7 @@ export function expectedLock(baseText, source, tree) {
   const changes = [];
   const skills = new Map();
   for (const [name, entry] of Object.entries(lock.skills)) {
-    if (!entry || entry.source !== source) continue;
+    if (entry.source !== source) continue;
     const skill = sourceSkill(tree, name);
     if (!skill) {
       gone.push(name);

@@ -1597,9 +1597,10 @@ grep -q "Done: updated" "$work/run.log" || { show; fail "the pull request was no
 grep -qxF "<!-- skills-bot-tip: $(f2_tip) -->" "$work/last-body" || fail "the body does not name the new commit of the branch"
 ok "a move of the default branch alone makes no push; a conflict makes the branch again"
 
-# 54. A lock entry with a ref, or .agents as a symbolic link, is a setup
-# problem of the consumer: the outcome is needs-setup and nothing changes.
-for setup in ref no-type agents-link; do
+# 54. A lock entry with a ref, an entry that is null, or .agents as a
+# symbolic link, is a setup problem of the consumer: the outcome is
+# needs-setup and nothing changes.
+for setup in ref no-type null-entry agents-link; do
   git_q switch -q -c "main-$setup" main
   case $setup in
     ref)
@@ -1616,6 +1617,13 @@ for setup in ref no-type agents-link; do
         delete lock.skills["grill-me"].sourceType;
         fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
       ' && why='grill-me does not have the sourceType "github"' ;;
+    null-entry)
+      # shellcheck disable=SC2016 # JavaScript, not shell.
+      node -e '
+        const fs = require("fs"); const lock = JSON.parse(fs.readFileSync("skills-lock.json", "utf-8"));
+        lock.skills.x = null;
+        fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
+      ' && why="a lock entry is not an object" ;;
     agents-link) git_q mv .agents .agents-real && ln -s .agents-real .agents && why=".agents is not a folder in the default branch" ;;
   esac
   git_q add -A && git_q commit -q -m "chore: setup $setup"
@@ -1630,7 +1638,7 @@ for setup in ref no-type agents-link; do
   [[ -z $(git ls-remote origin "refs/heads/agent-skills/$setup") ]] || fail "the bot pushed with a setup problem ($setup)"
   git switch -q -f main
 done
-ok "a lock entry with a ref or no sourceType and .agents as a symbolic link are needs-setup, not a failure"
+ok "a lock entry with a ref or no sourceType, a null entry and .agents as a symbolic link are needs-setup, not a failure"
 
 # 55. update-consumers.sh tries each consumer and then exits 3 when one
 # failed, so that the workflow still writes the marker of the release and
@@ -1983,12 +1991,32 @@ for entry in '{"sourceType":"local"}' '{"sourceType":null}' '{"ref":"main"}'; do
   done
   grep -q '"contents":"write"' "$work/mints.log" && fail "the bot made a token that can write for a lock entry with $entry"
 done
+# An entry that is not an object, next to good entries of the source.
+for entry in null '"text"' '[]'; do
+  git show main:skills-lock.json | jq --argjson e "$entry" '.skills.x = $e' >"$work/consumer-lock"
+  : >"$work/mints.log"
+  for only in "" test/consumer; do
+    status=0
+    release_tag=v1.4.0 build="$work/build-e" central --log-names ${only:+--only "$only"} || status=$?
+    grep -q '"contents":"write"' "$work/mints.log" && { show; fail "the bot made a token that can write for a lock with the entry $entry"; }
+    ((status == 0)) || { show; fail "a lock with the entry $entry gave the exit status $status"; }
+    grep -q "^test/consumer: needs-setup (a lock entry is not an object)" "$work/run.log" || { show; fail "a lock with the entry $entry is not needs-setup"; }
+  done
+done
+echo '{"version":1,"skills":{"x":null}}' >"$work/consumer-lock"
+release_tag=v1.4.0 build="$work/build-e" central --log-names || { show; fail "a lock with only a null entry failed the run"; }
+grep -q "^test/consumer: needs-setup (skills-lock.json is not a valid lock)" "$work/run.log" || { show; fail "a lock with only a null entry is not needs-setup"; }
+# The lock check of the action names the entry, and no check reads it.
+mkdir -p "$work/nulllock"
+git show main:skills-lock.json | jq '.skills.x = null' >"$work/nulllock/skills-lock.json"
+if node "$here/scripts/check-skills-lock.mjs" --root "$work/nulllock" --source "$source" --names >"$work/run.log" 2>&1; then fail "the lock check took a null entry"; fi
+grep -qx "FAIL x: the entry in skills-lock.json is not an object" "$work/run.log" || { show; fail "the lock check did not name the null entry"; }
 git show main:skills-lock.json | jq --arg s "$source" '.skills["::error::x"] = {source: $s, sourceType: "github"}' >"$work/consumer-lock"
 release_tag=v1.4.0 build="$work/build-e" central --log-names || { show; fail "a bad skill name in the lock failed the run"; }
 grep -q "^test/consumer: needs-setup (a lock entry of the source has a name that is not a skill name)" "$work/run.log" || { show; fail "a bad skill name is not needs-setup"; }
 grep -q "::error::x" "$work/run.log" && fail "the log has the bad skill name"
 rm "$work/consumer-lock"
-ok "a lock entry with another sourceType, a ref or a bad name is needs-setup before a token that can write exists"
+ok "a lock entry with another sourceType, a ref or a bad name, or one that is not an object, is needs-setup before a token that can write exists"
 
 # 65. Text of the build or of a consumer in the log cannot be a workflow
 # command. The runner reads a line that starts with "::", also after blanks.
