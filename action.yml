@@ -11,7 +11,15 @@ inputs:
     description: Also check that .claude/skills/<name> links to ../../.agents/skills/<name>.
     default: "true"
   upstream:
-    description: Compare the lock with the main branch of the source repository instead. Needs github.com.
+    description: >-
+      Compare the lock with the release of the source that the update pull requests take
+      instead: the newest release vX.Y.Z on main that is at least 3 days old
+      (scripts/resolve-release.sh), never the head of main. Fails when that release has
+      another version of a skill than the lock; passes with a notice while no release is
+      3 days old. Needs github.com, and reads the releases with the API and the token of
+      the workflow (GITHUB_TOKEN, contents read is enough). Needs bash 4 or later, gh
+      and jq on the runner: GitHub-hosted runners have them, a self-hosted runner may
+      not. Only this mode gets the token; the default check gets none.
     default: "false"
   other-sources:
     description: >-
@@ -21,19 +29,28 @@ inputs:
     default: "off"
   update:
     description: >-
-      Update the skills of the source to its main branch, and open or refresh one pull
-      request on the branch agent-skills/update. Do not combine it with upstream.
+      Update the skills of the source to its newest release vX.Y.Z on main that is at
+      least 3 days old (never the head of main), and open or refresh one pull
+      request on the branch agent-skills/update. Do not combine it with upstream. The
+      skills CLI runs in the same job as the token, so give a token for this repository only.
+      Needs bash 4 or later, gh and jq on the runner, as upstream does. Passes with a
+      notice while no release is 3 days old.
     default: "false"
   bump-pin:
     description: >-
-      With update, also move the commit pin of this action in .github/workflows to its
-      latest release. The token then needs workflows write, so GITHUB_TOKEN cannot do it.
+      No longer used: the update does not move the pin of this action. Dependabot moves
+      it. "true" only prints a warning.
     default: "false"
   token:
     description: >-
       With update, the token for the push and the pull request. A pull request from
       GITHUB_TOKEN starts no workflow run until a person approves it.
     default: ${{ github.token }}
+  bot-login:
+    description: >-
+      With update, the user login of the token, SLUG[bot]. The bot changes the branch only
+      while its last push came from this login. Set it when the token is the token of an App.
+    default: github-actions[bot]
 runs:
   using: composite
   steps:
@@ -46,6 +63,9 @@ runs:
         CLAUDE_LINKS: ${{ inputs.claude-links }}
         UPSTREAM: ${{ inputs.upstream }}
         OTHER_SOURCES: ${{ inputs.other-sources }}
+        # Only the upstream check reads the API. The default check runs
+        # offline, also on pull_request, and gets no token.
+        GH_TOKEN: ${{ inputs.upstream == 'true' && github.token || '' }}
       run: |
         args=()
         [ -n "$SOURCE" ] && args+=(--source "$SOURCE")
@@ -57,13 +77,42 @@ runs:
             echo "::error::The upstream check needs a source repository."
             exit 1
           fi
-          dir="$RUNNER_TEMP/agent-skills-upstream"
-          rm -rf "$dir"
-          if ! GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 "https://github.com/$SOURCE.git" "$dir"; then
-            echo "::error::Cannot clone https://github.com/$SOURCE.git. Set the source input to the source that skills-lock.json records."
+          # resolve-release.sh needs bash 4, gh and jq. Without them it could
+          # only say that it cannot read the releases.
+          missing=''
+          ((BASH_VERSINFO[0] >= 4)) || missing="$missing bash-4-or-later (this is bash $BASH_VERSION)"
+          for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+          if [ -n "$missing" ]; then
+            echo "::error::The upstream check needs bash 4 or later, gh and jq on the runner. Missing:$missing."
             exit 1
           fi
-          args+=(--upstream "$dir" --fetch-other)
+          # The release that the update pull requests take, never the head
+          # of main: the same script as the skills bot and the update mode.
+          status=0
+          picked=$(bash "$GITHUB_ACTION_PATH/scripts/resolve-release.sh" --source "$SOURCE") || status=$?
+          if [ "$status" = 3 ]; then
+            echo "::notice::$SOURCE has no release vX.Y.Z on main that is at least 3 days old, so no update pull request is due. The check passes, and compares nothing."
+            echo "$SOURCE has no release vX.Y.Z on main that is at least 3 days old. Nothing to compare." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$status" != 0 ]; then
+            echo "::error::Cannot read the releases of $SOURCE (see the log). Set the source input to the source that skills-lock.json records."
+            exit 1
+          fi
+          tag=$(sed -n 's/^tag=//p' <<<"$picked")
+          commit=$(sed -n 's/^commit=//p' <<<"$picked")
+          dir="$RUNNER_TEMP/agent-skills-upstream"
+          rm -rf "$dir"
+          if ! GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 --branch "$tag" "https://github.com/$SOURCE.git" "$dir"; then
+            echo "::error::Cannot clone $tag of https://github.com/$SOURCE.git."
+            exit 1
+          fi
+          if [ "$(git -C "$dir" rev-parse HEAD)" != "$commit" ]; then
+            echo "::error::The tag $tag of $SOURCE names another commit than $commit now."
+            exit 1
+          fi
+          echo "Compare with $tag of $SOURCE ($commit), the release that the update pull requests take."
+          args+=(--upstream "$dir" --release "$tag" --fetch-other)
         fi
         # Without the code block, Markdown joins the lines of the job summary.
         status=0
@@ -82,12 +131,28 @@ runs:
         SOURCE: ${{ inputs.source }}
         UPSTREAM: ${{ inputs.upstream }}
         BUMP_PIN: ${{ inputs.bump-pin }}
+        BOT_LOGIN: ${{ inputs.bot-login }}
         CHECKS_NEED_APPROVAL: ${{ inputs.token == github.token }}
       run: |
         if [ "$UPSTREAM" = "true" ] || [ -z "$SOURCE" ]; then
           echo "::error::The update needs a source repository and does not work with upstream."
           exit 1
         fi
+        # Before the first use of gh, which reads the user of bot-login.
+        missing=''
+        ((BASH_VERSINFO[0] >= 4)) || missing="$missing bash-4-or-later (this is bash $BASH_VERSION)"
+        for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+        if [ -n "$missing" ]; then
+          echo "::error::The update needs bash 4 or later, gh and jq on the runner. Missing:$missing."
+          exit 1
+        fi
+        if [ "$BOT_LOGIN" != "github-actions[bot]" ]; then
+          BOT_USER_ID=$(gh api "users/${BOT_LOGIN%"[bot]"}%5Bbot%5D" --jq .id) ||
+            { echo "::error::Cannot read the user of the input bot-login."; exit 1; }
+          export BOT_USER_ID
+        fi
         args=(--repo "$GITHUB_REPOSITORY" --source "$SOURCE")
-        [ "$BUMP_PIN" = "true" ] && args+=(--bump-pin)
+        if [ "$BUMP_PIN" = "true" ]; then
+          echo "::warning::The input bump-pin is no longer used. The update does not move the pin of this action; Dependabot does."
+        fi
         bash "$GITHUB_ACTION_PATH/scripts/update-pr.sh" "${args[@]}"

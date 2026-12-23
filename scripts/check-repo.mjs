@@ -9,9 +9,15 @@
 // - Each skill folder has SKILL.md and a LICENSE. The SKILL.md frontmatter has
 //   a "name" equal to the folder name and a "description".
 // - Skill names are unique across the plugins.
-// - No skill folder contains a symbolic link. The skills CLI hash skips them.
+// - plugins/ is a real folder, and nothing under it is a symbolic link or
+//   another special file, also a plugin folder, a skills/ folder or a link
+//   that points nowhere. The skills CLI hash skips links, and the skills bot
+//   reads plugins/ from git objects and stops at a link.
 // - Each skill in upstream/sources.json has its folder in plugins/<plugin>/skills/
 //   and each patch file and transform it names. Its "check" is "report" or not set.
+//   The skill, plugin and transform names are plain names ([a-z0-9-]), a
+//   patch is a plain file name that ends in .patch, and the upstream path and
+//   licence have no ".." part. sync-upstream.mjs refuses other values too.
 // - The SKILL.md frontmatter and each agents/openai.yaml parse as the plain
 //   YAML subset that skills use. Codex drops an openai.yaml it cannot parse,
 //   and with it the invocation policy, without an error.
@@ -39,6 +45,14 @@ const rel = (path) => relative(root, path);
 const isDir = (path) => existsSync(path) && statSync(path).isDirectory();
 const isFile = (path) => existsSync(path) && statSync(path).isFile();
 const readJson = (path) => JSON.parse(readFileSync(path, "utf-8"));
+
+// plugins/ itself must be a real folder: each check below would follow a
+// link there (readdir and stat follow it), so a link stops the checks here.
+const pluginsStat = lstatSync(join(root, "plugins"), { throwIfNoEntry: false });
+if (!pluginsStat?.isDirectory()) {
+  console.log(`plugins: ${pluginsStat?.isSymbolicLink() ? "a symbolic link" : "not a folder"}. plugins/ must be a real folder.`);
+  process.exit(1);
+}
 
 const market = readJson(join(root, ".claude-plugin", "marketplace.json"));
 const entries = new Map(market.plugins.map((entry) => [entry.name, entry]));
@@ -161,6 +175,20 @@ const userInvokedOnly = new Set(
 const SIZE_WARNING = 24000;
 const warnings = [];
 
+// Each path under plugins/ that is not a real folder or a regular file. lstat
+// does not follow a link, so a link that points nowhere is found too.
+function specialFiles(dir) {
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    const stat = lstatSync(full);
+    if (stat.isDirectory()) return specialFiles(full);
+    return stat.isFile() ? [] : [full];
+  });
+}
+for (const path of specialFiles(join(root, "plugins"))) {
+  errors.push(`${rel(path)}: ${lstatSync(path).isSymbolicLink() ? "a symbolic link" : "not a regular file or a folder"}. plugins/ may hold only folders and regular files.`);
+}
+
 function symlinks(dir) {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
@@ -255,16 +283,35 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
 }
 
 const sources = readJson(join(root, "upstream", "sources.json"));
+const PLAIN = /^[a-z0-9][a-z0-9-]*$/;
+const safePath = (value) => typeof value === "string" && value !== "" && !value.split("/").some((part) => part === ".." || part === ".") && !/[\\\0]/.test(value);
 for (const [name, src] of Object.entries(sources)) {
+  const bad = [];
+  if (!PLAIN.test(name)) bad.push("the name");
+  if (!PLAIN.test(String(src.plugin))) bad.push("plugin");
+  if ("transform" in src && !PLAIN.test(String(src.transform))) bad.push("transform");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(src.repo))) bad.push("repo");
+  if (!safePath(src.path) || String(src.path).startsWith("/")) bad.push("path");
+  if (!safePath(String(src.licence).replace(/^\//, ""))) bad.push("licence");
+  if (!Array.isArray(src.files) || !src.files.every((f) => safePath(f) && !f.startsWith("/"))) bad.push("files");
+  if (!Array.isArray(src.patches ?? []) || !(src.patches ?? []).every((f) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.patch$/.test(String(f)))) bad.push("patches");
+  if (bad.length) {
+    errors.push(`upstream/sources.json: ${JSON.stringify(name)} has a bad value in: ${bad.join(", ")}`);
+    continue;
+  }
   const dir = join(pluginsDir, String(src.plugin), "skills", name);
   if (!isDir(dir)) errors.push(`upstream/sources.json: ${name} has no folder ${rel(dir)}`);
   if (src.transform) {
     const file = join(root, "upstream", "transforms", `${src.transform}.mjs`);
-    if (!isFile(file)) errors.push(`upstream/sources.json: ${name} names a missing transform ${rel(file)}`);
+    if (!isFile(file) || lstatSync(file).isSymbolicLink()) errors.push(`upstream/sources.json: ${name} names a missing transform ${rel(file)}`);
   }
   for (const patch of src.patches ?? []) {
     const file = join(root, "upstream", "patches", name, patch);
     if (!isFile(file)) errors.push(`upstream/sources.json: ${name} lists a missing patch ${rel(file)}`);
+  }
+  // "Release after a bump" prints a shell command with this value.
+  if ("release" in src && !/^v\d+\.\d+\.\d+$/.test(String(src.release))) {
+    errors.push(`upstream/sources.json: ${name} has "release": ${JSON.stringify(src.release)}. It must be vX.Y.Z.`);
   }
   if ("check" in src && src.check !== "report") {
     errors.push(`upstream/sources.json: ${name} has "check": ${JSON.stringify(src.check)}. Use "report" or remove it.`);
