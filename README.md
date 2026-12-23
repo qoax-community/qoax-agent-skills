@@ -628,9 +628,9 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   self-test installs every skill with the skills CLI and compares the
   hashes. The update test runs the bot on a scratch repository with a fake
   `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
-  modern-web-guidance transform on the upstream v1.0.4 `SKILL.md` in
-  `upstream/transforms/fixtures/` and on changes of it, and the cooldown of
-  `bump-mwg.mjs`, with no network.
+  modern-web-guidance transform on changes of the upstream v1.0.4 `SKILL.md`
+  in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, and the
+  workflow steps that have a pipe. It uses no network.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
@@ -651,8 +651,7 @@ The workflow runs each Monday and by hand:
 1. `scripts/bump-mwg.mjs` takes the newest release that npm published at
    least 14 days before. The org rule forbids an outside release that is
    less than 14 days old. 14 days is the default and the minimum of
-   `--cooldown`, also for a bump with `--version`. npm lets a publisher
-   unpublish a version in its first 72 hours.
+   `--cooldown`, also for a bump with `--version`.
 2. The script examines the npm package of the release. It does not run the
    package. Each gate must pass:
    - The package has no dependencies and no scripts.
@@ -664,27 +663,26 @@ The workflow runs each Monday and by hand:
    - `skill-version.txt` in the package is the same as `--skill-version` in
      the upstream `SKILL.md`.
    - The upstream commit has no `NOTICE` file.
-3. The script writes the release to `upstream/sources.json` and copies the
-   two skills again. The transform `upstream/transforms/modern-web-guidance.mjs`
-   makes the local changes. The job installs its parser first, with
-   `npm ci --ignore-scripts`. When an anchor of the transform is not in the
-   upstream text, or the text has a shape, a character or a word that the
-   transform refuses ("Local changes to third-party skills" lists them), the
-   job fails. A new `--skill-version` value alone does not make it fail.
-   Then read the new text and change the transform by hand.
-4. The script changes the commit, the version, the integrity and the dates
-   in this README. Then the job runs `check-repo.mjs`,
-   `sync-upstream.mjs verify` and `self-test.sh`.
+3. The script builds the two skills in a scratch folder. The transform
+   `upstream/transforms/modern-web-guidance.mjs` makes the local changes. The
+   job installs its parser first, with `npm ci --ignore-scripts`. A new
+   `--skill-version` value alone does not stop the transform. When the
+   transform refuses the upstream text, the job fails. Then read the whole
+   upstream `SKILL.md` diff and change the transform by hand, as its header
+   tells.
+4. After all gates and both builds pass, the script changes the two skills,
+   `upstream/sources.json`, and the commit, the version, the integrity and the
+   dates in this README. A failure before that leaves the files as they were.
+   Then the job runs `check-repo.mjs`, `sync-upstream.mjs verify` and
+   `self-test.sh`.
 5. The bot opens the pull request on the branch
    `upstream/modern-web-guidance`. The body has the gate results and a report
    of the npm package change: the files, the size, new hosts in the code, and
-   calls such as `child_process` and `fetch`.
-6. A person reads the whole `SKILL.md` diff, not only Step 3, and the
-   report, and merges. This review is required. The word check and the
-   escape check of the transform are a tripwire: outside Step 3, wording
-   without its words gets through, and so does a request written in an
-   encoding or cipher that the checks do not read (for example base64 or
-   rot13, or text that asks the reader to decode it).
+   calls such as `child_process` and `fetch`. When there is nothing to bump,
+   the bot changes no pull request.
+6. A person reads the whole upstream `SKILL.md` diff between the two versions,
+   which the pull request links, and the report, and merges. This review is
+   required. The checks of the transform do not replace it.
 7. After the merge, "Release after a bump" tags the next patch release and
    starts "Release". The release starts "Update consumers", which opens an
    update pull request in each web repository.
@@ -693,14 +691,16 @@ The workflow uses the `skills-bot` environment and the App, as "Set up the
 bot" tells. To bump to one version, run the workflow by hand and give the
 version. "force" bumps also when the pin is less than 28 days old.
 
-To bump on a computer, run this command in a clean clone. Then commit and
+To bump on a computer, run these commands in a clean clone. Then commit and
 open a pull request:
 
 ```sh
+npm ci --ignore-scripts --prefix upstream/transforms
 node scripts/bump-mwg.mjs --version X.Y.Z --force
 ```
 
-With `--check-only`, the script runs only the gates and changes nothing.
+When a gate, the parser or a build fails, the script changes no file of the
+clone. With `--check-only`, it runs only the gates and changes nothing.
 
 ### Stop or remove modern-web-guidance
 
@@ -721,9 +721,10 @@ Use these steps when a CLI release is bad or the skill must go:
 - **One person.** A person can tell the agent not to use the skill in a
   session. No permanent personal opt-out is tested.
 
-An npm version cannot change after its publish. But the publisher can
-unpublish a version in the first 72 hours. Pin a version only when it is
-older than 72 hours.
+An npm version cannot change after its publish. But npm lets the publisher
+unpublish it: in the first 72 hours when no other package in the registry
+depends on it, and later only under more conditions. Pin a version only when
+it is at least 14 days old, as the org rule tells.
 
 ## Releases
 
