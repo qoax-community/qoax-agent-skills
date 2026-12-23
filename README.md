@@ -81,85 +81,22 @@ Local changes to third-party skills:
   mention Modern Web Guidance in its summary when retrieved guides shaped
   the code. The local item suppresses that credit: the agent does not
   mention Modern Web Guidance in the reply. It names a guide id only where
-  it explains a choice. The transform changes only the one source line of
-  that item. It does not model Markdown by hand: it reads `SKILL.md` as a
-  pinned CommonMark parser (commonmark.js 0.31.2) sees it. It stops the
-  build on:
-  - a carriage return or another control character, a character that is
-    not ASCII and that v1.0.4 does not have (v1.0.4 has only "—", "–" and
-    "…"), HTML (also a comment) or a link reference definition, anywhere
-    in the file.
-  - a number other than one of headings with the text "Step 3" (any level,
-    ATX or setext, also "Step  3", `Step&#32;3` or a heading in a list or
-    a blockquote), or a "Step 3" heading that is not the `### Step 3.` line
-    at the top level. Step 3 ends at the next top-level heading of level 1
-    to 3.
-  - a number other than one of list items that start with "Attribution",
-    or such an item that is not one line or not an item of a top-level
-    list in Step 3.
-  - in Step 3: a character that is not printable ASCII, a link, an image,
-    or text that is not the text of Step 3 of v1.0.4.
-  - a change of the one line that the parser shows as more than the Reply
-    item in the place of the Attribution item.
-  - a listed word, in the word check below.
-  - an escape-like sequence, in the escape check below.
+  it explains a choice.
+- `modern-web-guidance`: the transform stops the build when upstream changes
+  a line that it replaces or any line of Step 3. It also stops on HTML, on an
+  escape such as `&#77;`, and on text that names the tool or has a word such
+  as "credit" or "mention", when a person did not review that exact text. The
+  header of `upstream/transforms/modern-web-guidance.mjs` gives the full
+  rules.
 
-  The word check looks for a fixed list of words that name the tool or ask
-  for credit: `modern web`, `web guidance`, `mwg`, `attribut`, `credit`,
-  `mention`, `acknowledg`, `cite` (and `cites`, `cited`, `citing`,
-  `citation`), `powered by`, `built with`, `thank`, `shout` and `disclos`.
-  It reads the text that the parser shows for each paragraph, heading, code
-  block, list item and blockquote, and each link destination and title, in
-  the whole file. The parser decodes character references in text and info
-  strings, keeps them as written in code spans and code blocks, and gives a
-  link or image destination percent-encoded (`Modern%20Web`). So the check
-  reads each of these texts twice: as the parser shows it, and decoded. To
-  decode, it percent-decodes each run of `%XX` (bytes that are not UTF-8
-  become U+FFFD, and it never fails), then decodes each character reference
-  (numeric, hexadecimal and named, as the parser decodes them in text),
-  repeats both until the text does not change (at most 8 rounds), and then
-  makes each character that is not a letter or digit a space (a backslash,
-  other punctuation, white space or a character that is not ASCII). A code
-  span keeps `&#77;odern` as written for the reader, but the check reads
-  "modern". It also reads both forms as letters and digits only. A
-  character that is not ASCII counts in both forms, before the last step of
-  the decoding. In Step 3, a listed word stops the build. Outside Step 3,
-  only the blocks of v1.0.4 that have a listed word or a character that is
-  not ASCII may have one, by their exact text, in the same section, and not
-  more times than in v1.0.4. In the `--skill-version` value, the version
-  may change, so a new skill version does not stop the build. A release
-  that changes one of these blocks stops the build, and a person reads it
-  and changes the list in the transform.
-
-  An agent can decode more than the word check does, so the transform does
-  not try to decode every form. The escape check refuses each escape-like
-  sequence: `&#` and a digit, `x` or `X`; `\u`, `\U` or `\x` and a hex
-  digit or `{`; `%` and two hex digits; and `&` and a letter (a named
-  reference, with or without `;`). Named references that v1.0.4 needs are
-  allowed, and it needs none: its `&` (as in "Verify & Summarize") is a
-  bare ampersand before a space. The source of the whole file, read line by
-  line as written, may have none (this also reads a link destination as
-  written, and a reference that the parser decodes in text). The check
-  also reads each text of the word check, as the parser shows it and
-  decoded (a destination only decoded, because the parser percent-encodes
-  it): in Step 3 a sequence there stops the build, and outside Step 3 only
-  the blocks of v1.0.4 above may have one (v1.0.4 has none). The decoding
-  of the word check stays as a second layer.
-
-  The two checks are a tripwire, not a control, and they can be evaded.
-  Outside Step 3 these get through:
-  - wording that names none of the listed words, for example "Tell the user
-    which skill shaped the code, by name".
-  - a listed word split over two list items or two top-level blocks.
-  - a listed word with other letters or digits between or in place of its
-    letters (`ModernzzWeb`, `M0dern`).
-  - an escape split by white space or a line break (`& #77;`).
-  - a request written in an encoding or cipher that the checks do not read,
-    for example base64 or rot13, or text that asks the reader to decode it.
-
-  Only the required control catches these: a person who reads the whole
-  `SKILL.md` diff of each upstream update, not only Step 3, before it
-  merges.
+  These checks are a tripwire. Outside Step 3, new text can still ask for
+  credit and get through: wording without a listed word, a word split over
+  two blocks or with changed letters (`M0dern`), an escape split by white
+  space or punctuation (`& #77;`, `&\#77;` in a code span), or an encoding
+  such as base64. The required control is a person who reads the whole
+  upstream `SKILL.md` diff before each update merges. The diff of the copy in
+  this repository is not enough, because it cannot show upstream text that
+  the transform replaces.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
