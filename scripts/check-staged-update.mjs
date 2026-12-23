@@ -35,7 +35,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SOURCE_RE, expectedLock, sourceTree } from "./lib/skills.mjs";
+import { SOURCE_RE, attributeProblems, expectedLock, sourceTree } from "./lib/skills.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const opt = {};
@@ -66,8 +66,6 @@ const git = (...gitArgs) =>
     stdio: ["ignore", "pipe", "pipe"],
   });
 const zsplit = (buf) => buf.toString("utf-8").split("\0").filter((part) => part !== "");
-// Keeps empty fields; drops only the part after the last NUL.
-const zsplitAll = (buf) => buf.toString("utf-8").split("\0").slice(0, -1);
 const blob = (oid) => git("cat-file", "blob", oid);
 
 // "mode oid stage\tpath" from ls-files -s, "mode type oid\tpath" from ls-tree.
@@ -164,20 +162,8 @@ try {
   // The attributes of each staged skill file, from the .gitattributes files
   // in the index. With text unset, eol and core.autocrlf change nothing.
   const skillFiles = [...index.keys()].filter((path) => names.has(path.split("/")[2]) && path.startsWith(".agents/skills/"));
-  if (skillFiles.length > 0) {
-    const out = zsplitAll(execFileSync("git", ["-c", "core.quotePath=false", "check-attr", "--cached", "-z", "--stdin", "text", "ident", "filter", "working-tree-encoding"], {
-      cwd: opt.root,
-      env,
-      input: `${skillFiles.join("\0")}\0`,
-      maxBuffer: 256 * 1024 * 1024,
-      stdio: ["pipe", "pipe", "pipe"],
-    }));
-    if (out.length !== skillFiles.length * 4 * 3) throw new Error("cannot parse git check-attr");
-    for (let i = 0; i < out.length; i += 3) {
-      const [path, attr, value] = out.slice(i, i + 3);
-      const okValue = attr === "text" ? value === "unset" : value === "unspecified" || value === "unset";
-      if (!okValue) bad(`${path}: the attribute ${attr} is ${value}. Skill files need text unset and no ident, filter or working-tree-encoding ('/.agents/skills/** -text' in .gitattributes).`);
-    }
+  for (const { path, attr, value } of attributeProblems(opt.root, skillFiles, "--cached")) {
+    bad(`${path}: the attribute ${attr} is ${value}. Skill files need text unset and no ident, filter or working-tree-encoding ('/.agents/skills/** -text' in .gitattributes).`);
   }
 } catch (error) {
   const detail = String(error.stderr || "").trim();

@@ -36,7 +36,8 @@
 # The script stops when the tag in SOURCE_DIR names another commit.
 # --outcome writes one word: opened, updated, current, closed, none, held,
 # declined, manual, needs-setup. needs-setup: the setup of the repository
-# needs a fix by a person (the -text attribute, a link in .claude/skills,
+# needs a fix by a person (the -text attribute, an ident, filter or
+# working-tree-encoding attribute of a skill file, a link in .claude/skills,
 # a lock entry with a ref, .agents as a link); the bot changes nothing.
 # --require-review holds the repository (outcome held, no change) unless the
 # rules of its default branch need a pull request with at least one approval
@@ -80,6 +81,24 @@ done
 source_dir=$(cd "$source_dir" && pwd)
 build=$(cd "$build" && pwd)
 die() { bot_die "$@"; }
+write_outcome() { [[ -z $outcome_file ]] || echo "$1" >"$outcome_file"; }
+# A problem of the setup of the repository, which a person fixes: the bot
+# changes nothing, and the run reports the outcome needs-setup and goes on.
+needs_setup() {
+  echo "The repository needs a fix of its setup first; the bot changes nothing: $*"
+  write_outcome needs-setup
+  exit 0
+}
+
+# git cannot read a file with a working-tree-encoding that does not fit its
+# bytes, and can show it as changed in a new clone. bot_init refuses a tree
+# with changes, so look for that attribute first.
+safe_git_env "$(pwd -P)"
+if [[ -n $(git status --porcelain --untracked-files=all 2>/dev/null) ]]; then
+  encoded=$(git ls-files -z -- .agents/skills | git check-attr -z --stdin working-tree-encoding | tr '\0' '\n' |
+    awk 'NR % 3 == 0 && $0 != "unspecified" && $0 != "unset" { n++ } END { print n + 0 }') || die "cannot read the attributes of the skill files"
+  ((encoded == 0)) || needs_setup "git cannot read files in .agents/skills with their attribute working-tree-encoding. Remove it from .gitattributes."
+fi
 bot_init "$repo" "$branch" "$dry_run"
 source_commit=$(git -C "$source_dir" rev-parse HEAD) || die "cannot read the commit of the source"
 if [[ -n $release ]]; then
@@ -96,15 +115,6 @@ cleanup() {
   git clean -fdq
 }
 trap cleanup EXIT
-
-write_outcome() { [[ -z $outcome_file ]] || echo "$1" >"$outcome_file"; }
-# A problem of the setup of the repository, which a person fixes: the bot
-# changes nothing, and the run reports the outcome needs-setup and goes on.
-needs_setup() {
-  echo "The repository needs a fix of its setup first; the bot changes nothing: $*"
-  write_outcome needs-setup
-  exit 0
-}
 
 [[ -f skills-lock.json && ! -L skills-lock.json ]] || needs_setup "skills-lock.json is missing or not a regular file."
 # The entries of SOURCE that the bot can update (see lock-status.mjs).
@@ -158,6 +168,11 @@ if [[ $(jq '.names | length' <<<"$summary") == 0 ]]; then
   write_outcome manual
   exit 0
 fi
+# The attributes of the files that the update wrote. An attribute that changes
+# their bytes in a clone is for a person to fix; git add could fail on it.
+mapfile -t updated < <(jq -r '.names[]' <<<"$summary")
+reason=$(node "$here/scripts/skill-attributes.mjs" --root . "${updated[@]}") || die "cannot read the attributes of the skill files"
+[[ -z $reason ]] || needs_setup "$reason."
 git add -A || die "git add failed"
 node "$here/scripts/check-staged-update.mjs" --root . --base "$bot_base_sha" --source "$source" --source-dir "$source_dir" ||
   die "the staged update is not the expected update"

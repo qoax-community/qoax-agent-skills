@@ -1615,10 +1615,13 @@ grep -q "Done: updated" "$work/run.log" || { show; fail "the pull request was no
 grep -qxF "<!-- skills-bot-tip: $(f2_tip) -->" "$work/last-body" || fail "the body does not name the new commit of the branch"
 ok "a move of the default branch alone makes no push; a conflict makes the branch again"
 
-# 54. A lock entry with a ref, an entry that is null, or .agents as a
-# symbolic link, is a setup problem of the consumer: the outcome is
-# needs-setup and nothing changes.
-for setup in ref no-type null-entry agents-link; do
+# 54. A lock entry with a ref, an entry that is null, .agents as a symbolic
+# link, or an attribute that changes the bytes of a skill file in a clone, is
+# a setup problem of the consumer: the outcome is needs-setup and nothing
+# changes.
+bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-e" >"$work/run.log" 2>&1 ||
+  { show; fail "build-skills.sh failed for v1.4.0"; }
+for setup in ref no-type null-entry agents-link filter ident encoding crlf; do
   git_q switch -q -c "main-$setup" main
   case $setup in
     ref)
@@ -1643,26 +1646,35 @@ for setup in ref no-type null-entry agents-link; do
         fs.writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n");
       ' && why="a lock entry is not an object" ;;
     agents-link) git_q mv .agents .agents-real && ln -s .agents-real .agents && why=".agents is not a folder in the default branch" ;;
+    filter) echo '/.agents/skills/grill-me/** filter=consumer-text' >>.gitattributes && why="with the attribute filter of .agents/skills/grill-me/" ;;
+    ident) echo '/.agents/skills/** ident' >>.gitattributes && why="with the attribute ident of .agents/skills/" ;;
+    # git add stops on this one: the files have no byte order mark.
+    encoding) echo '/.agents/skills/** working-tree-encoding=UTF-16' >>.gitattributes && why="with .*attribute working-tree-encoding" ;;
+    crlf) echo '/.agents/skills/**/LICENSE text eol=crlf' >>.gitattributes && why="with the attribute text of .agents/skills/.*/LICENSE" ;;
   esac
   git_q add -A && git_q commit -q -m "chore: setup $setup"
   : >"$work/gh.log"
   rm -f "$work/outcome"
   PUSH_ACTOR="github-actions[bot]" GH_TOKEN=x bash "$here/scripts/publish-update.sh" --repo test/consumer --source "$source" \
-    --source-dir "$work/src" --build "$work/build-d" --branch "agent-skills/$setup" --outcome "$work/outcome" >"$work/run.log" 2>&1 ||
+    --source-dir "$work/src" --build "$work/build-e" --branch "agent-skills/$setup" --outcome "$work/outcome" >"$work/run.log" 2>&1 ||
     { show; fail "a setup problem ($setup) failed publish-update.sh"; }
   [[ $(cat "$work/outcome") == needs-setup ]] || { show; fail "a setup problem ($setup) is not needs-setup"; }
   grep -q "$why" "$work/run.log" || { show; fail "no reason for needs-setup ($setup)"; }
+  grep -q "consumer-text" "$work/run.log" && { show; fail "the reason has the value of an attribute"; }
   grep -qE "^gh pr (create|edit)" "$work/gh.log" && fail "the bot opened a pull request with a setup problem ($setup)"
   [[ -z $(git ls-remote origin "refs/heads/agent-skills/$setup") ]] || fail "the bot pushed with a setup problem ($setup)"
   git switch -q -f main
 done
-ok "a lock entry with a ref or no sourceType, a null entry and .agents as a symbolic link are needs-setup, not a failure"
+# The line that the bot names repairs the attributes.
+git_q switch -q -c main-attributes main
+printf '%s\n' '/.agents/skills/** ident filter=x working-tree-encoding=UTF-16' '/.agents/skills/** -text -ident -filter -working-tree-encoding' >>.gitattributes
+[[ -z $(node "$here/scripts/skill-attributes.mjs" --root . grill-me) ]] || fail "the line that the bot names does not repair the attributes"
+git reset -q --hard main && git switch -q main
+ok "a lock entry with a ref or no sourceType, a null entry, .agents as a symbolic link and an attribute that changes skill files are needs-setup, not a failure"
 
 # 55. update-consumers.sh tries each consumer and then exits 3 when one
 # failed, so that the workflow still writes the marker of the release and
 # leaves the failure to the weekly run. With --only it exits 1.
-bash "$here/scripts/build-skills.sh" --source "$source" --source-dir "$work/src" --out "$work/build-e" >"$work/run.log" 2>&1 ||
-  { show; fail "build-skills.sh failed for v1.4.0"; }
 touch "$work/api-fail-write"
 : >"$work/summary.md"
 status=0
@@ -2035,6 +2047,20 @@ grep -q "^test/consumer: needs-setup (a lock entry of the source has a name that
 grep -q "::error::x" "$work/run.log" && fail "the log has the bad skill name"
 rm "$work/consumer-lock"
 ok "a lock entry with another sourceType, a ref or a bad name, or one that is not an object, is needs-setup before a token that can write exists"
+
+# 64b. The same for a new clone with an encoding that its skill files do not
+# have: git can show them as changed there, and git add stops on them.
+good_main=$(git rev-parse main)
+echo '/.agents/skills/** working-tree-encoding=UTF-16' >>.gitattributes
+git_q commit -q -m "chore: an encoding" .gitattributes 2>/dev/null
+PUSH_ACTOR=person git push -q origin main
+release_tag=v1.4.0 build="$work/build-e" central --log-names || { show; fail "a consumer with a bad working-tree-encoding failed the run"; }
+grep -q "^test/consumer: needs-setup" "$work/run.log" || { show; fail "a consumer with a bad working-tree-encoding is not needs-setup"; }
+PUSH_ACTOR=person git push -q -f origin "$good_main:refs/heads/main"
+git reset -q --hard "$good_main"
+git fetch -q origin
+[[ -z $(git status --porcelain) ]] || fail "the test of the encoding left changes"
+ok "a consumer whose skill files have an encoding that they do not fit is needs-setup"
 
 # 65. Text of the build or of a consumer in the log cannot be a workflow
 # command. The runner reads a line that starts with "::", also after blanks.

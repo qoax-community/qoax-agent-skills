@@ -157,6 +157,25 @@ export function sourceSkill(tree, name) {
 
 export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+// The attributes of files of ROOT with which git can change their bytes in a
+// fresh clone: [{path, attr, value}]. A skill file needs the attribute text
+// unset (then eol and core.autocrlf change nothing) and no ident, filter or
+// working-tree-encoding. FLAGS go to git check-attr: --cached reads the
+// .gitattributes files of the index, else those of the working tree.
+export function attributeProblems(root, paths, ...flags) {
+  if (paths.length === 0) return [];
+  const attrs = ["text", "ident", "filter", "working-tree-encoding"];
+  // Keeps empty fields; drops only the part after the last NUL.
+  const out = git(root, ["check-attr", ...flags, "-z", "--stdin", ...attrs], `${paths.join("\0")}\0`).toString("utf-8").split("\0").slice(0, -1);
+  if (out.length !== paths.length * attrs.length * 3) throw new Error("cannot parse git check-attr");
+  const problems = [];
+  for (let i = 0; i < out.length; i += 3) {
+    const [path, attr, value] = out.slice(i, i + 3);
+    if (value !== "unset" && (attr === "text" || value !== "unspecified")) problems.push({ path, attr, value });
+  }
+  return problems;
+}
+
 // The skills-lock.json of a consumer from its text, or null when it is not a
 // skills lock: no JSON, or no object "skills".
 export function parseLock(text) {

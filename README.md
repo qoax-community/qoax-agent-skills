@@ -546,7 +546,8 @@ In each consumer, the pull request does these things:
   requests only after it is in the consumer ruleset.
 - The bot changes nothing in a repository whose setup needs a fix by a
   person, and reports it as "needs-setup": no `-text` attribute on
-  `.agents/skills`, a `skills-lock.json` that is not a valid lock or has an
+  `.agents/skills`, an `ident`, `filter` or `working-tree-encoding`
+  attribute on a skill file, a `skills-lock.json` that is not a valid lock or has an
   entry that is not an object (such as `null`), a lock
   entry of this repository with a `ref`, with another `sourceType` than
   `github` or with a bad name, `.agents` or a skill folder that is
