@@ -35,8 +35,8 @@
 // upstream SKILL.md diff.
 //
 // After a stop: read that diff, change the exact lines here when they changed,
-// and put the new upstream SKILL.md in the place of the reviewed copy (and its
-// git blob id in scripts/test-mwg.mjs).
+// put the new upstream SKILL.md in the place of the reviewed copy, and change
+// `copy` in scripts/test-mwg.mjs, which says what release it is.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -44,7 +44,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const reviewed = join(here, "fixtures", "modern-web-guidance-v1.0.4.md");
+const reviewed = join(here, "fixtures", "modern-web-guidance-reviewed.md");
 
 const step3Heading = "### Step 3. Verify & Summarize";
 const npxHeading = "## Using npx / pnpx";

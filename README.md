@@ -628,7 +628,7 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   self-test installs every skill with the skills CLI and compares the
   hashes. The update test runs the bot on a scratch repository with a fake
   `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
-  modern-web-guidance transform on changes of the upstream v1.0.4 `SKILL.md`
+  modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
   in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, and the
   workflow steps that have a pipe. It uses no network.
 - After the merge, make a release as "Releases" tells.
