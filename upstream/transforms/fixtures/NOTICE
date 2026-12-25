@@ -1,0 +1,44 @@
+modern-web-guidance-reviewed.md
+
+Source
+
+modern-web-guidance-reviewed.md is a copy, byte for byte, of
+skills/modern-web-guidance/SKILL.md from Modern Web Guidance by Google
+Chrome:
+https://github.com/GoogleChrome/modern-web-guidance
+Commit: 583b65a74d801452949eee62242c1e432b804b1e (release v1.0.4)
+Git blob: 17be89da28ec66494b5b1653ef9cd2b0b7d661f5
+
+Qoax Community did not write this file and did not change it. The MIT
+licence at the root of this repository does not apply to it.
+
+Licences
+
+The upstream README gives these licences:
+
+- Software code: Apache License 2.0. In this repository,
+  plugins/modern-web-guidance/skills/modern-web-guidance/LICENSE is a copy
+  of the upstream LICENSE file.
+- Documentation and guide content under guides/: Creative Commons
+  Attribution 4.0 International (CC BY 4.0),
+  https://creativecommons.org/licenses/by/4.0/
+
+SKILL.md is not under guides/. This repository treats it as CC BY 4.0
+documentation too.
+
+The upstream README also says that parts of its documentation come from MDN
+Web Docs by Mozilla Contributors, and from W3C, WHATWG and IETF
+specifications:
+
+- MDN Web Docs: https://developer.mozilla.org/
+- W3C: https://www.w3.org/
+- WHATWG: https://whatwg.org
+- IETF: https://www.ietf.org
+
+Use
+
+A person read this copy in full. upstream/transforms/modern-web-guidance.mjs
+compares each upstream SKILL.md with it, and scripts/test-mwg.mjs uses it as
+the input of its tests. When you put a new upstream SKILL.md in its place,
+change the commit, the release and the git blob in this file, and `copy` in
+scripts/test-mwg.mjs.

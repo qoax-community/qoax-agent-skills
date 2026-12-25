@@ -6,9 +6,8 @@
 // - upstream/transforms/modern-web-guidance.mjs. Its header gives the rules,
 //   and the tests have the same numbers. Each input is a change of
 //   upstream/transforms/fixtures/modern-web-guidance-reviewed.md, the
-//   SKILL.md of an upstream release (`copy` below) byte for byte. For its
-//   licences, see NOTICE and LICENSE in
-//   plugins/modern-web-guidance/skills/modern-web-guidance/.
+//   SKILL.md of an upstream release (`copy` below) byte for byte. The NOTICE
+//   file in that folder gives its source and its licences.
 // - scripts/bump-mwg.mjs, with a fake npm, a fake fetch and a local copy of the
 //   upstream repository: the cooldown, a complete bump, and failures that must
 //   leave the checkout as it was.
@@ -30,9 +29,9 @@ import transform from "../upstream/transforms/modern-web-guidance.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const transforms = join(root, "upstream", "transforms");
-// The upstream release of the reviewed copy, the git blob id of its SKILL.md,
-// and the --skill-version value in it.
-const copy = { release: "v1.0.4", blob: "17be89da28ec66494b5b1653ef9cd2b0b7d661f5", skillVersion: "2026_12_03-43a3eefc" };
+// The upstream release of the reviewed copy and its commit, the git blob id of
+// its SKILL.md, and the --skill-version value in it.
+const copy = { release: "v1.0.4", commit: "583b65a74d801452949eee62242c1e432b804b1e", blob: "17be89da28ec66494b5b1653ef9cd2b0b7d661f5", skillVersion: "2026_12_03-43a3eefc" };
 const src = { release: copy.release, commit: "0000000000000000000000000000000000000000" };
 const fixture = readFileSync(join(transforms, "fixtures", "modern-web-guidance-reviewed.md"), "utf-8");
 // The parser version that the lock file of the transform pins.
@@ -99,6 +98,22 @@ function passes(what, input, kept) {
 test(`transform: the reviewed copy is the upstream SKILL.md of ${copy.release} (git blob ${copy.blob.slice(0, 7)})`, () => {
   const blob = createHash("sha1").update(`blob ${Buffer.byteLength(fixture)}\0`).update(fixture).digest("hex");
   assert.equal(blob, copy.blob);
+});
+
+// The copy is not MIT text of Qoax Community. The NOTICE next to it gives its
+// source and its licences, and must name the release that `copy` names.
+test("transform: the NOTICE of the reviewed copy names its release, its commit, its git blob and its licences", () => {
+  const notice = readFileSync(join(transforms, "fixtures", "NOTICE"), "utf-8");
+  for (const line of [
+    "modern-web-guidance-reviewed.md is a copy, byte for byte, of",
+    "skills/modern-web-guidance/SKILL.md from Modern Web Guidance by Google",
+    "https://github.com/GoogleChrome/modern-web-guidance",
+    `Commit: ${copy.commit} (release ${copy.release})`,
+    `Git blob: ${copy.blob}`,
+    "- Software code: Apache License 2.0. In this repository,",
+    "  Attribution 4.0 International (CC BY 4.0),",
+  ]) assert.ok(notice.split("\n").includes(line), `NOTICE must have the line: ${line}`);
+  assert.ok(statSync(join(root, "plugins", "modern-web-guidance", "skills", "modern-web-guidance", "LICENSE")).isFile());
 });
 
 test("transform: the reviewed copy passes, and only the text of the local changes is different", () => {

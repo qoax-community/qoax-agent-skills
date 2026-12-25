@@ -45,8 +45,10 @@
 // reads the whole upstream SKILL.md diff.
 //
 // After a stop: read that diff, change the exact lines here when they changed,
-// put the new upstream SKILL.md in the place of the reviewed copy, and change
-// `copy` in scripts/test-mwg.mjs, which says what release it is.
+// and put the new upstream SKILL.md in the place of the reviewed copy. Then
+// change `copy` in scripts/test-mwg.mjs and the NOTICE file in fixtures/. Both
+// say what release the copy is. NOTICE also gives its source and its licences:
+// the copy is upstream text, not MIT text of Qoax Community.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

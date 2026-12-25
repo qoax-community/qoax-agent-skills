@@ -39,6 +39,11 @@ skill folders also have a `NOTICE` file. It gives the source, the licences,
 the credit to MDN, W3C, WHATWG and IETF, and the local changes. Keep
 `LICENSE` and `NOTICE` with each copy.
 
+`upstream/transforms/fixtures/` has one more copy of the upstream `SKILL.md`
+of `modern-web-guidance`, with no change. The transform and its tests use
+it. This copy is not MIT text. The `NOTICE` file in that folder gives its
+source and its licences.
+
 ASD-STE100 is a trademark of ASD. The `asd-ste100` skill is unofficial, and
 ASD does not support it. This repository does not include the ASD-STE100
 specification.
