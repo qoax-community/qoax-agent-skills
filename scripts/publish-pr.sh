@@ -138,8 +138,10 @@ cleanup() {
 trap cleanup EXIT
 git apply --binary --index --whitespace=nowarn "$in/patch" || die "the patch does not apply to $base_sha"
 # Not mapfile < <(git diff ...): that hides a failed git, and then no path
-# gets a check.
-changed=$(git diff --cached --name-only) || die "cannot list the paths of the patch"
+# gets a check. --no-renames: for a rename, git gives only the new path by
+# default. Then a patch can move a file away from a path that it may not
+# change. With the option, the old path is in the list too.
+changed=$(git diff --cached --no-renames --name-only) || die "cannot list the paths of the patch"
 mapfile -t paths <<<"$changed"
 pin_files=()
 for path in "${paths[@]}"; do

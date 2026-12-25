@@ -329,7 +329,7 @@ ok "publish refuses a binary change of a workflow"
 real_git=$(command -v git)
 cat >"$work/bin/git" <<EOF
 #!/usr/bin/env bash
-[[ "\$*" == "diff --cached --name-only" ]] && exit 128
+[[ "\$*" == "diff --cached "*"--name-only" ]] && exit 128
 exec "$real_git" "\$@"
 EOF
 chmod +x "$work/bin/git"
@@ -339,5 +339,39 @@ rm "$work/bin/git"
 hash -r
 grep -q "cannot list the paths of the patch" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the paths"; }
 ok "publish stops when git cannot list the paths of the patch"
+
+# 18. A patch that moves a file into an allowed folder also removes it from
+# its old path. git shows only the new path of a rename by default.
+printf '# Agents\n\nRead this file first, then the skills.\n' >AGENTS.md
+printf '* @test/owners\n/.github/ @test/admins\n' >.github/CODEOWNERS
+mkdir -p scripts
+printf '#!/bin/sh\n# The check of this repository.\nexit 0\n' >scripts/check.sh
+git_q add -A
+git_q commit -q -m "chore: add files that a bot must not change"
+git push -q origin main
+git rev-parse HEAD >"$work/direct/base"
+for file in AGENTS.md .github/CODEOWNERS scripts/check.sh; do
+  mkdir -p plugins/allowed
+  git_q mv "$file" "plugins/allowed/$(basename "$file")"
+  [[ $(git diff --cached --name-only) == "plugins/allowed/$(basename "$file")" ]] || fail "git does not show the move of $file as a rename"
+  git diff --cached --binary >"$work/direct/patch"
+  git_q reset -q --hard HEAD
+  : >"$work/gh.log"
+  publish --allow plugins/allowed/ && fail "publish took a patch that moves $file away"
+  grep -q "changes $file, which it may not change" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about $file"; }
+  grep -q "^gh pr \(create\|edit\)" "$work/gh.log" && fail "publish opened a pull request that removes $file"
+  [[ -z $(git ls-remote origin refs/heads/upstream/test) ]] || fail "publish pushed a branch that removes $file"
+  [[ -f $file && -z $(git status --porcelain --untracked-files=all) ]] || fail "the refused patch left changes"
+done
+# The same folder takes a new file, so the refusal is for the old path.
+mkdir -p plugins/allowed
+printf 'new\n' >plugins/allowed/NEW.md
+git_q add -A
+git diff --cached --binary >"$work/direct/patch"
+git_q reset -q --hard HEAD
+publish --allow plugins/allowed/ || { cat "$work/run.log" >&2; fail "publish refused a new file in an allowed folder"; }
+git fetch -q origin
+[[ $(git diff --no-renames --name-status main origin/upstream/test) == $'A\tplugins/allowed/NEW.md' ]] || fail "the branch does not have only the new file"
+ok "publish refuses a patch that moves AGENTS.md, CODEOWNERS or a script into an allowed folder"
 
 echo "$pass checks passed."
