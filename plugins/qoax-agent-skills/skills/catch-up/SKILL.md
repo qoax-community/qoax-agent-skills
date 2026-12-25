@@ -233,13 +233,13 @@ Where a push is permitted:
 - Push only to the head branch of an open PR.
 - Ask first in these two cases. This is the push question.
   - The PR is not this thread's own.
-  - An open PR has the head branch as its base. A force push changes what
-    that PR shows. Find such PRs in the head repository:
+  - A different open PR has the head branch as its base. A force push
+    changes what that PR shows. Find such PRs in the head repository:
     `gh pr list -R <owner>/<repo> --base <head-branch> --state open`.
 - In each other case, the push question is not necessary.
 - Show in the push question the URL of the PR, the head repository, the
-  head branch and the recorded head SHA. Name the open PRs that have the
-  head branch as their base. Say that the push is a rebase with a force
+  head branch and the recorded head SHA. Name each open PR that has the
+  head branch as its base. Say that the push is a rebase with a force
   push, which replaces the history of that branch. If the destination or
   the SHA changes after the answer, ask again.
 - If no open PR exists, do not push. This applies when the task never had a
