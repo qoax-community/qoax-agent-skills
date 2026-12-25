@@ -1280,7 +1280,8 @@ test("tests: the git settings, the HOME and the git variables of the person who 
 // into the repository that it names. The settings of the person must not
 // change its repositories either: here a signing program that fails, in the
 // .gitconfig of HOME and in the system file, and files in HOME that ignore
-// SKILL.md and convert line ends. The script runs here until its first npx
+// SKILL.md and convert line ends, and a template folder whose hook stops each
+// commit of a new repository. The script runs here until its first npx
 // command, which needs the network. The npx of this test lists the files of
 // the first scratch repository and stops the script. The script gives
 // another HOME to npx, so the list uses the HOME of the person again. The
@@ -1298,10 +1299,12 @@ test("tests: test-update-pr.sh does not use the repository or the git settings o
   signing(join(bin, "home", ".gitconfig"));
   writeFileSync(join(bin, "home", ".config", "git", "ignore"), "SKILL.md\n");
   writeFileSync(join(bin, "home", ".config", "git", "attributes"), "* text eol=crlf\n");
+  mkdirSync(join(bin, "template", "hooks"), { recursive: true });
+  writeFileSync(join(bin, "template", "hooks", "pre-commit"), '#!/bin/sh\necho "test-mwg: git must not use the template folder of the person" >&2\nexit 1\n', { mode: 0o755 });
   writeFileSync(join(bin, "npx"), `#!/bin/sh\nHOME="${join(bin, "home")}" git -C ../src ls-files --eol >"${join(bin, "files")}"\nexit 1\n`, { mode: 0o755 });
   // This environment has no GIT_CONFIG_GLOBAL, so that git reads the
   // .gitconfig in HOME, and lets git read the system file.
-  const env = environment({ PATH: `${bin}:${process.env.PATH}`, HOME: join(bin, "home"), GIT_DIR: join(theirs, ".git"), GIT_INDEX_FILE: join(theirs, ".git", "index"), GIT_CONFIG_SYSTEM: signing(join(bin, "system")), GIT_CONFIG_NOSYSTEM: "0" });
+  const env = environment({ PATH: `${bin}:${process.env.PATH}`, HOME: join(bin, "home"), GIT_DIR: join(theirs, ".git"), GIT_INDEX_FILE: join(theirs, ".git", "index"), GIT_CONFIG_SYSTEM: signing(join(bin, "system")), GIT_CONFIG_NOSYSTEM: "0", GIT_TEMPLATE_DIR: join(bin, "template") });
   delete env.GIT_CONFIG_GLOBAL;
   const result = spawnSync("bash", ["--noprofile", "--norc", join(root, "scripts", "test-update-pr.sh")], { encoding: "utf-8", env });
   if (result.status === 2 && result.stderr.includes("needs bash 4 or later")) return t.skip("bash is older than 4");

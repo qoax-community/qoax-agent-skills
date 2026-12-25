@@ -23,11 +23,13 @@ unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
 # git gives GIT_DIR and more variables to a hook. With them, the commits and
 # the tags of this test go into the repository of the person who runs it. The
 # git settings of that person, such as a signing key or an ignore file, must
-# not change a result either. git lists the variables to remove.
+# not change a result either. git lists the variables to remove. Its list
+# does not have GIT_TEMPLATE_DIR. That folder can give a hook, a setting or
+# an ignore rule to each new repository.
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$work/gitconfig"
 local_vars=$(git rev-parse --local-env-vars)
 # shellcheck disable=SC2086
-unset $local_vars
+unset $local_vars GIT_TEMPLATE_DIR
 git config --file "$GIT_CONFIG_GLOBAL" core.excludesFile /dev/null
 git config --file "$GIT_CONFIG_GLOBAL" core.attributesFile /dev/null
 pass=0
