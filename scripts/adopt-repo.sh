@@ -332,7 +332,8 @@ EOF
 Nine pull request skills start only when a person names them: `babysit-pr`,
 `catch-up`, `council`, `file-pr`, `full-send`, `full-stop`, `modernize`,
 `sol-loop` and `takeover`. In Claude Code, type `/file-pr`. In Codex, type
-`$file-pr`.
+`$file-pr`. The words "catch up", "full stop" or "council" in a message do
+not name a skill and do not start one.
 
 To update the skills, change them in qoax-agent-skills first. Then run this
 command in the root of this repository, on a computer that has a `~/.claude`
