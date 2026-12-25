@@ -645,6 +645,30 @@ for (const file of ["ci.yml", "bump-modern-web-guidance.yml"]) {
   });
 }
 
+// actionlint is a program from outside, and CI downloads it. The step may run
+// only the archive that has the sha256 in the workflow.
+test("workflows: CI runs actionlint on the workflows only when the download has the pinned sha256", () => {
+  const text = steps("ci.yml").find((part) => part.startsWith("name: Check the workflows with actionlint\n"));
+  const version = /^ {10}ACTIONLINT_VERSION: "(\d+\.\d+\.\d+)"$/m.exec(text)?.[1];
+  const pinned = /^ {10}ACTIONLINT_SHA256: ([0-9a-f]{64})$/m.exec(text)?.[1];
+  assert.ok(version && pinned, text);
+  // An archive with a program that writes its arguments to a file.
+  const dir = folder();
+  writeFileSync(join(dir, "actionlint"), `#!/bin/sh\necho "$*" >"${join(dir, "ran")}"\n`);
+  chmodSync(join(dir, "actionlint"), 0o755);
+  execFileSync("tar", ["-czf", join(dir, "archive"), "-C", dir, "actionlint"]);
+  rmSync(join(dir, "actionlint"));
+  const curl = `while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\necho "$1" >"${join(dir, "url")}"\ncp "${join(dir, "archive")}" "$out"`;
+  const stepWith = (sha256) => runStep(stepOf("ci.yml", "Check the workflows with actionlint"), { cwd: dir, curl, env: { RUNNER_TEMP: folder(), ACTIONLINT_VERSION: version, ACTIONLINT_SHA256: sha256 } });
+  const other = stepWith(pinned);
+  assert.notEqual(other.status, 0, other.stdout + other.stderr);
+  assert.ok(!readdirSync(dir).includes("ran"), "the step ran a program that does not have the pinned sha256");
+  assert.equal(readFileSync(join(dir, "url"), "utf-8"), `https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz\n`);
+  const same = stepWith(createHash("sha256").update(readFileSync(join(dir, "archive"))).digest("hex"));
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  assert.equal(readFileSync(join(dir, "ran"), "utf-8"), "-shellcheck= -pyflakes= -color\n");
+});
+
 test("workflows: a failed bump fails the step and leaves no patch and no change to publish", () => {
   const result = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd: commits(), node: "echo gate failed; exit 2" });
   assert.equal(result.status, 2, result.stdout + result.stderr);
@@ -664,6 +688,25 @@ test("workflows: a run with nothing to bump gives no change to publish, and publ
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.output, "");
   assert.match(readFileSync(join(root, ".github", "workflows", "bump-modern-web-guidance.yml"), "utf-8"), /\n  publish:\n(?: {4}.*\n)* {4}if: needs\.prepare\.outputs\.changed == 'true'\n/);
+});
+
+// The publish job runs only when its condition is true. A wrong name in one
+// of the three places makes the condition false for each run: the run is
+// green, and no bump pull request opens.
+test("workflows: the publish job of the bump reads the `changed` output that the bump step writes", () => {
+  const file = "bump-modern-web-guidance.yml";
+  const text = readFileSync(join(root, ".github", "workflows", file), "utf-8");
+  const job = (name) => new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\n)*)`, "m").exec(text)?.[1] ?? "";
+  const step = steps(file).find((part) => part.startsWith("name: Bump and check\n"));
+  assert.match(step, /^ {12}echo "changed=true" >>"\$GITHUB_OUTPUT"$/m);
+  const id = /^ {8}id: (\S+)$/m.exec(step)?.[1];
+  assert.ok(id, "the step that writes `changed` has no id");
+  const prepare = job("prepare");
+  assert.ok(prepare.includes(`      - ${step.split("\n      - ")[0]}`), "the step is not in the prepare job");
+  assert.match(prepare, new RegExp(`^ {4}outputs:\\n {6}changed: \\$\\{\\{ steps\\.${quote(id)}\\.outputs\\.changed \\}\\}$`, "m"));
+  const publish = job("publish");
+  assert.match(publish, /^ {4}needs: prepare$/m);
+  assert.match(publish, /^ {4}if: needs\.prepare\.outputs\.changed == 'true'$/m);
 });
 
 test("workflows: a bump with a change gives a patch to publish", () => {
