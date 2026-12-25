@@ -2,7 +2,9 @@
 # to a newer release of GoogleChrome/modern-web-guidance. Before the merge, a
 # person must read the whole upstream SKILL.md diff between the two versions
 # (the pull request links it) and the npm report. The checks of the transform
-# do not replace this review. After the merge, "Release after a bump" names
+# do not replace this review. When the upstream SKILL.md has the same bytes
+# in the two versions, the pull request says so, and the required review is
+# the review of the npm report. After the merge, "Release after a bump" names
 # the next patch release. An organisation admin makes its tag: the header of
 # that workflow tells why.
 #

@@ -380,7 +380,7 @@ None of these: this is a dependency update.
 - [ ] **No**, this change is fully backwards-compatible and safe to deploy independently.
 - [x] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).
 
-After the merge, an organisation admin must make the release tag by hand, as the Description tells. When the App of the skills bot is not set up, a person must also update each consumer by hand, as the README section "Update a repository" tells.
+After the merge, an organisation admin must make the release tag by hand, as the Description tells.
 
 ### Validation
 Static gates on the npm package. The script did not run the package.
