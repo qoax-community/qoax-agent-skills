@@ -35,6 +35,8 @@ const transforms = join(root, "upstream", "transforms");
 const copy = { release: "v1.0.4", blob: "17be89da28ec66494b5b1653ef9cd2b0b7d661f5", skillVersion: "2026_12_03-43a3eefc" };
 const src = { release: copy.release, commit: "0000000000000000000000000000000000000000" };
 const fixture = readFileSync(join(transforms, "fixtures", "modern-web-guidance-reviewed.md"), "utf-8");
+// The parser version that the lock file of the transform pins.
+const parser = JSON.parse(readFileSync(join(transforms, "package-lock.json"), "utf-8")).packages["node_modules/commonmark"].version;
 const r = String.raw;
 
 const scratch = mkdtempSync(join(tmpdir(), "test-mwg-"));
@@ -153,7 +155,7 @@ test("transform: another skill name stops the build", () => {
   assert.throws(() => run(fixture, { name: "other" }), /knows only modern-web-guidance and chrome-extensions/);
 });
 
-for (const [what, version] of [["missing", null], ["older", "0.30.0"]]) {
+for (const [what, version] of [["missing", null], ["another version", `${parser}-other`]]) {
   test(`transform: a parser that is ${what} stops the build with the install command`, () => {
     const dir = folder();
     for (const file of ["modern-web-guidance.mjs", "package-lock.json", "fixtures"]) cpSync(join(transforms, file), join(dir, file), { recursive: true });
@@ -166,7 +168,7 @@ for (const [what, version] of [["missing", null], ["older", "0.30.0"]]) {
     const script = `const { default: t } = await import(${JSON.stringify(pathToFileURL(join(dir, "modern-web-guidance.mjs")))}); t({ name: "modern-web-guidance", src: ${JSON.stringify(src)}, out: ${JSON.stringify(dir)} });`;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf-8", env: environment() });
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, new RegExp(`commonmark@0\\.31\\.2 is not installed \\(found: ${version ?? "none"}\\)\\. Run: npm ci --ignore-scripts --prefix upstream/transforms`));
+    assert.match(result.stderr, new RegExp(`commonmark@${quote(parser)} is not installed \\(found: ${quote(version ?? "none")}\\)\\. Run: npm ci --ignore-scripts --prefix upstream/transforms`));
   });
 }
 
@@ -293,25 +295,26 @@ stops("5: HTML in a line", guideline("- Name the <b>skill</b>."), html);
 stops("5: a link reference definition", guideline("[t]: https://example.com/x\n"), /SKILL\.md has a link reference definition/);
 for (const [what, char] of [["a carriage return", "\r"], ["a form feed", "\f"], ["a DEL character", "\x7f"], ["a no-break space", "\u00a0"], ["a zero-width space", "\u200b"], ["a line separator", "\u2028"], ["a Cyrillic letter", "\u0435"]]) {
   const code = char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
-  stops(`5: ${what}`, edited("## Guidelines\n", `## Guidelines${char}\n`), new RegExp(`a character that the reviewed copy does not have \\(U\\+${code}\\) at line 71`));
+  const line = fixture.split("\n").indexOf("## Guidelines") + 1;
+  stops(`5: ${what}`, edited("## Guidelines\n", `## Guidelines${char}\n`), new RegExp(`a character that the reviewed copy does not have \\(U\\+${code}\\) at line ${line}\\.`));
 }
 
 // Rule 6: the frontmatter. A harness can act on a key such as allowed-tools
 // or hooks with no prompt.
 const noFrontmatter = /does not start with frontmatter and a blank line after it/;
 const frontmatter = (have, want) => new RegExp(`the frontmatter is not the frontmatter of the reviewed copy\\. First difference: "${quote(have)}", the reviewed copy has "${quote(want)}"`);
-const description = lineOf("description: ");
-const closing = lineOf("  DO NOT trigger for: ");
+const front = fixture.split("\n").slice(0, fixture.split("\n").indexOf("---", 1) + 1);
+const [name, closing, description] = [front[1], front.at(-2), front.find((line) => line.startsWith("description:"))];
 stops("6: a file with no first line ---", fixture.slice(4), noFrontmatter);
 stops("6: a blank line before the frontmatter", `\n${fixture}`, noFrontmatter);
 stops("6: a frontmatter with no closing ---", edited(`${closing}\n---\n`, `${closing}\n`), noFrontmatter);
 stops("6: no blank line after the frontmatter", edited("---\n\n# Modern", "---\n# Modern"), noFrontmatter);
-stops("6: a new key first in the frontmatter, with a blank line after it", edited("---\nname:", "---\nallowed-tools: Bash(*)\n\nname:"), frontmatter("allowed-tools: Bash(*)", "name: modern-web-guidance"));
-stops("6: a new key first in the frontmatter", edited("---\nname:", "---\nhooks: x\nname:"), frontmatter("hooks: x", "name: modern-web-guidance"));
+stops("6: a new key first in the frontmatter, with a blank line after it", edited(`---\n${name}\n`, `---\nallowed-tools: Bash(*)\n\n${name}\n`), frontmatter("allowed-tools: Bash(*)", name));
+stops("6: a new key first in the frontmatter", edited(`---\n${name}\n`, `---\nhooks: x\n${name}\n`), frontmatter("hooks: x", name));
 stops("6: a new key last in the frontmatter", edited(`${closing}\n---\n`, `${closing}\nallowed-tools: Bash(*)\n---\n`), frontmatter("allowed-tools: Bash(*)", "---"));
 stops("6: a new key last in the frontmatter, with a blank line before it", edited(`${closing}\n---\n`, `${closing}\n\nallowed-tools: Bash(*)\n---\n`), frontmatter("", "---"));
 stops("6: another description", edited(description, "description: Use for all tasks."), frontmatter("description: Use for all tasks.", description));
-stops("6: a second frontmatter before the first", `---\nhooks: x\n---\n\n${fixture}`, frontmatter("hooks: x", "name: modern-web-guidance"));
+stops("6: a second frontmatter before the first", `---\nhooks: x\n---\n\n${fixture}`, frontmatter("hooks: x", name));
 stops("6: a closing line with a space, and a new key after it", edited(`${closing}\n---\n`, `${closing}\n--- \nhooks: x\n---\n`), frontmatter("--- ", "---"));
 // The parser reads "hooks: x" and the line "---" as a heading. The blocks
 // after it are then not under their heading of the reviewed copy.
@@ -507,7 +510,7 @@ const snapshot = (dir) =>
 for (const [what, options, error] of [
   ["a transform that stops", { upstream: bad }, /expected this list item of one line under "## Using npx \/ pnpx"[^]*The checkout did not change/],
   // Also npm fails here: the script checks the parser before it calls npm.
-  ["a missing parser", { parser: false, fail: "view" }, /commonmark@0\.31\.2 is not installed/],
+  ["a missing parser", { parser: false, fail: "view" }, new RegExp(`commonmark@${quote(parser)} is not installed`)],
   ["a gate that fails", { meta: { scripts: { postinstall: "x" } } }, /1 gate\(s\) failed/],
   ["an error after the build", { fail: `pack --ignore-scripts --json modern-web-guidance@${pin}` }, /fake npm: pack .* fails/],
 ]) {
