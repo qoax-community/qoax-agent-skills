@@ -55,11 +55,11 @@ Qoax Community changed SKILL.md:
   change)" item tells the agent not to give credit to the skill in the
   reply, and to name a guide id only where it explains a choice. The item
   keeps one notice. When the CLI gates a guide and the agent writes code for
-  that feature without the guide, the agent tells the user that the guide
-  was gated. It also tells the user that the code is not verified against
-  the guide and can be outdated or incomplete. The agent does not run the
-  command that unlocks a guide. If it shows the command, it uses version
-  {{version}}, not @latest.
+  that feature without the guide, the agent tells the user that the CLI
+  gated the guide. It also tells the user that the code is not verified
+  against the guide and can be outdated or incomplete. The agent does not
+  run the command that unlocks a guide. If it shows the command, it uses
+  version {{version}}, not @latest.
 - A line after the frontmatter says that Qoax Community changed the file.
 
 Qoax Community also added this NOTICE file and the LICENSE file. The script
