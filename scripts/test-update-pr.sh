@@ -359,7 +359,7 @@ for file in AGENTS.md .github/CODEOWNERS scripts/check.sh; do
   : >"$work/gh.log"
   publish --allow plugins/allowed/ && fail "publish took a patch that moves $file away"
   grep -q "changes $file, which it may not change" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about $file"; }
-  grep -q "^gh pr \(create\|edit\)" "$work/gh.log" && fail "publish opened a pull request that removes $file"
+  grep -qE "^gh pr (create|edit) " "$work/gh.log" && fail "publish opened a pull request that removes $file"
   [[ -z $(git ls-remote origin refs/heads/upstream/test) ]] || fail "publish pushed a branch that removes $file"
   [[ -f $file && -z $(git status --porcelain --untracked-files=all) ]] || fail "the refused patch left changes"
 done
