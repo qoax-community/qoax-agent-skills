@@ -2,8 +2,9 @@
 # to a newer release of GoogleChrome/modern-web-guidance. Before the merge, a
 # person must read the whole upstream SKILL.md diff between the two versions
 # (the pull request links it) and the npm report. The checks of the transform
-# do not replace this review. "Release after a bump" then makes the next patch
-# release.
+# do not replace this review. After the merge, "Release after a bump" names
+# the next patch release. An organisation admin makes its tag: the header of
+# that workflow tells why.
 #
 # Two jobs, so that the job with the App key runs no npm command:
 # - prepare: no token that can write. npm ci --ignore-scripts installs the
@@ -14,7 +15,9 @@
 # - publish: an App token for this repository only. publish-pr.sh applies the
 #   patch to a new checkout of main, checks each path, then pushes the branch
 #   and opens the pull request. It runs only when prepare made a change, so a
-#   run with nothing to bump never closes an open pull request.
+#   run with nothing to bump never closes an open pull request. It needs the
+#   App of the README section "Set up the bot", and fails until the App is
+#   there.
 name: Bump modern-web-guidance
 
 on:
@@ -26,7 +29,7 @@ on:
         description: Bump to this npm version, X.Y.Z. Leave it empty for the newest after the cooldown.
         default: ""
       force:
-        description: Bump also when the pin is less than 28 days old.
+        description: With no version, bump also when npm published the pinned version less than 28 days ago.
         type: boolean
         default: false
       dry-run:

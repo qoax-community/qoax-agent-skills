@@ -478,6 +478,20 @@ test("bump: with no --force, a pin less than 28 days old waits", () => {
   assert.match(result.stdout, /is 27 days old\. The bump waits until 28 days/);
 });
 
+// The 28 days count from the npm time of the pin, not from the last bump, and
+// a release can be 14 days old then. So two bumps can be 14 days apart.
+test("bump: with no --force, a pin that is exactly 28 days old and a release that is exactly 14 days old give a bump", () => {
+  const result = bump(["--check-only"], { pinned: ago(28), time: ago(14) });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, new RegExp(`Release: modern-web-guidance@${quote(newer)},`));
+});
+
+test("bump: --version does not wait for the 28 days, also with no --force", () => {
+  const result = bump(["--check-only", "--version", newer], { pinned: ago(1) });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, new RegExp(`Release: modern-web-guidance@${quote(newer)},`));
+});
+
 for (const time of ["not a date", "0", "2026-12", "2026-11-31T00:00:00.000Z"]) {
   test(`bump: the npm time ${JSON.stringify(time)} is not valid`, () => {
     const named = bump(["--check-only", "--version", newer], { time });
@@ -573,6 +587,35 @@ test("bump: a release that passes changes both skills, the pins and the README, 
   assert.ok(body.includes(`(https://github.com/GoogleChrome/modern-web-guidance/compare/${sources["modern-web-guidance"].commit}..${good.commit}#diff-${anchor})`));
   assert.match(body, /cannot show upstream text that the transform replaces/);
   assert.match(body, /do not replace this review/);
+  // The merge alone makes no release, and the body must not promise one.
+  assert.ok(body.includes('After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand.'));
+  assert.match(body, /"Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up\./);
+  assert.doesNotMatch(body, /makes the next patch release/);
+  assert.deepEqual(readdirSync(out).sort(), ["body.md", "message", "title", "version"]);
+});
+
+// The README steps "After the transform stops": upstream changed a replaced
+// line, and a person changed the transform and the reviewed copy. The pin
+// still names the old release, which the changed transform refuses. So the
+// change and the bump must be in one checkout, which is then not a clean
+// clone.
+test("bump: after a stop, the changed transform refuses the old release, and the bump takes the new release in the same checkout", async () => {
+  const dir = checkout();
+  const path = join(dir, "upstream", "transforms", "modern-web-guidance.mjs");
+  writeFileSync(path, change(readFileSync(path, "utf-8"), `line: "${offline}",`, 'line: "- **Offline**: Stop.",'));
+  writeFileSync(join(dir, "upstream", "transforms", "fixtures", "modern-web-guidance-reviewed.md"), skills.bad);
+  const { default: changed } = await import(pathToFileURL(path));
+  const old = folder();
+  writeFileSync(join(old, "SKILL.md"), fixture);
+  assert.throws(() => changed({ name: "modern-web-guidance", src, out: old }), /^Error: modern-web-guidance transform: .* A person must read the upstream SKILL\.md diff/);
+  const out = folder();
+  const result = bump(["--version", newer, "--out", out], { upstream: bad, checkout: dir });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(JSON.parse(readFileSync(join(dir, "upstream", "sources.json"), "utf-8"))["modern-web-guidance"].release, `v${newer}`);
+  const skill = readFileSync(join(dir, "plugins/modern-web-guidance/skills/modern-web-guidance/SKILL.md"), "utf-8");
+  assert.ok(skill.includes(`retry with \`DISABLE_TELEMETRY=1 npx --offline -y modern-web-guidance@${newer} …\`.\n`));
+  assert.doesNotMatch(skill, /Offline\*\*: Stop/);
+  assert.ok(readFileSync(join(out, "body.md"), "utf-8").includes("**Required before the merge: a person reads the whole [upstream SKILL.md diff"));
 });
 
 // The workflows. A step with no shell runs with "bash -e", which has no

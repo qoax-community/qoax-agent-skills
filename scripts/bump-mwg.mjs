@@ -7,7 +7,9 @@
 // 1. Pick the release: the highest vX.Y.Z tag upstream whose npm version is
 //    at least --cooldown days old (default and minimum 14, the org rule).
 //    With no --force, skip the bump while the pinned version is less than
-//    --min-interval days old (default 28).
+//    --min-interval days old (default 28). The age of a version counts from
+//    its npm publish time, so the interval does not count from the last
+//    bump. With --version, the script does not wait for the interval.
 // 2. Gates. Each must pass:
 //    - npm view: no dependencies of any kind and no scripts
 //    - the tarball has the sha512 that npm gives as dist.integrity
@@ -340,7 +342,7 @@ Update \`modern-web-guidance\` and \`chrome-extensions\` from [v${old.version}](
 
 The transform \`upstream/transforms/modern-web-guidance.mjs\` made the local changes. chrome-extensions files: ${extAdded.length} added${extAdded.length ? ` (${extAdded.map((f) => `\`${f}\``).join(", ")})` : ""}, ${extRemoved.length} removed${extRemoved.length ? ` (${extRemoved.map((f) => `\`${f}\``).join(", ")})` : ""}.
 
-**Required before the merge: a person reads the whole [upstream SKILL.md diff from v${old.version} to v${version}](${skillDiff}).** The SKILL.md diff of this pull request is not enough, because it cannot show upstream text that the transform replaces. The checks of the transform are a tripwire and do not replace this review. Also read the package report below. After the merge, the tag workflow makes the next patch release, and the release starts the update pull requests in the consumers.
+**Required before the merge: a person reads the whole [upstream SKILL.md diff from v${old.version} to v${version}](${skillDiff}).** The SKILL.md diff of this pull request is not enough, because it cannot show upstream text that the transform replaces. The checks of the transform are a tripwire and do not replace this review. Also read the package report below. After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand. The tag starts "Release". The release starts "Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up.
 
 ### Referenced Issue
 None.
