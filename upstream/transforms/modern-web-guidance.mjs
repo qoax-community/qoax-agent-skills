@@ -46,7 +46,9 @@
 // build still stops in three cases: rule 1 or rule 7 needs a line of the
 // block, the block is a heading with a block of rule 3 under it, or the
 // block is in a list item or a block quote that is a block of rule 3 also
-// without it. Rule 3 compares all source lines of that item or quote.
+// without it. Rule 3 compares all source lines of that item or quote, but
+// only when it still has more than one block. An item or a quote of two
+// blocks that loses one is thus not such a case.
 //
 // Text that asks for credit also gets through when it uses other words,
 // splits a listed word over two blocks, changes its letters ("M0dern",
@@ -120,8 +122,12 @@ const codePoint = (char) => `U+${char.codePointAt(0).toString(16).toUpperCase().
 // is a command for the GitHub runner, also after white space.
 const quoted = (text) => JSON.stringify(text);
 
+// The GitHub runner also reads "##[" and a command name as a command, at each
+// place in a line. Only upstream text can have "##[" in a message. The
+// message has "#\u0023[" in its place, which the runner does not read as a
+// command. In JSON text, that is the same text.
 function fail(message) {
-  throw new Error(`modern-web-guidance transform: ${message}. A person must read the upstream SKILL.md diff, then change upstream/transforms/modern-web-guidance.mjs.`);
+  throw new Error(`modern-web-guidance transform: ${message.replaceAll("##[", "#\\u0023[")}. A person must read the upstream SKILL.md diff, then change upstream/transforms/modern-web-guidance.mjs.`);
 }
 
 // Loads the parser at the version in package-lock.json, from node_modules here
@@ -242,7 +248,7 @@ function check(raw, copy) {
   if (html) fail(`SKILL.md has HTML at line ${file.first(html) + 1}: ${quoted(html.literal.trim())}`);
 
   const front = frontmatter(file);
-  if (!front.length || file.lines[front.length] !== "") fail("SKILL.md does not start with frontmatter and a blank line after it");
+  if (!front.length || file.lines[front.length] !== "") fail("SKILL.md does not start with frontmatter and an empty line after it");
   same("the frontmatter is not the frontmatter", front, frontmatter(want));
   same("Step 3 is not the Step 3", step3(file), step3(want));
 

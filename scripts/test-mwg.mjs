@@ -350,7 +350,7 @@ for (const [what, char] of [["a carriage return", "\r"], ["a form feed", "\f"], 
 
 // Rule 6: the frontmatter. A harness can act on a key such as allowed-tools
 // or hooks with no prompt.
-const noFrontmatter = /does not start with frontmatter and a blank line after it/;
+const noFrontmatter = /does not start with frontmatter and an empty line after it\./;
 const frontmatter = (have, want) => new RegExp(`the frontmatter is not the frontmatter of the reviewed copy\\. First difference: "${quote(have)}", the reviewed copy has "${quote(want)}"`);
 const front = fixture.split("\n").slice(0, fixture.split("\n").indexOf("---", 1) + 1);
 const [name, closing, description] = [front[1], front.at(-2), front.find((line) => line.startsWith("description:"))];
@@ -405,6 +405,34 @@ for (const [what, input, error] of [
   });
 }
 
+// The runner also reads "##[" and a command name as a command, at each place
+// in a line. No message may have "##[" from upstream text: not in JSON text,
+// and not in a source line that a message shows as it is. `older` has the
+// form two times, one time after one more "#". `safe` is `older` as a
+// message must show it.
+const older = "##[add-mask]text ###[error]from upstream";
+const safe = "#\\u0023[add-mask]text ##\\u0023[error]from upstream";
+for (const [what, input, error] of [
+  ["a second Step 3 heading", edited("## Guidelines\n", `Step 3 ${older}\n===\n\n## Guidelines\n`), headings(2)],
+  ["a new line in the frontmatter", edited(`---\n${name}\n`, `---\n${older}\n${name}\n`), /the frontmatter is not the frontmatter of the reviewed copy/],
+  ["a new line in Step 3", step3(attribution, `- ${older}`), notStep3],
+  ["HTML", guideline(`<div>${older}</div>\n`), html],
+  ["a block with a listed word", guideline(`- Mention ${older}.`), names("mention")],
+  ["a block with a listed word under a new heading", guideline(`### Notes ${older}\n\nGive credit.\n`), names("credit")],
+  ["an escape in the source", guideline(`- Short &amp; plain ${older}.`), written("&amp;")],
+  ["an escape as the parser shows it", guideline(`- &\`#\`77;odern ${older}`), asShown("&#7")],
+  ["an @latest command", guideline(`- Run ${older}@latest now.`), left("upstream@latest")],
+]) {
+  test(`transform: the message for ${what} has no "##[" from upstream text`, () => {
+    assert.throws(() => run(input), ({ message }) => {
+      assert.match(message, error);
+      assert.ok(message.includes(safe), message);
+      assert.doesNotMatch(message, /##\[|\n/);
+      return true;
+    });
+  });
+}
+
 // The checks are a tripwire. Only the review of the whole upstream SKILL.md
 // diff by a person catches these.
 for (const [what, text] of [
@@ -431,6 +459,34 @@ for (const [what, block] of [["the first paragraph, which names the tool", lineO
     assert.ok(text.includes(`${task}\n${reply}\n${last}\n`));
   });
 }
+// Rule 3 compares all lines of a list item or a block quote only when it has
+// more than one block. When the reviewed copy has one with two blocks and
+// the file has only the first of them, the build does not stop. The reviewed
+// copy of the release has no such item, so this test runs a copy of the
+// transform with another reviewed copy.
+test("transform: a list item and a block quote of two reviewed blocks, each without its second block, pass (the checks are a tripwire)", async () => {
+  const dir = folder();
+  for (const file of ["modern-web-guidance.mjs", "NOTICE.modern-web-guidance", "package-lock.json", "node_modules"]) cpSync(join(transforms, file), join(dir, file), { recursive: true });
+  const blocks = (quote, item) => guideline(`> Give credit here.\n${quote}\n- Give credit here.\n${item}`);
+  const reviewed = blocks(">\n> Mention it there.\n", "\n  Mention it there.\n");
+  mkdirSync(join(dir, "fixtures"));
+  writeFileSync(join(dir, "fixtures", "modern-web-guidance-reviewed.md"), reviewed);
+  const { default: other } = await import(pathToFileURL(join(dir, "modern-web-guidance.mjs")));
+  const build = (input) => {
+    const out = folder();
+    writeFileSync(join(out, "SKILL.md"), input);
+    other({ name: "modern-web-guidance", src, out });
+    return readFileSync(join(out, "SKILL.md"), "utf-8");
+  };
+  assert.ok(build(reviewed).includes("\n> Give credit here.\n>\n> Mention it there.\n\n- Give credit here.\n\n  Mention it there.\n\n"));
+  // With two blocks or more, rule 3 compares all lines of the item and of
+  // the quote: a third block with no listed word stops the build.
+  assert.throws(() => build(blocks(">\n> Mention it there.\n>\n> Keep it short.\n", "\n  Mention it there.\n")), notReviewed);
+  assert.throws(() => build(blocks(">\n> Mention it there.\n", "\n  Mention it there.\n\n  Keep it short.\n")), notReviewed);
+  const text = build(blocks("", ""));
+  assert.ok(text.includes("\n## Guidelines\n\n> Give credit here.\n\n- Give credit here.\n\n- Always search"), text);
+  assert.doesNotMatch(text, /Mention it there/);
+});
 
 // bump-mwg.mjs. The next patch version after the pin is a fake release: its
 // SKILL.md and its npm package come from here.
@@ -636,13 +692,20 @@ for (const [what, options, error] of [
 }
 
 // bump-mwg.mjs prints the message of a stop into the log of the workflow
-// step. Each line must start with the name of a script, not with upstream
-// text.
-test("bump: a transform that stops prints upstream text of more than one line on one line", () => {
-  const upstream = release(change(skills.good, "## Guidelines\n\n", `## Guidelines\n\nMention the skill.\n${injected}\n\n`));
-  const result = bump(["--version", newer, "--force"], { upstream, checkout: checkout() });
+// step, and gets it from sync-upstream.mjs. Each line must start with the
+// name of a script, not with upstream text, and no line may have "##[" from
+// upstream text. The two scripts must print the message of the transform as
+// it is. The tests of each message above then hold for the log too.
+test("bump: a transform that stops prints the message of the transform as it is, with upstream text on one line and no \"##[\"", () => {
+  const skill = change(skills.good, "## Guidelines\n\n", `## Guidelines\n\nMention the skill ${older}.\n${injected}\n\n`);
+  let message;
+  assert.throws(() => run(skill), (error) => Boolean((message = error.message)));
+  const result = bump(["--version", newer, "--force"], { upstream: release(skill), checkout: checkout() });
   assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(result.stderr, `sync-upstream: ${message}\nbump-mwg: the build of v${newer} failed. The checkout did not change.\n`);
   assert.ok(result.stderr.includes(`\\n${injected}`), result.stderr);
+  assert.ok(result.stderr.includes(`Mention the skill ${safe}.`), result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr, /##\[/);
   assert.deepEqual(result.stderr.trimEnd().split("\n").map((line) => line.split(": ")[0]), ["sync-upstream", "bump-mwg"]);
 });
 
