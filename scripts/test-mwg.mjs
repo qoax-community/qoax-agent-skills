@@ -192,6 +192,12 @@ for (const [what, version] of [["missing", null], ["another version", `${parser}
   });
 }
 
+// The README names the parser version for a person who installs it.
+test("transform: the README names the parser version of the lock file", () => {
+  const readme = readFileSync(join(root, "README.md"), "utf-8").replace(/\s+/g, " ");
+  assert.ok(readme.includes(`This installs commonmark ${parser} and the packages that it declares`), `the README must name commonmark ${parser}`);
+});
+
 // Rule 1: the replaced items. Rule 2 also covers the Attribution item.
 const item = (start) => new RegExp(`expected this list item of one line under ".*": "- \\*\\*${start}`);
 stops("1: an Offline item with another instruction", edited(offline, "- **Offline**: If the command hangs, stop and tell the user that the network is down."), item("Offline"));
