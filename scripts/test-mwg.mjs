@@ -18,6 +18,9 @@
 //   step of "Release after a bump", with a local origin that takes the tag,
 //   refuses it or already has it, and a fake gh (needs jq). The actionlint
 //   step of CI, with a fake curl (needs sha256sum).
+// - The start of scripts/test-update-pr.sh, to its first npx command: it must
+//   not use the repository or the git settings of the person who runs it
+//   (needs bash 4 or later, and is skipped with an older bash).
 //
 // Usage: node --test scripts/test-mwg.mjs
 
@@ -1214,6 +1217,44 @@ test("tests: the git settings, the HOME and the git variables of the person who 
       else process.env[key] = value;
     }
   }
+});
+
+// scripts/test-update-pr.sh makes commits and tags in scratch repositories.
+// git gives GIT_DIR to a hook, for example in a linked work tree. With that
+// variable, the first commit and the first tag of the script must not go
+// into the repository that it names. The settings of the person must not
+// change its repositories either: here a signing program that fails, in the
+// .gitconfig of HOME and in the system file, and files in HOME that ignore
+// SKILL.md and convert line ends. The script runs here until its first npx
+// command, which needs the network. The npx of this test lists the files of
+// the first scratch repository and stops the script. The script gives
+// another HOME to npx, so the list uses the HOME of the person again. The
+// script needs bash 4 or later.
+test("tests: test-update-pr.sh does not use the repository or the git settings of the person who runs it", (t) => {
+  const theirs = commits();
+  const refs = () => git(theirs, "for-each-ref", "--format=%(refname) %(objectname)");
+  const before = refs();
+  const bin = folder();
+  const signing = (file) => {
+    writeFileSync(file, `[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = ${join(bin, "no-gpg")}\n`);
+    return file;
+  };
+  mkdirSync(join(bin, "home", ".config", "git"), { recursive: true });
+  signing(join(bin, "home", ".gitconfig"));
+  writeFileSync(join(bin, "home", ".config", "git", "ignore"), "SKILL.md\n");
+  writeFileSync(join(bin, "home", ".config", "git", "attributes"), "* text eol=crlf\n");
+  writeFileSync(join(bin, "npx"), `#!/bin/sh\nHOME="${join(bin, "home")}" git -C ../src ls-files --eol >"${join(bin, "files")}"\nexit 1\n`, { mode: 0o755 });
+  // This environment has no GIT_CONFIG_GLOBAL, so that git reads the
+  // .gitconfig in HOME, and lets git read the system file.
+  const env = environment({ PATH: `${bin}:${process.env.PATH}`, HOME: join(bin, "home"), GIT_DIR: join(theirs, ".git"), GIT_INDEX_FILE: join(theirs, ".git", "index"), GIT_CONFIG_SYSTEM: signing(join(bin, "system")), GIT_CONFIG_NOSYSTEM: "0" });
+  delete env.GIT_CONFIG_GLOBAL;
+  const result = spawnSync("bash", ["--noprofile", "--norc", join(root, "scripts", "test-update-pr.sh")], { encoding: "utf-8", env });
+  if (result.status === 2 && result.stderr.includes("needs bash 4 or later")) return t.skip("bash is older than 4");
+  assert.ok(readdirSync(bin).includes("files"), `the script did not get to its npx command: ${result.stdout}${result.stderr}`);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(readFileSync(join(bin, "files"), "utf-8"), /^i\/lf +w\/lf +attr\/ +\tplugins\/asd-ste100\/skills\/asd-ste100\/SKILL\.md$/m);
+  assert.equal(refs(), before);
+  assert.equal(git(theirs, "status", "--porcelain"), "");
 });
 
 // With TMPDIR in a work tree, the scratch folders are in a repository. A git

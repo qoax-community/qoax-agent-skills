@@ -660,7 +660,9 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
   in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
   workflow steps that have a pipe, and the tag step of "Release after a
-  bump" with a local origin. It uses no network. It needs `jq` and
+  bump" with a local origin. With bash 4 or later, it also runs the start
+  of `test-update-pr.sh`, which must not use the repository or the git
+  settings of the person who runs it. It uses no network. It needs `jq` and
   `sha256sum`. CI also runs actionlint on the workflows, at the version that
   `ci.yml` gives. If you have actionlint, run it before a pull request that
   changes a workflow.

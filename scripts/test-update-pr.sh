@@ -20,6 +20,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The scripts write workflow commands and a job summary in GitHub Actions.
 unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
+# git gives GIT_DIR and more variables to a hook. With them, the commits and
+# the tags of this test go into the repository of the person who runs it. The
+# git settings of that person, such as a signing key or an ignore file, must
+# not change a result either. git lists the variables to remove.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$work/gitconfig"
+local_vars=$(git rev-parse --local-env-vars)
+# shellcheck disable=SC2086
+unset $local_vars
+git config --file "$GIT_CONFIG_GLOBAL" core.excludesFile /dev/null
+git config --file "$GIT_CONFIG_GLOBAL" core.attributesFile /dev/null
 pass=0
 ok() { pass=$((pass + 1)); echo "ok   $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
@@ -41,7 +51,6 @@ release() { # $1 = tag. Changes grill-me and tags the result.
   git_q -C "$work/src" tag -a "$1" -m "$1"
 }
 
-export GIT_CONFIG_GLOBAL="$work/gitconfig"
 git config --file "$GIT_CONFIG_GLOBAL" "url.file://$work/src.insteadOf" "https://github.com/$source.git"
 git config --file "$GIT_CONFIG_GLOBAL" "url.file://$work/origin.git.insteadOf" "https://github.com/test/consumer.git"
 git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
