@@ -24,7 +24,10 @@
 //    transform makes the local changes).
 // 4. Write the files that publish-pr.sh reads to --out: title, message and
 //    body.md, with a static report of what changed in the npm package. Also
-//    version, the new npm version.
+//    version, the new npm version. The body asks for the review of the
+//    upstream SKILL.md diff. When SKILL.md has the same bytes at the pin and
+//    in the new release, the body says so and asks for the review of the
+//    report.
 // 5. Change the checkout: the two skills in plugins/, upstream/sources.json and
 //    the version values in README.md. An error in an earlier step leaves the
 //    checkout as it was.
@@ -210,8 +213,11 @@ if (slsa) {
 }
 gate("provenance", provenanceOk, provenance);
 
-const rawUrl = (path) => `https://raw.githubusercontent.com/${repo}/${commit}/${path}`;
-const upstreamSkill = await (await fetch(rawUrl("skills/modern-web-guidance/SKILL.md"))).text();
+// The upstream SKILL.md at a commit. Step 4 compares the bytes of the new one
+// with the bytes at the pin. The text is the text that Response.text() gives.
+const skillAt = async (at) => Buffer.from(await (await fetch(`https://raw.githubusercontent.com/${repo}/${at}/skills/modern-web-guidance/SKILL.md`)).arrayBuffer());
+const upstreamBytes = await skillAt(commit);
+const upstreamSkill = new TextDecoder().decode(upstreamBytes);
 const wanted = /--skill-version (\S+)/.exec(upstreamSkill)?.[1];
 const shipped = readFileSync(join(next.files, "skills", "modern-web-guidance", "skill-version.txt"), "utf-8").trim();
 gate("skill version", Boolean(wanted) && wanted === shipped, `SKILL.md ${wanted}, tarball ${shipped}`);
@@ -303,8 +309,9 @@ const kb = (n) => `${(n / 1024).toFixed(1)} KiB`;
 const fileLine = (label, files) => (files.length ? `- ${label} (${files.length}): ${files.slice(0, 30).map((f) => `\`${f}\``).join(", ")}${files.length > 30 ? ", …" : ""}` : `- ${label}: none`);
 // Two dots compare the two versions directly, not from their merge base.
 // GitHub gives each file of the page the anchor "diff-" and the sha256 of its
-// path.
-const skillDiff = `https://github.com/${repo}/compare/${old.commit}..${commit}#diff-${sha("skills/modern-web-guidance/SKILL.md")}`;
+// path. The page has that anchor only when the file changed.
+const compared = `https://github.com/${repo}/compare/${old.commit}..${commit}`;
+const skillDiff = `${compared}#diff-${sha("skills/modern-web-guidance/SKILL.md")}`;
 const report = [
   `Package ${pkg} ${old.version} → ${version}. Unpacked size ${kb(size(a))} → ${kb(size(b))} (${size(b) >= size(a) ? "+" : ""}${kb(size(b) - size(a))}). Files ${a.size} → ${b.size}.`,
   "",
@@ -320,6 +327,19 @@ const report = [
 ].join("\n");
 
 if (opt.out) {
+  // Upstream does not change SKILL.md in each release. The body says so only
+  // when the file at the pin has the bytes of the new file, which the gates
+  // read. An error gives the text for a file that changed, which asks for
+  // more.
+  let sameSkill = false;
+  try {
+    sameSkill = (await skillAt(old.commit)).equals(upstreamBytes);
+  } catch (error) {
+    console.log(`The script cannot read the upstream SKILL.md of v${old.version} (${error.message}). The body asks for the review of its diff.`);
+  }
+  const review = sameSkill
+    ? `**The upstream \`SKILL.md\` is the same in v${old.version} and v${version}, byte for byte.** The script read the file at the two commits and compared the bytes. Thus this bump has no upstream \`SKILL.md\` diff to read, and the [compare of the two versions](${compared}) has no entry for that file. **Required before the merge: a person reads the package report below.**`
+    : `**Required before the merge: a person reads the whole [upstream SKILL.md diff from v${old.version} to v${version}](${skillDiff}).** The SKILL.md diff of this pull request is not enough, because it cannot show upstream text that the transform replaces. The checks of the transform are a tripwire and do not replace this review. Also read the package report below.`;
   mkdirSync(opt.out, { recursive: true });
   const title = `chore: update modern-web-guidance to v${version}`;
   writeFileSync(join(opt.out, "title"), `${title}\n`);
@@ -342,7 +362,9 @@ Update \`modern-web-guidance\` and \`chrome-extensions\` from [v${old.version}](
 
 The transform \`upstream/transforms/modern-web-guidance.mjs\` made the local changes. chrome-extensions files: ${extAdded.length} added${extAdded.length ? ` (${extAdded.map((f) => `\`${f}\``).join(", ")})` : ""}, ${extRemoved.length} removed${extRemoved.length ? ` (${extRemoved.map((f) => `\`${f}\``).join(", ")})` : ""}.
 
-**Required before the merge: a person reads the whole [upstream SKILL.md diff from v${old.version} to v${version}](${skillDiff}).** The SKILL.md diff of this pull request is not enough, because it cannot show upstream text that the transform replaces. The checks of the transform are a tripwire and do not replace this review. Also read the package report below. After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand. The tag starts "Release". The release starts "Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up.
+${review} After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand. The tag starts "Release". The release starts "Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up.
+
+**Until #18 merges, do not take the gate table and the package report of this pull request as proof.** They are text that the script printed, with these limits. No gate binds the upstream git tag to the npm tarball that the gates examine. The provenance row prints the ref and does not check it. No gate reads the \`deprecated\` field or the advisories of the release. The report gives file names from the tarball with no escape.
 
 ### Referenced Issue
 None.
@@ -355,15 +377,17 @@ None.
 None of these: this is a dependency update.
 
 ### Breaking Changes
-- [x] **No**, this change is fully backwards-compatible and safe to deploy independently.
-- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).
+- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently.
+- [x] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).
+
+After the merge, an organisation admin must make the release tag by hand, as the Description tells. When the App of the skills bot is not set up, a person must also update each consumer by hand, as the README section "Update a repository" tells.
 
 ### Validation
-Static gates on the npm package. The bot did not run the package.
+Static gates on the npm package. The script did not run the package.
 
 ${gateTable}
 
-The workflow then ran \`check-repo.mjs\`, \`sync-upstream.mjs verify\` and \`self-test.sh\`, and CI runs them again on this pull request.
+\`scripts/bump-mwg.mjs\` wrote this text before the checks \`check-repo.mjs\`, \`sync-upstream.mjs verify\` and \`self-test.sh\`. The bump workflow runs them after the script, and opens no pull request when one of them fails. A person who bumps on a computer runs them before the commit. CI runs them again on this pull request.
 
 ### Additional Context / Visuals
 ${report}

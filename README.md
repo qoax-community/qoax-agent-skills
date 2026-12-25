@@ -729,9 +729,16 @@ The workflow runs each Monday and by hand:
    bot". Until the App is there, the job fails and opens no pull request.
 6. A person reads the whole upstream `SKILL.md` diff between the two versions,
    which the pull request links, and the report, and merges. This review is
-   required. The checks of the transform do not replace it. When upstream did
-   not change `SKILL.md` between the two versions, the page of the link has
-   no `SKILL.md` entry.
+   required. The checks of the transform do not replace it. When the upstream
+   `SKILL.md` has the same bytes in the two versions, the pull request says
+   so. Its link then goes to the compare page of the two versions, which has
+   no `SKILL.md` entry, and the required review is the review of the report.
+   Until [#18](https://github.com/qoax-community/qoax-agent-skills/pull/18)
+   merges, do not take the gate table and the package report of a bump pull
+   request as proof. No gate binds the upstream git tag to the npm tarball
+   that the gates examine. The provenance row prints the ref and does not
+   check it. No gate reads the `deprecated` field or the advisories of the
+   release. The report gives file names from the tarball with no escape.
 7. After the merge, "Release after a bump" names the next patch release and
    tries to push its tag. GitHub refuses that push: the ruleset "Only admins
    create release tags" lets only organisation admins make a `v*` tag. So the
@@ -762,10 +769,11 @@ clone. With `--check-only`, it runs only the gates and changes nothing.
 
 `--out` writes the files `title`, `message` and `body.md` to `DIR`. `body.md`
 is the body of the pull request. It has the required review of step 6 with
-the link to the upstream `SKILL.md` diff, the gate table and the report of
-the npm package. Do not write the body by hand. The body says that the checks
-of step 4 ran, so run them before the commit. Then commit with `message` and
-open the pull request with `title` and `body.md`:
+its link, the limits that step 6 gives, the gate table and the report of the
+npm package. Do not write the body by hand. The body says that a person who
+bumps on a computer runs the checks of step 4 before the commit, so run them.
+Then commit with `message` and open the pull request with `title` and
+`body.md`:
 
 ```sh
 node scripts/check-repo.mjs

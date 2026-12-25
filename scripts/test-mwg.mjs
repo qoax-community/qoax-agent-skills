@@ -478,9 +478,11 @@ const good = release(skills.good);
 const bad = release(skills.bad);
 
 // Runs bump-mwg.mjs in a checkout. time is the npm time of the new version, and
-// fail is the start of an npm command that must fail.
-function bump(args, { checkout = root, upstream = good, time = ago(20), pinned = ago(60), meta = {}, fail = "none" } = {}) {
+// fail is the start of an npm command that must fail. was is the upstream
+// SKILL.md at the commit of the pin, or null when the fetch of it must fail.
+function bump(args, { checkout = root, upstream = good, time = ago(20), pinned = ago(60), meta = {}, fail = "none", was = fixture } = {}) {
   const bin = folder();
+  if (was !== null) writeFileSync(join(bin, "was"), was);
   const tgz = readFileSync(join(upstream.dir, "package.tgz"));
   const sha512 = createHash("sha512").update(tgz);
   const digest = sha512.copy().digest("hex");
@@ -509,7 +511,8 @@ esac
 Date.now = () => ${now};
 globalThis.fetch = async (url) => {
   if (url === "https://registry.npmjs.org/attestations") return new Response(${JSON.stringify(JSON.stringify(attestations))});
-  if (url.startsWith("https://raw.githubusercontent.com/GoogleChrome/modern-web-guidance/${upstream.commit}/")) return new Response(readFileSync(${JSON.stringify(join(upstream.repo, "skills/modern-web-guidance/SKILL.md"))}));
+  if (url === "https://raw.githubusercontent.com/GoogleChrome/modern-web-guidance/${upstream.commit}/skills/modern-web-guidance/SKILL.md") return new Response(readFileSync(${JSON.stringify(join(upstream.repo, "skills/modern-web-guidance/SKILL.md"))}));
+  if (url === "https://raw.githubusercontent.com/GoogleChrome/modern-web-guidance/${sources["modern-web-guidance"].commit}/skills/modern-web-guidance/SKILL.md") ${was === null ? 'throw new Error("fake fetch: no SKILL.md at the pin");' : `return new Response(readFileSync(${JSON.stringify(join(bin, "was"))}));`}
   throw new Error("fake fetch: no answer for " + url);
 };
 `);
@@ -640,6 +643,21 @@ test("bump: a transform that stops prints upstream text of more than one line on
   assert.deepEqual(result.stderr.trimEnd().split("\n").map((line) => line.split(": ")[0]), ["sync-upstream", "bump-mwg"]);
 });
 
+// The texts of the body about the review. `changed` is for an upstream
+// SKILL.md that is not the same at the pin and in the new release, and `same`
+// is for one that is. The merge alone makes no release, and the body must not
+// promise one. Until #18 merges, the body and step 6 of the README section
+// "Update modern-web-guidance" also say how far to trust the gate table and
+// the package report.
+const compared = `https://github.com/GoogleChrome/modern-web-guidance/compare/${sources["modern-web-guidance"].commit}..${good.commit}`;
+const review = {
+  changed: `**Required before the merge: a person reads the whole [upstream SKILL.md diff from v${pin} to v${newer}](${compared}#diff-${createHash("sha256").update("skills/modern-web-guidance/SKILL.md").digest("hex")}).** The SKILL.md diff of this pull request is not enough, because it cannot show upstream text that the transform replaces. The checks of the transform are a tripwire and do not replace this review. Also read the package report below.`,
+  same: `**The upstream \`SKILL.md\` is the same in v${pin} and v${newer}, byte for byte.** The script read the file at the two commits and compared the bytes. Thus this bump has no upstream \`SKILL.md\` diff to read, and the [compare of the two versions](${compared}) has no entry for that file. **Required before the merge: a person reads the package report below.**`,
+};
+const afterMerge = 'After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand. The tag starts "Release". The release starts "Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up.';
+const limits = "No gate binds the upstream git tag to the npm tarball that the gates examine. The provenance row prints the ref and does not check it. No gate reads the `deprecated` field or the advisories of the release. The report gives file names from the tarball with no escape.";
+const caution = `**Until #18 merges, do not take the gate table and the package report of this pull request as proof.** They are text that the script printed, with these limits. ${limits}`;
+
 test("bump: a release that passes changes both skills, the pins and the README, and asks for the review", () => {
   const dir = checkout();
   const before = snapshot(dir);
@@ -665,17 +683,47 @@ test("bump: a release that passes changes both skills, the pins and the README, 
   const skill = readFileSync(join(dir, "plugins/modern-web-guidance/skills/modern-web-guidance/SKILL.md"), "utf-8");
   assert.ok(skill.includes(`modern-web-guidance@${newer} search "<query>" --skill-version 2030_01_02-0123abcd\n`));
   const body = readFileSync(join(out, "body.md"), "utf-8");
-  const anchor = createHash("sha256").update("skills/modern-web-guidance/SKILL.md").digest("hex");
-  assert.ok(body.includes("**Required before the merge: a person reads the whole [upstream SKILL.md diff"));
-  assert.ok(body.includes(`(https://github.com/GoogleChrome/modern-web-guidance/compare/${sources["modern-web-guidance"].commit}..${good.commit}#diff-${anchor})`));
-  assert.match(body, /cannot show upstream text that the transform replaces/);
-  assert.match(body, /do not replace this review/);
-  // The merge alone makes no release, and the body must not promise one.
-  assert.ok(body.includes('After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand.'));
-  assert.match(body, /"Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up\./);
+  assert.ok(body.includes(`${review.changed} ${afterMerge}\n\n${caution}\n\n### Referenced Issue\n`), body);
+  assert.doesNotMatch(body, /is the same in v/);
   assert.doesNotMatch(body, /makes the next patch release/);
+  // The body says that a person makes the tag by hand, so it cannot also say
+  // that the change needs nothing.
+  assert.ok(body.includes(`\n### Breaking Changes\n- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently.\n- [x] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).\n\nAfter the merge, an organisation admin must make the release tag by hand, as the Description tells. When the App of the skills bot is not set up, a person must also update each consumer by hand, as the README section "Update a repository" tells.\n\n### Validation\nStatic gates on the npm package. The script did not run the package.\n`), body);
+  // The script writes the body before the checks, in the workflow and on a
+  // computer. It cannot say that they ran.
+  assert.ok(body.includes("\n`scripts/bump-mwg.mjs` wrote this text before the checks `check-repo.mjs`, `sync-upstream.mjs verify` and `self-test.sh`. The bump workflow runs them after the script, and opens no pull request when one of them fails. A person who bumps on a computer runs them before the commit. CI runs them again on this pull request.\n"), body);
+  assert.doesNotMatch(body, /The workflow then ran|The bot /);
   assert.deepEqual(readdirSync(out).sort(), ["body.md", "message", "title", "version"]);
 });
+
+// Upstream does not change SKILL.md in each release. The compare page then
+// has no entry for the file, so a link to its anchor shows nothing.
+test("bump: when the upstream SKILL.md has the same bytes at the pin and in the new release, the body says so, links no anchor and asks for the review of the package report", () => {
+  const out = folder();
+  const result = bump(["--out", out], { checkout: checkout(), was: skills.good });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const body = readFileSync(join(out, "body.md"), "utf-8");
+  assert.ok(body.includes(`\n\n${review.same} ${afterMerge}\n\n${caution}\n\n### Referenced Issue\n`), body);
+  assert.doesNotMatch(body, /#diff-|reads the whole|is not enough|tripwire/);
+});
+
+// Only the same bytes let the body say that the file did not change.
+for (const [what, was, note] of [
+  ["has one more byte at the pin", `${skills.good} `, null],
+  ["starts with a byte order mark at the pin", `\uFEFF${skills.good}`, null],
+  ["cannot be read at the pin", null, new RegExp(`^The script cannot read the upstream SKILL\\.md of v${quote(pin)} \\(fake fetch: no SKILL\\.md at the pin\\)\\. The body asks for the review of its diff\\.$`, "m")],
+]) {
+  test(`bump: when the upstream SKILL.md ${what}, the body asks for the review of its diff`, () => {
+    const out = folder();
+    const result = bump(["--out", out], { checkout: checkout(), was });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    if (note) assert.match(result.stdout, note);
+    else assert.doesNotMatch(result.stdout, /cannot read the upstream SKILL\.md/);
+    const body = readFileSync(join(out, "body.md"), "utf-8");
+    assert.ok(body.includes(`\n\n${review.changed} ${afterMerge}\n\n${caution}\n\n### Referenced Issue\n`), body);
+    assert.doesNotMatch(body, /is the same in v/);
+  });
+}
 
 // The README steps "After the transform stops": upstream changed a replaced
 // line, and a person changed the transform and the reviewed copy. The pin
@@ -699,6 +747,11 @@ test("bump: after a stop, the changed transform refuses the old release, and the
   assert.ok(skill.includes(`retry with \`DISABLE_TELEMETRY=1 npx --offline -y modern-web-guidance@${newer} …\`.\n`));
   assert.doesNotMatch(skill, /Offline\*\*: Stop/);
   assert.ok(readFileSync(join(out, "body.md"), "utf-8").includes("**Required before the merge: a person reads the whole [upstream SKILL.md diff"));
+});
+
+test("README: step 6 of the bump has the limits of the gate table and the package report that the body of a bump pull request has", () => {
+  const step = /\n6\. A person reads[^]*?\n7\. /.exec(readFileSync(join(root, "README.md"), "utf-8"))?.[0].replace(/\s+/g, " ") ?? "";
+  assert.ok(step.includes(`Until [#18](https://github.com/qoax-community/qoax-agent-skills/pull/18) merges, do not take the gate table and the package report of a bump pull request as proof. ${limits}`), step);
 });
 
 // The workflows. A step with no shell runs with "bash -e", which has no
