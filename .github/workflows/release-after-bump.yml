@@ -83,11 +83,12 @@ jobs:
           # commit got a release. The next version on the commit of that run
           # would then be the latest release, with older content. git gives
           # status 1 for "not an ancestor", and prints the cause of each
-          # other failure.
+          # other failure. The title of an error has no comma: the runner
+          # divides the part before the second "::" at each comma.
           ancestor=0
           git merge-base --is-ancestor "refs/tags/$latest^{commit}" HEAD || ancestor=$?
           if [ "$ancestor" = 1 ]; then
-            echo "::error title=No release, this run is stale::The latest release tag $latest is not in the history of the commit $commit of this run. A tag $tag for this commit would give an older commit a higher version. The job made no tag and gives no commands. Do not make a tag for this commit. Make each release from the head of main, as the README section \"Releases\" tells."
+            echo "::error title=No release because this run is stale::This run is stale. The latest release tag $latest is not in the history of the commit $commit of this run. A tag $tag for this commit would give an older commit a higher version. The job made no tag and gives no commands. Do not make a tag for this commit, as the README section \"Releases\" tells."
             exit 1
           fi
           [ "$ancestor" = 0 ] || exit "$ancestor"

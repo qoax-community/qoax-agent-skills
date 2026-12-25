@@ -944,6 +944,20 @@ test("workflows: a release step that cannot read the earlier sources.json fails"
 // of the job. `signature` has another rule in the same form.
 const refusal = (rule) => ["error: GH013: Repository rule violations found for refs/tags/v1.2.1.", "Review all repository rules at https://github.com/o/r/rules?ref=refs%2Ftags%2Fv1.2.1", "", `- ${rule}`, ""];
 const refusals = { creation: refusal("Cannot create ref due to creations being restricted."), signature: refusal("Commits must have verified signatures.") };
+// A line of a log as the GitHub runner reads it, or null when the line is not
+// a command of the form "::name key=value,key=value::text". This follows
+// TryParseV2 in ActionCommand.cs of actions/runner. The runner divides the
+// properties at each comma, and drops a part that is not key=value. A title
+// with a comma thus loses its words after the comma.
+function command(line) {
+  const text = line.trimStart();
+  const end = text.indexOf("::", 2);
+  if (!text.startsWith("::") || end < 0) return null;
+  const [name, ...rest] = text.slice(2, end).split(" ");
+  const value = (escaped) => [["%0D", "\r"], ["%0A", "\n"], ["%3A", ":"], ["%2C", ","], ["%25", "%"]].reduce((part, [from, to]) => part.replaceAll(from, to), escaped);
+  const pairs = rest.join(" ").trim().split(",").map((part) => part.split(/=(.*)/s)).filter(([key, escaped]) => key && escaped);
+  return { name, properties: Object.fromEntries(pairs.map(([key, escaped]) => [key, value(escaped)])), text: text.slice(end + 2) };
+}
 // The token of the step, and the text that the step gives to git for it.
 const token = "token-for-test";
 const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -956,9 +970,11 @@ const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
 // - broken: the latest release tag does not name a commit.
 // - drop: after the lines of `refuse`, the origin stops with no answer, as a
 //   connection that fails does.
-function tagStep({ refuse = null, origin = true, taken = false, released = true, later = false, broken = false, drop = false } = {}) {
+// - at: the name of the folder of the origin. git prints the address of the
+//   origin in the output of a push.
+function tagStep({ refuse = null, origin = true, taken = false, released = true, later = false, broken = false, drop = false, at = "origin.git" } = {}) {
   const dir = folder();
-  const [cwd, remote] = [join(dir, "clone"), join(dir, "origin.git")];
+  const [cwd, remote] = [join(dir, "clone"), join(dir, at)];
   git(dir, "init", "-q", "--bare", remote);
   git(dir, "init", "-q", "-b", "main", cwd);
   mkdirSync(join(cwd, "upstream"));
@@ -1000,7 +1016,12 @@ function tagStep({ refuse = null, origin = true, taken = false, released = true,
   const texts = { log: lines.filter((line) => line !== mask).join("\n") + result.stderr, summary: result.summary, output: result.output, gh: result.gh.join("\n"), config: readFileSync(join(cwd, ".git", "config"), "utf-8") };
   for (const [name, text] of Object.entries(texts)) assert.doesNotMatch(text, new RegExp(`${quote(token)}|${quote(basic)}|extraheader|authorization`, "i"), `the ${name} of the tag step has the token`);
   const tags = () => git(remote, "for-each-ref", "--format=%(refname:short) %(objecttype) %(*objectname)", "refs/tags");
-  return { ...result, dir, cwd, remote, before, head, hook, tags, masks: lines.filter((line) => line === mask).length, errors: lines.filter((line) => line.startsWith("::error")) };
+  // `titles` has the title of each error as the runner reads it. It must be
+  // the whole text between "title=" and the next "::".
+  const errors = lines.filter((line) => line.startsWith("::error"));
+  const titles = errors.map((line) => command(line).properties.title ?? null);
+  errors.forEach((line, i) => assert.equal(titles[i], /^::error title=(.*?)::/.exec(line)?.[1] ?? null, `the runner does not read the whole title of: ${line}`));
+  return { ...result, dir, cwd, remote, before, head, hook, tags, masks: lines.filter((line) => line === mask).length, errors, titles };
 }
 const start = "gh workflow run release.yml --repo o/r --ref main -f tag=v1.2.1";
 const push = "git push --no-follow-tags origin refs/tags/v1.2.1";
@@ -1107,6 +1128,20 @@ test("workflows: when the origin gives the cause of the ruleset and then stops w
   assert.doesNotMatch(result.stdout, /organisation admin|ruleset|git tag -a/);
 });
 
+// The cause must be in a line that the origin sent, which git shows after
+// "remote: ". git also prints the address of the origin, and the origin did
+// not send that line.
+test("workflows: when GitHub refuses the tag for another rule and only the address of the origin has the cause of the ruleset, the release step gives no commands", () => {
+  const result = tagStep({ refuse: "signature", at: "Cannot create ref due to creations being restricted.git" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^To .*\/Cannot create ref due to creations being restricted\.git$/m);
+  assert.match(result.stdout, /^!\trefs\/tags\/v1\.2\.1:refs\/tags\/v1\.2\.1\t\[remote rejected\] /m);
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
+  assert.deepEqual(result.errors, [`::error title=No release v1.2.1::The push of the tag v1.2.1 for the commit ${result.head} failed. The git output above gives the cause. No release was made.`]);
+  assert.doesNotMatch(result.stdout, /organisation admin|ruleset|git tag -a/);
+});
+
 test("workflows: when the tag push fails for another cause, the release step fails with the status of git and gives no commands", () => {
   const result = tagStep({ origin: false });
   assert.equal(result.status, 128, result.stdout + result.stderr);
@@ -1145,8 +1180,9 @@ for (const refuse of [null, "creation"]) {
     const result = tagStep({ later: true, refuse });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.deepEqual(result.errors, [
-      `::error title=No release, this run is stale::The latest release tag v1.2.1 is not in the history of the commit ${result.head} of this run. A tag v1.2.2 for this commit would give an older commit a higher version. The job made no tag and gives no commands. Do not make a tag for this commit. Make each release from the head of main, as the README section "Releases" tells.`,
+      `::error title=No release because this run is stale::This run is stale. The latest release tag v1.2.1 is not in the history of the commit ${result.head} of this run. A tag v1.2.2 for this commit would give an older commit a higher version. The job made no tag and gives no commands. Do not make a tag for this commit, as the README section "Releases" tells.`,
     ]);
+    assert.deepEqual(result.titles, ["No release because this run is stale"]);
     assert.deepEqual(git(result.cwd, "tag", "--list").split("\n"), ["other", "v1.2.0", "v1.2.1"]);
     assert.doesNotMatch(result.tags(), /v1\.2\.2/);
     assert.deepEqual(result.gh, []);
@@ -1155,6 +1191,25 @@ for (const refuse of [null, "creation"]) {
     assert.doesNotMatch(result.stdout + result.stderr, /organisation admin|git tag -a|git push|Tagged|started Release/);
   });
 }
+
+// The error of a stale run names the README section "Releases" for the rule
+// that a stale run gets no tag. That section must have the rule.
+test("README: the section \"Releases\" has the rule that the error of a stale run names", () => {
+  const section = /\n## Releases\n[^]*?\n## /.exec(readFileSync(join(root, "README.md"), "utf-8"))?.[0].replace(/\s+/g, " ") ?? "";
+  assert.ok(section.includes("When that tag is not in the history of the commit of the run, the run is stale."), section);
+  assert.ok(section.includes("Do not make a tag for the commit of a stale run."), section);
+});
+
+// The step compares the commit of the run with an earlier commit, and reads
+// each release tag. Without fetch-depth: 0, the checkout has one commit and
+// no tag. The step then finds no earlier commit, and ends with status 0 and
+// no release. Without persist-credentials: false, the checkout keeps the
+// token of the job in the settings of the clone.
+test("workflows: the checkout before the release step gets the full history with the tags, and keeps no token", () => {
+  const [checkout, step] = steps("release-after-bump.yml");
+  assert.ok(step.startsWith("name: Tag when the modern-web-guidance release changed\n"), step);
+  assert.match(checkout, /^uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n {8}with:\n {10}fetch-depth: 0\n {10}persist-credentials: false\n(?! {10})/);
+});
 
 test("workflows: when git cannot compare the latest release tag with the commit of the run, the release step fails with the status of git and makes no tag", () => {
   const result = tagStep({ broken: true });
