@@ -749,7 +749,11 @@ for (const file of workflows) {
 
 // An npm command that installs packages can run their install scripts.
 // "npm ci" installs only what the lock file names, and --ignore-scripts stops
-// the scripts.
+// the scripts. A later argument can start them again: --ignore-scripts=false,
+// --no-ignore-scripts, the word false after the flag, or a short form such as
+// --ig=false. So each argument after "ci" must be one of `plain`, or --prefix
+// or its value.
+const plain = ["--ignore-scripts", "--no-audit", "--no-fund"];
 const installs = ["ci", "clean-install", "ic", "install-clean", "isntall-clean", "install", "add", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "install-test", "it", "install-ci-test", "cit", "clean-install-test", "sit", "update", "up", "upgrade", "udpate", "rebuild", "rb"];
 const npmInstalls = (file) =>
   steps(file)
@@ -762,6 +766,7 @@ for (const file of workflows) {
       assert.equal(args[0], "ci", `npm ${args.join(" ")}`);
       assert.ok(args.includes("--ignore-scripts"), `npm ${args.join(" ")}`);
       assert.deepEqual(args.filter((arg) => installs.includes(arg)), ["ci"], `npm ${args.join(" ")}`);
+      assert.deepEqual(args.slice(1).filter((arg, i, rest) => !plain.includes(arg) && arg !== "--prefix" && rest[i - 1] !== "--prefix"), [], `npm ${args.join(" ")}`);
     }
   });
 }
@@ -773,12 +778,18 @@ for (const file of ["ci.yml", "bump-modern-web-guidance.yml"]) {
 
 // actionlint is a program from outside, and CI downloads it. The step may run
 // only the archive that has the sha256 in the workflow. A finding of
-// actionlint must fail the step.
+// actionlint must fail the step, and the step must fail the job. A key such
+// as `if` can skip the step, and `continue-on-error` lets the job pass when
+// the step fails. So the step and its job have only the keys below.
 test("workflows: CI runs actionlint on the workflows only when the download has the pinned sha256, and fails when actionlint fails", () => {
   const text = steps("ci.yml").find((part) => part.startsWith("name: Check the workflows with actionlint\n"));
   const version = /^ {10}ACTIONLINT_VERSION: "(\d+\.\d+\.\d+)"$/m.exec(text)?.[1];
   const pinned = /^ {10}ACTIONLINT_SHA256: ([0-9a-f]{64})$/m.exec(text)?.[1];
   assert.ok(version && pinned, text);
+  const keys = (part, indent) => part.split("\n").filter((line) => new RegExp(`^ {${indent}}[^ #]`).test(line)).map((line) => line.trim().split(":")[0]);
+  assert.deepEqual(keys(text, 8), ["shell", "env", "run"]);
+  const job = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf-8").split(/^ {2}(?=\S)/m).find((part) => part.includes("      - name: Check the workflows with actionlint\n"));
+  assert.deepEqual(keys(job, 4), ["name", "runs-on", "steps"]);
   // An archive with a program that writes its arguments to a file, and exits
   // with the status in another file.
   const dir = folder();
