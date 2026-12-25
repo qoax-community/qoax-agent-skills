@@ -15,9 +15,9 @@
 // - The workflow steps with a pipe: a failure before the pipe must fail them.
 //   The workflow steps that install npm packages: they must run no install
 //   scripts. The `changed` output between the two jobs of the bump. The tag
-//   step of "Release after a bump", with a local origin that takes or
-//   refuses the tag and a fake gh (needs jq). The actionlint step of CI, with
-//   a fake curl.
+//   step of "Release after a bump", with a local origin that takes the tag,
+//   refuses it or already has it, and a fake gh (needs jq). The actionlint
+//   step of CI, with a fake curl (needs sha256sum).
 //
 // Usage: node --test scripts/test-mwg.mjs
 
@@ -706,15 +706,18 @@ for (const file of ["ci.yml", "bump-modern-web-guidance.yml"]) {
 }
 
 // actionlint is a program from outside, and CI downloads it. The step may run
-// only the archive that has the sha256 in the workflow.
-test("workflows: CI runs actionlint on the workflows only when the download has the pinned sha256", () => {
+// only the archive that has the sha256 in the workflow. A finding of
+// actionlint must fail the step.
+test("workflows: CI runs actionlint on the workflows only when the download has the pinned sha256, and fails when actionlint fails", () => {
   const text = steps("ci.yml").find((part) => part.startsWith("name: Check the workflows with actionlint\n"));
   const version = /^ {10}ACTIONLINT_VERSION: "(\d+\.\d+\.\d+)"$/m.exec(text)?.[1];
   const pinned = /^ {10}ACTIONLINT_SHA256: ([0-9a-f]{64})$/m.exec(text)?.[1];
   assert.ok(version && pinned, text);
-  // An archive with a program that writes its arguments to a file.
+  // An archive with a program that writes its arguments to a file, and exits
+  // with the status in another file.
   const dir = folder();
-  writeFileSync(join(dir, "actionlint"), `#!/bin/sh\necho "$*" >"${join(dir, "ran")}"\n`);
+  writeFileSync(join(dir, "status"), "0\n");
+  writeFileSync(join(dir, "actionlint"), `#!/bin/sh\necho "$*" >"${join(dir, "ran")}"\nexit "$(cat "${join(dir, "status")}")"\n`);
   chmodSync(join(dir, "actionlint"), 0o755);
   execFileSync("tar", ["-czf", join(dir, "archive"), "-C", dir, "actionlint"]);
   rmSync(join(dir, "actionlint"));
@@ -724,9 +727,17 @@ test("workflows: CI runs actionlint on the workflows only when the download has 
   assert.notEqual(other.status, 0, other.stdout + other.stderr);
   assert.ok(!readdirSync(dir).includes("ran"), "the step ran a program that does not have the pinned sha256");
   assert.equal(readFileSync(join(dir, "url"), "utf-8"), `https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz\n`);
-  const same = stepWith(createHash("sha256").update(readFileSync(join(dir, "archive"))).digest("hex"));
+  const sha256 = createHash("sha256").update(readFileSync(join(dir, "archive"))).digest("hex");
+  const same = stepWith(sha256);
   assert.equal(same.status, 0, same.stdout + same.stderr);
   assert.equal(readFileSync(join(dir, "ran"), "utf-8"), "-shellcheck= -pyflakes= -color\n");
+  // actionlint exits with status 1 when it has a finding. 7 shows that the
+  // status of the step is the status of the program.
+  rmSync(join(dir, "ran"));
+  writeFileSync(join(dir, "status"), "7\n");
+  const finding = stepWith(sha256);
+  assert.ok(readdirSync(dir).includes("ran"), finding.stdout + finding.stderr);
+  assert.equal(finding.status, 7, finding.stdout + finding.stderr);
 });
 
 test("workflows: a failed bump fails the step and leaves no patch and no change to publish", () => {
@@ -796,7 +807,7 @@ test("workflows: a release step that cannot read the earlier sources.json fails"
 // admins create release tags" does for the token of the job. The step needs
 // jq.
 const alone = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-function tagStep({ refuse = false, origin = true } = {}) {
+function tagStep({ refuse = false, origin = true, taken = false } = {}) {
   const dir = folder();
   const [cwd, remote] = [join(dir, "clone"), join(dir, "origin.git")];
   git(dir, "init", "-q", "--bare", remote);
@@ -818,10 +829,13 @@ function tagStep({ refuse = false, origin = true } = {}) {
     writeFileSync(hook, `#!/bin/sh\ncase "$1 $2" in "refs/tags/v"*" ${"0".repeat(40)}") echo "Cannot create ref due to creations being restricted." >&2; exit 1 ;; esac\n`);
     chmodSync(hook, 0o755);
   }
+  // The origin has the tag of the next patch release on another commit, and
+  // the clone does not know it.
+  if (taken) git(remote, "tag", "v1.2.1", before);
   if (!origin) rmSync(remote, { recursive: true });
   const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { ...alone, BEFORE: before, GH_TOKEN: "token-for-test", GITHUB_REPOSITORY: "o/r" } });
   const tags = () => git(remote, "for-each-ref", "--format=%(refname:short) %(objecttype) %(*objectname)", "refs/tags");
-  return { ...result, dir, remote, head, hook, tags, errors: result.stdout.split("\n").filter((line) => line.startsWith("::error")) };
+  return { ...result, dir, remote, before, head, hook, tags, errors: result.stdout.split("\n").filter((line) => line.startsWith("::error")) };
 }
 const start = "gh workflow run release.yml --repo o/r --ref main -f tag=v1.2.1";
 
@@ -848,6 +862,9 @@ test("workflows: when GitHub refuses the tag, the release step fails with the co
   assert.deepEqual(blocks, [make, start]);
   assert.ok(result.summary.includes(`the tag v1.2.1 for the commit ${result.head}`));
   assert.match(result.summary, /An organisation admin runs this in a clone of o\/r:/);
+  // The log of the job has the line of git and the cause that the origin gives.
+  assert.match(result.stdout, /^!\trefs\/tags\/v1\.2\.1:refs\/tags\/v1\.2\.1\t\[remote rejected\] /m);
+  assert.match(result.stdout + result.stderr, /Cannot create ref due to creations being restricted\./);
   // The commands work for a person whom the origin lets make the tag.
   rmSync(result.hook);
   const clone = join(result.dir, "admin");
@@ -862,8 +879,26 @@ test("workflows: when the tag push fails for another cause, the release step fai
   assert.deepEqual(result.gh, []);
   assert.equal(result.summary, "");
   assert.equal(result.errors.length, 1, result.stdout);
-  assert.match(result.errors[0], /^::error title=No release v1\.2\.1::The push of the tag v1\.2\.1 for the commit [0-9a-f]{40} failed\./);
+  assert.match(result.errors[0], /^::error title=No release v1\.2\.1::The push of the tag v1\.2\.1 for the commit [0-9a-f]{40} failed\. The git output above gives the cause\./);
   assert.doesNotMatch(result.stdout, /organisation admin|git tag -a/);
+  // The error points to the git output, so the log of the job must have it.
+  assert.match((result.stdout + result.stderr).split("::error")[0], /^fatal: .*origin\.git/m);
+});
+
+// git itself refuses a push when the origin already has the tag. Its line has
+// "[rejected]", not "[remote rejected]". The ruleset is not the cause, and
+// the commands for an organisation admin would fail in the same way.
+test("workflows: when the origin already has the tag on another commit, the release step fails and gives no commands", () => {
+  const result = tagStep({ taken: true });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^!\trefs\/tags\/v1\.2\.1:refs\/tags\/v1\.2\.1\t\[rejected\] /m);
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
+  assert.equal(result.errors.length, 1, result.stdout);
+  assert.ok(result.errors[0].startsWith(`::error title=No release v1.2.1::The push of the tag v1.2.1 for the commit ${result.head} failed. The git output above gives the cause.`), result.errors[0]);
+  assert.doesNotMatch(result.stdout, /organisation admin|ruleset|git tag -a/);
+  // The tag of the origin is as it was.
+  assert.equal(git(result.remote, "rev-parse", "v1.2.1"), result.before);
 });
 
 // The person who runs the tests can have a signing key that needs a prompt
