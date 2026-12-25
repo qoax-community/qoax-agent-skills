@@ -51,10 +51,28 @@ function folder() {
   return dir;
 }
 
-// The environment of git and of each script under test: these variables of
-// the person who runs the tests, and `more`. Other variables, such as
-// GIT_DIR in a git hook or UPSTREAM_GIT_BASE, must not change a result.
-const environment = (more = {}) => ({ ...Object.fromEntries(["PATH", "HOME", "TMPDIR"].flatMap((key) => (key in process.env ? [[key, process.env[key]]] : []))), ...more });
+// The environment of git and of each script under test: PATH and TMPDIR of
+// the person who runs the tests, the variables below, and `more`. Other
+// variables, such as GIT_DIR in a git hook or UPSTREAM_GIT_BASE, must not
+// change a result. The files of the person must not change one either:
+// - git reads no system and no global configuration.
+// - HOME is a scratch folder. The environment has no XDG_CONFIG_HOME, so git
+//   looks for its attributes and ignore files in HOME/.config/git, and finds
+//   none. The two files below stop a git or a bash that reads them.
+// - git finds no repository around the scratch folders. TMPDIR can be in a
+//   work tree.
+const home = join(scratch, "home");
+mkdirSync(home);
+writeFileSync(join(home, ".gitconfig"), "test-mwg: git must not read the configuration in HOME\n");
+writeFileSync(join(home, ".bashrc"), 'echo "test-mwg: bash must not read the .bashrc in HOME" >&2\nexit 97\n');
+const environment = (more = {}) => ({
+  ...Object.fromEntries(["PATH", "TMPDIR"].flatMap((key) => (key in process.env ? [[key, process.env[key]]] : []))),
+  HOME: home,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CEILING_DIRECTORIES: scratch,
+  ...more,
+});
 
 // text with the one copy of from replaced by to.
 function change(text, from, to) {
@@ -424,9 +442,12 @@ const ago = (days, ms = 0) => new Date(now - days * day + ms).toISOString();
 const certificate = "MIIByTCCAW6gAwIBAgIUR3WTvRhawZNBl8AyWhhNWj9vXgswCgYIKoZIzj0EAwIwDzENMAsGA1UEAwwEdGVzdDAgFw0yNjEyMjIwMDIzMzhaGA8yMTI2MTEyODAwMjMzOFowDzENMAsGA1UEAwwEdGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNRuIoWTn5yb2v2wfVGIR/kW6N2s19Wh2/bcodDQi/qgvftA8OSQKI/VtzfjA7tnKW0O++sc2CNQl1W/JJpqUCijgaUwgaIwHQYDVR0OBBYEFCN/ImMA5axef+Tt6L1wSlvrs6VYMA8GA1UdEwEB/wQFMAMBAf8wcAYDVR0RBGkwZ4ZlaHR0cHM6Ly9naXRodWIuY29tL0dvb2dsZUNocm9tZS9tb2Rlcm4td2ViLWd1aWRhbmNlLXNyYy8uZ2l0aHViL3dvcmtmbG93cy9wdWJsaXNoLnltbEByZWZzL2hlYWRzL21haW4wCgYIKoZIzj0EAwIDSQAwRgIhAIb19nNicYc0CwU5Z3nHXxLG/bocEzyIqCW0J0bCe6uRAiEA++iSvZJvuYaRDNo60JDcxw35aJK+1D0pj/egtQ83/5M=";
 
 // git for the tests. The commits and tags must not need the name, the hooks or
-// the signing key of the person who runs the tests.
-const settings = ["user.name=Test", "user.email=test@example.com", "core.hooksPath=/dev/null", "commit.gpgsign=false", "tag.gpgsign=false"];
-const git = (cwd, ...args) => execFileSync("git", [...settings.flatMap((setting) => ["-c", setting]), ...args], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: environment() }).trim();
+// the signing key of the person who runs the tests. environment() gives git
+// no settings of the person, so the name is here. core.hooksPath stops a hook
+// that the template folder of the installed git puts into a new repository.
+const settings = ["user.name=Test", "user.email=test@example.com", "core.hooksPath=/dev/null"];
+const gitIn = (more) => (cwd, ...args) => execFileSync("git", [...settings.flatMap((setting) => ["-c", setting]), ...args], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: environment(more) }).trim();
+const git = gitIn();
 
 // The upstream repository with the two tags, and the npm package.
 function release(skill) {
@@ -495,7 +516,7 @@ globalThis.fetch = async (url) => {
   writeFileSync(join(bin, "gitconfig"), `[url "file://${upstream.repo}"]\n\tinsteadOf = https://github.com/GoogleChrome/modern-web-guidance.git\n[protocol "file"]\n\tallow = always\n`);
   return spawnSync(process.execPath, [join(checkout, "scripts", "bump-mwg.mjs"), ...args], {
     encoding: "utf-8",
-    env: environment({ PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(join(bin, "fake.mjs"))}`, GIT_CONFIG_GLOBAL: join(bin, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }),
+    env: environment({ PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(join(bin, "fake.mjs"))}`, GIT_CONFIG_GLOBAL: join(bin, "gitconfig") }),
   });
 }
 
@@ -571,10 +592,14 @@ test("bump: --cooldown 21 is accepted and applies", () => {
   assert.match(result.stdout, /is 21 days old/);
 });
 
-// A copy of the files of this checkout that git knows, with the parser.
+// The files of this checkout that git knows. git refuses a checkout that
+// another user owns, as in a container, and the tests do not read the
+// safe.directory setting of the person. `run` is the git to use.
+const tracked = (run = git) => run(root, "-c", "safe.directory=*", "ls-files", "-z").split("\0").filter(Boolean);
+// A copy of those files, with the parser.
 function checkout({ parser = true } = {}) {
   const dir = folder();
-  for (const file of git(root, "ls-files", "-z").split("\0").filter(Boolean)) {
+  for (const file of tracked()) {
     cpSync(join(root, file), join(dir, file), { recursive: true, verbatimSymlinks: true });
   }
   if (parser) cpSync(join(transforms, "node_modules"), join(dir, "upstream", "transforms", "node_modules"), { recursive: true });
@@ -847,7 +872,6 @@ test("workflows: a release step that cannot read the earlier sources.json fails"
 // `refuse`, its update hook refuses each new v* tag, as the ruleset "Only
 // admins create release tags" does for the token of the job. The step needs
 // jq.
-const alone = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 function tagStep({ refuse = false, origin = true, taken = false } = {}) {
   const dir = folder();
   const [cwd, remote] = [join(dir, "clone"), join(dir, "origin.git")];
@@ -874,7 +898,7 @@ function tagStep({ refuse = false, origin = true, taken = false } = {}) {
   // the clone does not know it.
   if (taken) git(remote, "tag", "v1.2.1", before);
   if (!origin) rmSync(remote, { recursive: true });
-  const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { ...alone, BEFORE: before, GH_TOKEN: "token-for-test", GITHUB_REPOSITORY: "o/r" } });
+  const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { BEFORE: before, GH_TOKEN: "token-for-test", GITHUB_REPOSITORY: "o/r" } });
   const tags = () => git(remote, "for-each-ref", "--format=%(refname:short) %(objecttype) %(*objectname)", "refs/tags");
   return { ...result, dir, remote, before, head, hook, tags, errors: result.stdout.split("\n").filter((line) => line.startsWith("::error")) };
 }
@@ -910,7 +934,8 @@ test("workflows: when GitHub refuses the tag, the release step fails with the co
   rmSync(result.hook);
   const clone = join(result.dir, "admin");
   git(result.dir, "clone", "-q", result.remote, clone);
-  execFileSync("bash", ["-ec", make], { cwd: clone, stdio: "pipe", env: environment({ ...alone, GIT_COMMITTER_NAME: "Admin", GIT_COMMITTER_EMAIL: "admin@example.com" }) });
+  // With -c and a pipe as its input, bash can read ~/.bashrc.
+  execFileSync("bash", ["--noprofile", "--norc", "-ec", make], { cwd: clone, stdio: "pipe", env: environment({ GIT_COMMITTER_NAME: "Admin", GIT_COMMITTER_EMAIL: "admin@example.com" }) });
   assert.match(result.tags(), new RegExp(`^v1\\.2\\.1 tag ${result.head}$`, "m"));
 });
 
@@ -943,13 +968,19 @@ test("workflows: when the origin already has the tag on another commit, the rele
 });
 
 // The person who runs the tests can have a signing key that needs a prompt
-// for each commit and tag, and git variables from a hook or a mirror.
-test("tests: the git settings and variables of the person who runs them do not change a result", () => {
-  const home = folder();
-  writeFileSync(join(home, ".gitconfig"), `[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = ${join(home, "no-gpg")}\n[user]\n\tuseConfigOnly = true\n`);
-  const theirs = { HOME: home, GIT_DIR: join(home, "none"), GIT_WORK_TREE: join(home, "none"), GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), UPSTREAM_GIT_BASE: "https://example.invalid/" };
-  const before = Object.keys(theirs).map((key) => [key, process.env[key]]);
-  Object.assign(process.env, theirs);
+// for each commit, tag and push, another object format, files in HOME that
+// tell git to ignore or to convert a file, and git variables from a hook or
+// a mirror.
+test("tests: the git settings, the HOME and the git variables of the person who runs them do not change a result", () => {
+  const theirs = folder();
+  mkdirSync(join(theirs, ".config", "git"), { recursive: true });
+  writeFileSync(join(theirs, ".gitconfig"), `[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[push]\n\tgpgSign = true\n[gpg]\n\tprogram = ${join(theirs, "no-gpg")}\n[user]\n\tuseConfigOnly = true\n[init]\n\tdefaultObjectFormat = sha256\n[core]\n\texcludesFile = ${join(theirs, "excludes")}\n`);
+  writeFileSync(join(theirs, "excludes"), "SKILL.md\n");
+  writeFileSync(join(theirs, ".config", "git", "ignore"), "SKILL.md\n");
+  writeFileSync(join(theirs, ".config", "git", "attributes"), "* text eol=crlf\n");
+  const variables = { HOME: theirs, XDG_CONFIG_HOME: join(theirs, ".config"), GIT_DIR: join(theirs, "none"), GIT_WORK_TREE: join(theirs, "none"), GIT_CONFIG_GLOBAL: join(theirs, ".gitconfig"), UPSTREAM_GIT_BASE: "https://example.invalid/" };
+  const before = Object.keys(variables).map((key) => [key, process.env[key]]);
+  Object.assign(process.env, variables);
   try {
     const upstream = release(skills.bad);
     const stopped = bump(["--version", newer, "--force"], { upstream, checkout: checkout() });
@@ -957,10 +988,42 @@ test("tests: the git settings and variables of the person who runs them do not c
     assert.match(stopped.stderr, /expected this list item of one line under "## Using npx \/ pnpx"/);
     const step = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd: commits() });
     assert.equal(step.status, 0, step.stdout + step.stderr);
+    const tagged = tagStep();
+    assert.equal(tagged.status, 0, tagged.stdout + tagged.stderr);
+    // A system file has an effect only on a computer that has one. This git
+    // gets one by name, and must not read it.
+    const system = { GIT_CONFIG_SYSTEM: join(theirs, ".gitconfig") };
+    assert.doesNotMatch(gitIn(system)(folder(), "config", "--list", "--show-scope"), /^system\t/m);
+    // git has this variable for its own tests. With it, each repository is
+    // the repository of another user.
+    assert.ok(tracked(gitIn({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" })).includes("scripts/test-mwg.mjs"));
+    // A hook as the template folder of an installed git can give it.
+    const cwd = commits();
+    mkdirSync(join(cwd, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(cwd, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    git(cwd, "commit", "-q", "--allow-empty", "-m", "two");
   } finally {
     for (const [key, value] of before) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+// With TMPDIR in a work tree, the scratch folders are in a repository. A git
+// that looks for a repository must stop at the scratch folder, as it does
+// when no repository is there. The step of this test removes its repository:
+// git status must then fail, not find the one around it.
+test("tests: a repository around the scratch folders does not change a result", () => {
+  git(scratch, "init", "-q");
+  writeFileSync(join(scratch, ".gitignore"), "*\n");
+  try {
+    const cwd = commits();
+    const result = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd, node: `rm -rf "${cwd}/.git"` });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stderr, /not a git repository/);
+  } finally {
+    rmSync(join(scratch, ".git"), { recursive: true });
+    rmSync(join(scratch, ".gitignore"));
   }
 });
