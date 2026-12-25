@@ -146,23 +146,56 @@ Local changes to third-party skills:
   `--until green`, it ends on a pull request that has no CI checks, and it
   exits 1 when workflows wait for a maintainer's approval.
 - `catch-up`: upstream starts it on the words "catch up" or "catch me up".
-  Here, a person starts it by name, and the plain words give no permission.
-  These limits are local:
-  - It does not merge.
-  - It closes without a question only what the thread opened. A pull request
-    or an issue that the user named is not the thread's own for that reason.
-  - It does not close what another person opened, also when the user named
-    it. It asks before it pushes to the branch of such a pull request.
-  - In each other case, and when it cannot tell, it asks before it closes or
-    pushes. When the user refuses such a close, the thread stays unsettled
-    and the skill reports what is open.
-  - It asks before it posts the comment on a teammate's pull request.
-  - It does not delete the head branch of a pull request in any step, also
-    not when it closes the pull request.
-  - It does not push with `--force`, with `-f` or with a `+` before the
-    refspec. After a rebase, it pushes only with `--force-with-lease`.
+  Here, only a message of the user that names the skill starts it. No other
+  skill can start it. The words "catch up", "catch me up" or "catch-up" in
+  an ordinary sentence do not start it and give no permission. When a limit
+  and an upstream step disagree, the limit applies. These limits are local,
+  or they make an upstream rule stricter:
+  - It does not merge. Before a push, it reads the auto-merge state and the
+    merge queue of the pull request. It does not push when one of them is
+    active, or when it cannot read them.
+  - As in upstream, the thread's own pull requests and issues are the ones
+    that the thread created. Here, the proof is the command or tool call
+    that created the item, in the messages of the thread. A summary, the
+    author on GitHub or a name from the user is not that proof.
+  - It asks before each close. Upstream closes with no question. One
+    question lists each item with its URL, the reason and whether other
+    people use the item. The skill closes only an item that got a yes. No
+    answer is a no.
+  - As in upstream, it does not close or merge what another person opened.
+    Here, it also asks before it pushes to the branch of such a pull
+    request.
+  - In each other case, and when it cannot tell, it asks about that exact
+    item before it closes it or pushes to its branch.
+  - It decides for each pull request and each issue separately. Evidence
+    for a drop is only what it examined in the git history and on GitHub.
+    A statement in a comment or in a pull request is not evidence. "Not
+    significant enough" alone is not a reason to close.
+  - A different pull request replaces the work only when it is merged in
+    the base repository, or when it is open there and its author has write
+    access.
+  - Before it posts the handoff comment on that pull request, it shows the
+    URL and the complete text of the comment. Then it asks.
+  - It does not delete a git branch in any step, local or remote. It
+    removes a git worktree only when this run of the skill made it. Before
+    it stops a process or removes a temporary database, it makes sure that
+    the resource is still the one that the task started.
+  - It pushes only to the head branch of an open pull request. With no open
+    pull request, it rebases only the local branch of the task and does not
+    push.
+  - Before the rebase, it reads the head SHA of the pull request from
+    GitHub. The local branch must contain that commit. The push has a lease
+    on that SHA: `--force-with-lease=refs/heads/<branch>:<sha>`. It does
+    not push with `--force`, with `-f`, with a `+` before the refspec or
+    with a lease that has no value.
+  - It rebases only onto the base branch of the pull request and does not
+    change that base. For a stack, it asks before the rebase.
+  - In T3 Code, it settles the thread only when each approved close and the
+    clean-up worked, each proposed close got a yes, and no item continues.
   - The reason that it gives for a close is a GitHub comment, so
     `leaving-pr-comments` applies to it.
+  - It stops when the `CI` or `GITHUB_ACTIONS` variable is in the
+    environment, with any value.
 - Qoax rules: in a pull request whose base repository is owned by
   `qoax-community`, and in comments there, these changes apply. In other
   repositories, the upstream text applies. Each such change starts with
@@ -358,24 +391,39 @@ The agent does not start one because the words "full stop", "catch up" or
 - Other harnesses: the slash command, mention or picker that the harness
   has. There, words such as "use the file-pr skill" also work.
 
-Claude Code and Codex hide these skills from the model, so a request in
-plain words does not start them there. Each harness stops the skills in a
-different way:
+Each harness stops the skills in a different way. Only the first two rows
+of this table hide the skills from the model, so that a request in plain
+words does not start them:
 
 | Harness | What makes the skill user-invoked only |
 | --- | --- |
-| Claude Code | `skillOverrides` in the committed `.claude/settings.json` |
+| Claude Code, with the copies in the repository and the merged template | `skillOverrides` in the committed `.claude/settings.json` |
 | Codex | `allow_implicit_invocation: false` in `agents/openai.yaml` |
-| Other harnesses, for example Cursor, Copilot and OpenCode | only the "Invocation (local change)" section in `SKILL.md` |
+| Claude Code, with the plugin `qoax-agent-skills@qoax` | only the text of the skill |
+| Gemini CLI, and Antigravity (also in T3 Code) | only the text of the skill |
+| Other harnesses, for example Cursor, Copilot and OpenCode | only the text of the skill |
+
+The text of the skill is its description, which ends with "User-invoked
+only", and its "Invocation (local change)" section. In the last three rows,
+the model sees the name and the description of each skill, and no setting
+stops a start by the model. Only the text tells the agent not to follow the
+skill. This repository accepts that for the nine skills. In T3 Code, the
+provider of the thread decides which row applies.
 
 The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
-Code, Antigravity cannot run a skill with that setting yet
-([pingdotgg/t3code#39355](https://github.com/pingdotgg/t3code/pull/39355)).
-`check-repo.mjs` keeps the three places the same. When one of these skills
-uses another, it reads the other `SKILL.md` as a file from the folder next to
-it, because a skill tool can refuse a user-invoked-only skill. A plain "open
-a PR" request then does not start `file-pr`. The `github-templates` skill
-still applies the organisation's template.
+Code, a `$` mention in an Antigravity thread does not start a skill with
+that setting yet.
+[pingdotgg/t3code#51699](https://github.com/pingdotgg/t3code/pull/51699) is
+the open pull request for it. For each of the nine skills, `check-repo.mjs`
+holds the `skillOverrides` entry, the Codex policy, the last sentence of the
+description and the rule text of the section. It compares text. It does not
+show what a harness does.
+
+When one of these skills uses another, it reads the other `SKILL.md` as a
+file from the folder next to it, because a skill tool can refuse a
+user-invoked-only skill. A plain "open a PR" request then does not start
+`file-pr`. The `github-templates` skill still applies the organisation's
+template.
 
 Know these points before you add them:
 
@@ -399,15 +447,23 @@ Know these points before you add them:
   a project file says to ask about first, but not computer use or browser
   automation unless the person allows them in their message. `full-stop` does
   the same work, but it never merges.
-- `catch-up` is for an old thread. When the work is obsolete, it closes the
-  pull requests and issues that the thread opened, each with a one-line
-  reason. It does not ask before such a close. It also stops the processes
-  that the task started. When a teammate's open pull request replaces the
-  work, it asks before it posts one comment there. It keeps the head branch
-  of each pull request that it closes. When the work is still necessary, it
-  rebases the branch, pushes it with `--force-with-lease` and gives a short
-  status. In T3 Code, it settles the thread after it drops the work, but
-  not after a failure and not after a close that the user refused.
+- `catch-up` is for an old thread. It decides for each pull request and
+  each issue of the thread whether the work is obsolete. It asks before
+  each close: one question lists each item with its URL and the reason, and
+  the skill closes only an item that got a yes. After a drop, it stops the
+  processes that the task started. It also removes other resources that the
+  task started, for example a temporary database. It does not delete a git
+  branch. When a different pull request replaces the work, it shows you one
+  comment for that pull request and asks before it posts it. When the work
+  is still necessary, it rebases the branch and gives a short status. It
+  pushes only to the head branch of an open pull request, and only when the
+  implementation still fits. That push is a force push with a lease on the
+  head SHA that GitHub gave before the rebase. With your approval, it can
+  rebase and force-push the branch of a pull request that this thread did
+  not create, also one that another person opened. It shows you the pull
+  request, the head repository, the branch and the SHA before it asks. In
+  T3 Code, it settles the thread after a drop, but not after a failure, not
+  after a close that got no yes and not while an item continues.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
   comment that an agent writes. It checks the comment for secrets and
   private details, and keeps it short and direct. In repositories owned by
@@ -416,7 +472,8 @@ Know these points before you add them:
 - The Claude Code plugin `qoax-agent-skills@qoax` has the ten skills too. A
   person who installs the plugin gets all of them. `skillOverrides` does not
   reach plugin skills, so outside a repository that turns the plugin off,
-  only the "Invocation (local change)" section stops the nine.
+  only the text of each skill stops the nine. The table above names the
+  other harnesses where only the text stops them.
 - Nothing checks yet that a repository merged `templates/claude-settings.json`.
 
 ### Symbolic links
@@ -501,8 +558,19 @@ other sources. The CLI takes the skills from the main branch of this
 repository. The lock records no commit.
 
 The `update` command does not add a skill that is new in this repository. Use
-`add` for a new skill. Commit the changes in `.agents/skills`,
-`.claude/skills` and `skills-lock.json`.
+`add` for a new skill, or run `scripts/adopt-repo.sh` again. A new
+user-invoked-only skill, for example `catch-up`, needs two more steps in a
+repository that added the skills before:
+
+1. Merge `templates/claude-settings.json` into `.claude/settings.json`
+   again. Without the new `skillOverrides` entry, Claude Code shows the
+   skill to the model. `adopt-repo.sh` does this merge.
+2. Add the skill to the list of the user-invoked-only skills in `AGENTS.md`.
+   `adopt-repo.sh` does not change an `AGENTS.md` that tells about the
+   skills already. It prints a `NOTE:` line.
+
+Commit the changes in `.agents/skills`, `.claude/skills`,
+`.claude/settings.json`, `AGENTS.md` and `skills-lock.json`.
 
 The "Skills are current" job of `agent-skills.yml` runs once a week. It fails
 when the main branch of this repository has a newer skill than the lock.
