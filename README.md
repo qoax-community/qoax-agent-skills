@@ -686,6 +686,12 @@ that time of the day. For a run before that time, the version from 14 days
 before is not yet 14 days old, and a pin from 28 days before is not yet 28
 days old.
 
+A week with no upstream release is a second cause for 7 days, also when each
+run starts at the same time of the day. The bump after such a week can take
+a version that is 21 days old or more. That pin is 28 days old or more 7 days
+later. The run of that day bumps again when a newer version is 14 days old
+then.
+
 Do not let the pin get older than 60 days. The age counts from the date at
 the start of the `--skill-version` value in `SKILL.md`. The pinned CLI has
 the same skill version and shows no warning. But an agent can run a newer
@@ -792,8 +798,8 @@ Steps 6 to 8 are the same for this pull request.
 
 The transform stops the bump when upstream changed a line that it replaces
 or compares. Then the change of the transform and the bump must be in one
-pull request, and a person makes it on a computer. The changed transform
-refuses the release of the pin. Thus a pull request with only the change of
+pull request, and a person makes it on a computer. The changed transform can
+refuse the release of the pin. Then a pull request with only the change of
 the transform fails in CI at `sync-upstream.mjs verify`. The bump alone
 stops at the transform. Do these steps in this order:
 
@@ -807,9 +813,11 @@ stops at the transform. Do these steps in this order:
    folder and `copy` in `scripts/test-mwg.mjs` to the new release.
 4. Run `node --test scripts/test-mwg.mjs`. Change each test that uses a
    changed line, until all tests pass. Commit. Do not open a pull request for
-   this commit alone. At this commit, `sync-upstream.mjs verify` fails for
-   modern-web-guidance, because the pin still names the old release. That
-   failure is correct.
+   this commit alone. At this commit, `sync-upstream.mjs verify` can fail for
+   modern-web-guidance, because the pin still names the old release, and the
+   changed transform can refuse that release. That failure is correct. When
+   the old release still passes the changed transform, for example after a
+   change of only the reviewed copy, verify passes. That is correct too.
 5. Run `bump-mwg.mjs` with `--version` and `--out`, as above. This clone is
    not a new clone of `main`, because it has the commit of step 4. That is
    correct here: the script needs the changed transform.
