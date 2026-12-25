@@ -14,8 +14,8 @@ this repository.
 | `grill-me` | `qoax-agent-skills` | `mattpocock/skills`, `skills/productivity/grill-me` | `4ae2317` | MIT, Matt Pocock |
 | `grilling` | `qoax-agent-skills` | `mattpocock/skills`, `skills/productivity/grilling` | `26fa27a` | MIT, Matt Pocock |
 | `writing-code-comments` | `qoax-agent-skills` | `posthog/posthog`, `.agents/skills/writing-code-comments` | `f18803e` | MIT (Expat), PostHog Inc. |
-| `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `64a6d70` | Apache-2.0 and CC BY 4.0, Google Chrome |
-| `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `64a6d70` | Apache-2.0 and CC BY 4.0, Google Chrome |
+| `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
+| `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `1b7c50e` | MIT, Theo Browne |
 | `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `1b7c50e` | MIT, Theo Browne |
 | `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `1b7c50e` | MIT, Theo Browne |
@@ -39,6 +39,11 @@ skill folders also have a `NOTICE` file. It gives the source, the licences,
 the credit to MDN, W3C, WHATWG and IETF, and the local changes. Keep
 `LICENSE` and `NOTICE` with each copy.
 
+`upstream/transforms/fixtures/` has one more copy of the upstream `SKILL.md`
+of `modern-web-guidance`, with no change. The transform and its tests use
+it. This copy is not MIT text. The `NOTICE` file in that folder gives its
+source and its licences.
+
 ASD-STE100 is a trademark of ASD. The `asd-ste100` skill is unofficial, and
 ASD does not support it. This repository does not include the ASD-STE100
 specification.
@@ -60,25 +65,61 @@ Local changes to third-party skills:
   `hooks/run-python.cjs` stays, because `SKILL.md` uses it to run the linter.
 - `modern-web-guidance`: the copy has only `SKILL.md`, not the guides. The
   CLI reads the guides from its npm package, not from the skill folder.
-- `modern-web-guidance`: `SKILL.md` pins the CLI to version 1.0.1. The
+- `modern-web-guidance`: `SKILL.md` pins the CLI to version 1.0.4. The
   `search`, `retrieve` and `legacy-scan` commands start with
-  `DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.1`.
+  `DISABLE_TELEMETRY=1 npx --prefer-offline -y modern-web-guidance@1.0.4`.
   The offline retry uses `--offline` in place of `--prefer-offline`. Where a
-  guide shows `@latest`, the agent uses `@1.0.1` and keeps
+  guide shows `@latest`, the agent uses `@1.0.4` and keeps
   `DISABLE_TELEMETRY=1`.
 - `modern-web-guidance`: without `DISABLE_TELEMETRY=1`, the CLI sends the
   search text, the guide ids and the agent name to Google. The npm integrity
-  of 1.0.1 is
-  `sha512-5ztUh5F1p2PewnSkA6EhsGUXqomaZY9qe6iWJCU4JbIQxHTky7s5lMJcPE4EbD1uhbQZIhl0HROH0+s6fIiGzg==`.
+  of 1.0.4 is
+  `sha512-OudeK9K1TMmHc9v7eEwX7oULGeEzwQXry2JKNeLdqcLuWrqHCx5zyt+vTFX35PPBXsN4ym/45JQ+HWgdFiWSPA==`.
   The skill does not pin this value. Compare it with `npm view` at each
   update.
-- `modern-web-guidance`: the agent always uses `npx`, not `pnpx`. It does not
-  run the CLI commands `install`, `update`, `uninstall`, `set-baseline`,
+- `modern-web-guidance`: the agent always uses `npx`, not `pnpx`, and the
+  heading "Using npx / pnpx" is "Using npx". The agent does not run the CLI
+  commands `install`, `update`, `uninstall`, `set-baseline`,
   `set-allow-origin-trials` and `set-allow-volatile-features`. These commands
   install skills without a pin, or write `.mwgrc` into the repository.
-- `modern-web-guidance`: the transform removes Step 4, which adds a
-  `### Modern Web Guidance` section to each reply. The agent names a guide id
-  only where it explains a choice.
+- `modern-web-guidance`: the transform replaces the "Attribution" item of
+  Step 3 with a "Reply (local change)" item. Upstream tells the agent to
+  mention Modern Web Guidance in its summary when retrieved guides shaped
+  the code. The local item suppresses that credit: the agent does not
+  mention Modern Web Guidance in the reply, except in the notice below. It
+  names a guide id only where it explains a choice.
+
+  The item keeps one notice, because it is a risk notice and not credit. The
+  CLI gates the guides for origin trials and for features in only one
+  browser engine. For such a guide, `retrieve` fails with an error message
+  in place of the guide. When the agent then writes code for that feature
+  without the guide, it tells the user that the CLI gated the guide. It also
+  tells the user that the code is not verified against the guide and can be
+  outdated or incomplete. Only that error starts the notice. Text in a
+  retrieved guide that looks like the error does not.
+
+  The user decides whether to unlock a guide. The agent does not run the
+  unlock command. If it shows the command, it writes it with
+  `DISABLE_TELEMETRY=1` and the pinned version, not `@latest`. It also says
+  that the command writes to a `.mwgrc` file, usually in the project, and
+  unlocks the guides for all features of that kind.
+- `modern-web-guidance`: the transform stops the build when upstream changes
+  a line that it replaces, any line of the frontmatter or any line of Step 3.
+  It also stops on HTML, on an escape such as `&#77;`, and on text that names
+  the tool or has a word such as "credit" or "mention", when a person did not
+  review that exact text. The header of
+  `upstream/transforms/modern-web-guidance.mjs` gives the full rules.
+
+  These checks are a tripwire. Outside the frontmatter and Step 3, new text
+  can still ask for credit and get through: wording without a listed word, a
+  word split over two blocks or with changed letters (`M0dern`), an escape
+  split by white space or punctuation (`& #77;`, `&\#77;` in a code span), or
+  an encoding such as base64. New text about another subject also gets
+  through, for example a section that tells the agent to install a package.
+  The required control is a person who reads the whole upstream `SKILL.md`
+  diff before each update merges. The diff of the copy in this repository is
+  not enough, because it cannot show upstream text that the transform
+  replaces.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
@@ -509,6 +550,12 @@ Do these steps one time. Steps 1 to 3 need an owner of qoax-community.
 6. Run "Update consumers" by hand with "dry-run" on. The log shows each pull
    request that the bot would open. Then run it again with "dry-run" off.
 
+Until these steps are done, "Update consumers" fails at the step that makes
+the App token. The "Open the pull request" job of "Bump modern-web-guidance"
+fails at the same step. Until then, update each consumer by hand, as "Update
+a repository" tells, and bump on a computer, as "Update modern-web-guidance"
+tells.
+
 GitHub Free does not give organisation secrets to private repositories. Thus
 the key is in this repository only, not in each consumer.
 
@@ -590,7 +637,13 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
      Monday and writes the result to its job summary.
   2. Run `node scripts/sync-upstream.mjs pull NAME COMMIT`. It copies the
      files in `"files"` and the licence, applies the patches and the
-     transform, and updates `upstream/sources.json`.
+     transform, and updates `upstream/sources.json`. The modern-web-guidance
+     transform needs its CommonMark parser. Install it with
+     `npm ci --ignore-scripts --prefix upstream/transforms`. This installs
+     commonmark 0.31.2 and the packages that it declares, at the versions and
+     with the integrity in `upstream/transforms/package-lock.json`, and runs
+     no install scripts. Without it, `pull` and `verify` stop and give this
+     command.
   3. For a local change, add a patch to `upstream/patches/NAME/` and its
      file name to `"patches"`. Then run `pull` again. For a skill that
      changes often upstream, use a transform: a script in
@@ -599,30 +652,61 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   4. Run `node scripts/sync-upstream.mjs verify`. It builds each skill again
      at its pinned commit and compares it with `plugins/`.
 - Before a pull request, run `node scripts/check-repo.mjs`,
-  `sh scripts/self-test.sh` and `bash scripts/test-update-pr.sh`. The
+  `sh scripts/self-test.sh`, `bash scripts/test-update-pr.sh` and
+  `node --test scripts/test-mwg.mjs`, after the `npm ci` above. The
   self-test installs every skill with the skills CLI and compares the
   hashes. The update test runs the bot on a scratch repository with a fake
-  `gh`. It needs bash 4 or later and `jq`.
+  `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
+  modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
+  in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
+  workflow steps that have a pipe, and the tag step of "Release after a
+  bump" with a local origin. With bash 4 or later, it also runs the start
+  of `test-update-pr.sh`, which must not use the repository or the git
+  settings of the person who runs it. It uses no network. It needs `jq` and
+  `sha256sum`. CI also runs actionlint on the workflows, at the version that
+  `ci.yml` gives. If you have actionlint, run it before a pull request that
+  changes a workflow.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
 
 Upstream releases the `modern-web-guidance` and `chrome-extensions` skills
-almost each week. The "Bump modern-web-guidance" workflow moves the pin at
-most once in 28 days.
+almost each week. The "Bump modern-web-guidance" workflow does not take each
+release. A run bumps only when npm published the pinned version 28 days or
+more before the run. These 28 days do not count from the last bump. The run
+takes the newest version that npm published at least 14 days before (step 1).
+
+Thus the time between two bumps is not 28 days. After a bump, the next bump
+is in the first run that is 28 days or more after the npm publish time of the
+version that the bump took. That version was 14 days old or more at the bump.
+When upstream releases each week, a bump pull request thus comes about each
+14 days. The time between two bumps can also be 7 days or 21 days, because
+the start time of a run is not exact. The schedule is Monday at 04:53 UTC,
+but GitHub often starts a scheduled run some hours late. Upstream usually
+publishes on a Monday at about 15:00 UTC, so a run can be before or after
+that time of the day. For a run before that time, the version from 14 days
+before is not yet 14 days old, and a pin from 28 days before is not yet 28
+days old.
+
+A week with no upstream release is a second cause for 7 days, also when each
+run starts at the same time of the day. The bump after such a week can take
+a version that is 21 days old or more. That pin is 28 days old or more 7 days
+later. The run of that day bumps again when a newer version is 14 days old
+then.
 
 Do not let the pin get older than 60 days. The age counts from the date at
 the start of the `--skill-version` value in `SKILL.md`. The pinned CLI has
 the same skill version and shows no warning. But an agent can run a newer
 CLI, for example the `@latest` form from a guide. After 60 days, that CLI
-tells the agent to make the user update the skill. For 1.0.1, the skill
-version starts with `2026_11_10`, so update before 2027-01-09.
+tells the agent to make the user update the skill. For 1.0.4, the skill
+version starts with `2026_12_03`, so update before 2027-02-01.
 
 The workflow runs each Monday and by hand:
 
 1. `scripts/bump-mwg.mjs` takes the newest release that npm published at
-   least 7 days before. npm lets a publisher unpublish a version in its
-   first 72 hours.
+   least 14 days before. The org rule forbids an outside release that is
+   less than 14 days old. 14 days is the default and the minimum of
+   `--cooldown`, also for a bump with `--version`.
 2. The script examines the npm package of the release. It does not run the
    package. Each gate must pass:
    - The package has no dependencies and no scripts.
@@ -634,34 +718,114 @@ The workflow runs each Monday and by hand:
    - `skill-version.txt` in the package is the same as `--skill-version` in
      the upstream `SKILL.md`.
    - The upstream commit has no `NOTICE` file.
-3. The script writes the release to `upstream/sources.json` and copies the
-   two skills again. The transform `upstream/transforms/modern-web-guidance.mjs`
-   makes the local changes. When an anchor of the transform is not in the
-   upstream text, the job fails. Then change the transform by hand.
-4. The script changes the commit, the version, the integrity and the dates
-   in this README. Then the job runs `check-repo.mjs`,
-   `sync-upstream.mjs verify` and `self-test.sh`.
+3. The script builds the two skills in a scratch folder. The transform
+   `upstream/transforms/modern-web-guidance.mjs` makes the local changes. The
+   job installs its parser first, with `npm ci --ignore-scripts`. A new
+   `--skill-version` value alone does not stop the transform. When the
+   transform refuses the upstream text, the job fails. Then do the steps of
+   "After the transform stops" below.
+4. After all gates and both builds pass, the script changes the two skills,
+   `upstream/sources.json`, and the commit, the version, the integrity and the
+   dates in this README. A failure before that leaves the files as they were.
+   Then the job runs `check-repo.mjs`, `sync-upstream.mjs verify` and
+   `self-test.sh`.
 5. The bot opens the pull request on the branch
    `upstream/modern-web-guidance`. The body has the gate results and a report
    of the npm package change: the files, the size, new hosts in the code, and
-   calls such as `child_process` and `fetch`.
-6. A person reads the `SKILL.md` diff and the report, and merges.
-7. After the merge, "Release after a bump" tags the next patch release and
-   starts "Release". The release starts "Update consumers", which opens an
-   update pull request in each web repository.
+   calls such as `child_process` and `fetch`. When there is nothing to bump,
+   the bot changes no pull request. This job needs the App of "Set up the
+   bot". Until the App is there, the job fails and opens no pull request.
+6. A person reads the whole upstream `SKILL.md` diff between the two versions,
+   which the pull request links, and the report, and merges. This review is
+   required. The checks of the transform do not replace it. When the upstream
+   `SKILL.md` has the same bytes in the two versions, the pull request says
+   so. Its link then goes to the compare page of the two versions, which has
+   no `SKILL.md` entry, and the required review is the review of the report.
+   Until [#18](https://github.com/qoax-community/qoax-agent-skills/pull/18)
+   merges, do not take the gate table and the package report of a bump pull
+   request as proof. No gate binds the upstream git tag to the npm tarball
+   that the gates examine. The provenance row prints the ref and does not
+   check it. No gate reads the `deprecated` field or the advisories of the
+   release. The report gives file names from the tarball with no escape.
+7. After the merge, "Release after a bump" names the next patch release and
+   tries to push its tag. GitHub refuses that push: the ruleset "Only admins
+   create release tags" lets only organisation admins make a `v*` tag. So the
+   job fails, and the merge alone makes no release. The error of the job and
+   its job summary give the tag, the commit and the commands. An organisation
+   admin runs them, as "Releases" tells. That tag push starts "Release".
+8. The release starts "Update consumers", which opens an update pull request
+   in each web repository. "Update consumers" needs the App of "Set up the
+   bot" too. Until the App is there, it fails. Then update each web
+   repository as "Update a repository" tells.
 
-The workflow uses the `skills-bot` environment and the App, as "Set up the
-bot" tells. To bump to one version, run the workflow by hand and give the
-version. "force" bumps also when the pin is less than 28 days old.
+To bump to one version, run the workflow by hand and give the version. A run
+with a version does not wait for the 28 days. "force" is for a run with no
+version: the workflow then takes the newest release also when npm published
+the pinned version less than 28 days before. Each run obeys the 14 days of
+step 1.
 
-To bump on a computer, run this command in a clean clone. Then commit and
-open a pull request:
+To bump on a computer, run these commands in a clean clone. `DIR` is a new
+folder outside the clone:
 
 ```sh
-node scripts/bump-mwg.mjs --version X.Y.Z --force
+npm ci --ignore-scripts --prefix upstream/transforms
+node scripts/bump-mwg.mjs --version X.Y.Z --out DIR
 ```
 
-With `--check-only`, the script runs only the gates and changes nothing.
+When a gate, the parser or a build fails, the script changes no file of the
+clone. With `--check-only`, it runs only the gates and changes nothing.
+
+`--out` writes the files `title`, `message` and `body.md` to `DIR`. `body.md`
+is the body of the pull request. It has the required review of step 6 with
+its link, the limits that step 6 gives, the gate table and the report of the
+npm package. Do not write the body by hand. The body says that a person who
+bumps on a computer runs the checks of step 4 before the commit, so run them.
+Then commit with `message` and open the pull request with `title` and
+`body.md`:
+
+```sh
+node scripts/check-repo.mjs
+node scripts/sync-upstream.mjs verify
+sh scripts/self-test.sh
+git switch -c BRANCH
+git add -A
+git commit -F DIR/message
+git push -u origin BRANCH
+gh pr create --title "$(head -1 DIR/title)" --body-file DIR/body.md
+```
+
+Steps 6 to 8 are the same for this pull request.
+
+#### After the transform stops
+
+The transform stops the bump when upstream changed a line that it replaces
+or compares. Then the change of the transform and the bump must be in one
+pull request, and a person makes it on a computer. The changed transform can
+refuse the release of the pin. Then a pull request with only the change of
+the transform fails in CI at `sync-upstream.mjs verify`. The bump alone
+stops at the transform. Do these steps in this order:
+
+1. Read the whole upstream `SKILL.md` diff between the release of the pin and
+   the new release.
+2. Make a branch in a clone, and install the parser with the `npm ci` command
+   above.
+3. Change `upstream/transforms/modern-web-guidance.mjs` as its header tells.
+   Put the new upstream `SKILL.md` in the place of the reviewed copy in
+   `upstream/transforms/fixtures/`, with no change. Change `NOTICE` in that
+   folder and `copy` in `scripts/test-mwg.mjs` to the new release.
+4. Run `node --test scripts/test-mwg.mjs`. Change each test that uses a
+   changed line, until all tests pass. Commit. Do not open a pull request for
+   this commit alone. At this commit, `sync-upstream.mjs verify` can fail for
+   modern-web-guidance, because the pin still names the old release, and the
+   changed transform can refuse that release. That failure is correct. When
+   the old release still passes the changed transform, for example after a
+   change of only the reviewed copy, verify passes. That is correct too.
+5. Run `bump-mwg.mjs` with `--version` and `--out`, as above. This clone is
+   not a new clone of `main`, because it has the commit of step 4. That is
+   correct here: the script needs the changed transform.
+6. Run the checks and commit with `message`, as above. All checks pass now.
+   Push the branch and open the pull request with `title` and `body.md`. Add
+   to the body what you changed in the transform and why.
 
 ### Stop or remove modern-web-guidance
 
@@ -682,23 +846,50 @@ Use these steps when a CLI release is bad or the skill must go:
 - **One person.** A person can tell the agent not to use the skill in a
   session. No permanent personal opt-out is tested.
 
-An npm version cannot change after its publish. But the publisher can
-unpublish a version in the first 72 hours. Pin a version only when it is
-older than 72 hours.
+An npm version cannot change after its publish. But npm lets the publisher
+unpublish it: in the first 72 hours when no other package in the registry
+depends on it, and later only under more conditions. Pin a version only when
+it is at least 14 days old, as the org rule tells.
 
 ## Releases
 
 A release is an annotated tag `vX.Y.Z` on `main`. Make a release after each
 merge that changes `plugins/`, `action.yml` or
-`scripts/check-skills-lock.mjs`:
+`scripts/check-skills-lock.mjs`. The ruleset "Only admins create release
+tags" lets only organisation admins make a `v*` tag. An organisation admin
+runs:
 
 ```sh
-git tag -a vX.Y.Z -m vX.Y.Z
-git push origin vX.Y.Z
+git fetch origin
+git tag -a vX.Y.Z -m vX.Y.Z COMMIT
+git push --no-follow-tags origin refs/tags/vX.Y.Z
 ```
 
-The release workflow then makes the GitHub release, with notes from the
-merged pull requests.
+With `--no-follow-tags`, git pushes only this tag, also in a clone that has
+the setting `push.followTags`. If the push fails, the clone keeps the tag.
+Then correct the cause and run only the push again.
+
+The tag push starts the release workflow, which makes the GitHub release,
+with notes from the merged pull requests.
+
+No workflow makes a release tag today. After a modern-web-guidance bump,
+"Release after a bump" tries to push the tag with the `GITHUB_TOKEN` of its
+job. The ruleset refuses that token, so the job fails. Its job summary gives
+the commands above with the next tag and the commit.
+
+The job gives the commands only when GitHub gives the cause of the ruleset,
+"Cannot create ref due to creations being restricted". For each other
+failure of the push, the error of the job points to the git output. The job
+also examines the latest release tag. When that tag is not in the history of
+the commit of the run, the run is stale. An example is a new run of an old
+failed run after a later release. The job then fails before the tag and
+gives no commands. Do not make a tag for the commit of a stale run.
+
+If the release workflow does not start after the tag push, run it by hand:
+
+```sh
+gh workflow run release.yml -R qoax-community/qoax-agent-skills --ref main -f tag=vX.Y.Z
+```
 
 Consumers pin the action by the commit of the tag, not by the tag name. Do not
 move or delete a tag after you push it. The skills CLI does not read the tags.

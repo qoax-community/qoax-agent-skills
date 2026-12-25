@@ -5,9 +5,11 @@
 // provenance attestation and the files in the tarball.
 //
 // 1. Pick the release: the highest vX.Y.Z tag upstream whose npm version is
-//    at least --cooldown days old (default 7). npm lets a publisher unpublish
-//    a version in its first 72 hours. With no --force, skip the bump while the
-//    pinned version is less than --min-interval days old (default 28).
+//    at least --cooldown days old (default and minimum 14, the org rule).
+//    With no --force, skip the bump while the pinned version is less than
+//    --min-interval days old (default 28). The age of a version counts from
+//    its npm publish time, so the interval does not count from the last
+//    bump. With --version, the script does not wait for the interval.
 // 2. Gates. Each must pass:
 //    - npm view: no dependencies of any kind and no scripts
 //    - the tarball has the sha512 that npm gives as dist.integrity
@@ -18,12 +20,20 @@
 //      and the signing certificate names the same workflow
 //    - skill-version.txt in the tarball equals --skill-version in SKILL.md
 //    - upstream has no NOTICE file at the root or in the two skill folders
-// 3. Write the release, the commit and the npm data to upstream/sources.json,
-//    run sync-upstream.mjs pull for both skills (the transform makes the local
-//    changes), and change the version values in README.md.
+// 3. Build both skills in a scratch folder with sync-upstream.mjs stage (the
+//    transform makes the local changes).
 // 4. Write the files that publish-pr.sh reads to --out: title, message and
 //    body.md, with a static report of what changed in the npm package. Also
-//    version, the new npm version.
+//    version, the new npm version. The body asks for the review of the
+//    upstream SKILL.md diff. When SKILL.md has the same bytes at the pin and
+//    in the new release, the body says so and asks for the review of the
+//    report.
+// 5. Change the checkout: the two skills in plugins/, upstream/sources.json and
+//    the version values in README.md. An error in an earlier step leaves the
+//    checkout as it was.
+//
+// The transform needs its parser: npm ci --ignore-scripts --prefix
+// upstream/transforms. The script checks that first.
 //
 // Usage: node bump-mwg.mjs [--version X.Y.Z] [--cooldown DAYS] [--min-interval DAYS]
 //          [--force] [--check-only] [--out DIR]
@@ -33,10 +43,11 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadParser } from "../upstream/transforms/modern-web-guidance.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = "modern-web-guidance";
@@ -46,7 +57,7 @@ const workflow = ".github/workflows/publish.yml";
 const day = 24 * 60 * 60 * 1000;
 
 const args = process.argv.slice(2);
-const opt = { cooldown: 7, minInterval: 28, force: false, checkOnly: false, version: null, out: null };
+const opt = { cooldown: 14, minInterval: 28, force: false, checkOnly: false, version: null, out: null };
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "--version") opt.version = args[++i];
@@ -60,9 +71,17 @@ for (let i = 0; i < args.length; i++) {
     process.exit(2);
   }
 }
-if (!(opt.cooldown >= 3) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version))) {
-  console.error("bump-mwg: --cooldown must be 3 days or more, --version must be X.Y.Z");
+if (!(opt.cooldown >= 14) || !(opt.minInterval >= 0) || (opt.version && !/^\d+\.\d+\.\d+$/.test(opt.version))) {
+  console.error("bump-mwg: --cooldown must be 14 days or more (org rule), --version must be X.Y.Z");
   process.exit(2);
+}
+if (!opt.checkOnly) {
+  try {
+    loadParser();
+  } catch (error) {
+    console.error(`bump-mwg: ${error.message}`);
+    process.exit(1);
+  }
 }
 
 const run = (cmd, cmdArgs, options = {}) =>
@@ -91,25 +110,44 @@ for (const line of run("git", ["ls-remote", "--tags", `https://github.com/${repo
   if (match && (match[2] || !tags.has(match[1]))) tags.set(match[1], sha);
 }
 const now = Date.now();
-const age = (version) => (now - Date.parse(times[version])) / day;
+function stop(message) {
+  console.error(`bump-mwg: ${message}`);
+  process.exit(1);
+}
+// The publish time of a version, or NaN. npm gives a full ISO time in UTC.
+// Date.parse also reads "0", "2026-12" and "2026-11-31", so the time must be
+// the same after a round trip.
+function published(v) {
+  const time = new Date(times[v]);
+  return !Number.isNaN(time.getTime()) && time.toISOString() === times[v] ? time.getTime() : NaN;
+}
+const invalid = (v) => Number.isNaN(published(v)) && `npm gives no valid publish time for ${pkg}@${v}: ${JSON.stringify(times[v])}`;
+const eligible = (v) => published(v) + opt.cooldown * day;
+const age = (v) => Math.floor((now - published(v)) / day);
 let version = opt.version;
 if (!version) {
   const ready = Object.keys(times)
-    .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && compare(v, current) > 0 && tags.has(v) && age(v) >= opt.cooldown)
+    .filter((v) => /^\d+\.\d+\.\d+$/.test(v) && compare(v, current) > 0 && tags.has(v))
+    .filter((v) => {
+      if (invalid(v)) console.log(`${invalid(v)}. The bump does not pick it.`);
+      return now >= eligible(v);
+    })
     .sort(compare);
   version = ready.pop();
   if (!version) {
     console.log(`No release of ${pkg} after ${current} is ${opt.cooldown} days old and has a tag.`);
     process.exit(0);
   }
-  if (!opt.force && age(current) < opt.minInterval) {
-    console.log(`${version} is ready, but the pin ${current} is ${Math.floor(age(current))} days old. The bump waits until ${opt.minInterval} days. Use --force to bump now.`);
+  if (!opt.force && invalid(current)) stop(invalid(current));
+  if (!opt.force && now < published(current) + opt.minInterval * day) {
+    console.log(`${version} is ready, but the pin ${current} is ${age(current)} days old. The bump waits until ${opt.minInterval} days. Use --force to bump now.`);
     process.exit(0);
   }
 }
-if (!times[version]) throw new Error(`npm has no ${pkg}@${version}`);
-if (!tags.has(version)) throw new Error(`${repo} has no tag v${version}`);
-if (age(version) < opt.cooldown) throw new Error(`${pkg}@${version} is ${age(version).toFixed(1)} days old, less than the cooldown of ${opt.cooldown} days`);
+if (!times[version]) stop(`npm has no ${pkg}@${version}`);
+if (!tags.has(version)) stop(`${repo} has no tag v${version}`);
+if (invalid(version)) stop(invalid(version));
+if (now < eligible(version)) stop(`${pkg}@${version} is not eligible before ${new Date(eligible(version)).toISOString()}: npm published it at ${times[version]}, and the cooldown is ${opt.cooldown} days`);
 const commit = tags.get(version);
 console.log(`Release: ${pkg}@${version}, v${version} = ${commit}, published ${times[version]}`);
 
@@ -175,8 +213,11 @@ if (slsa) {
 }
 gate("provenance", provenanceOk, provenance);
 
-const rawUrl = (path) => `https://raw.githubusercontent.com/${repo}/${commit}/${path}`;
-const upstreamSkill = await (await fetch(rawUrl("skills/modern-web-guidance/SKILL.md"))).text();
+// The upstream SKILL.md at a commit. Step 4 compares the bytes of the new one
+// with the bytes at the pin. The text is the text that Response.text() gives.
+const skillAt = async (at) => Buffer.from(await (await fetch(`https://raw.githubusercontent.com/${repo}/${at}/skills/modern-web-guidance/SKILL.md`)).arrayBuffer());
+const upstreamBytes = await skillAt(commit);
+const upstreamSkill = new TextDecoder().decode(upstreamBytes);
 const wanted = /--skill-version (\S+)/.exec(upstreamSkill)?.[1];
 const shipped = readFileSync(join(next.files, "skills", "modern-web-guidance", "skill-version.txt"), "utf-8").trim();
 gate("skill version", Boolean(wanted) && wanted === shipped, `SKILL.md ${wanted}, tarball ${shipped}`);
@@ -197,8 +238,8 @@ if (failed.length > 0) {
 }
 if (opt.checkOnly) process.exit(0);
 
-// 3. The change.
-const old = { version: current, commit: mwg.commit, integrity: mwg.npm.integrity, skillVersion: /--skill-version (\S+)/.exec(readFileSync(join(root, "plugins", pkg, "skills", pkg, "SKILL.md"), "utf-8"))?.[1] };
+// 3. The change, in the scratch folder.
+const old = { version: current, commit: mwg.commit, integrity: mwg.npm.integrity };
 // README values. Each must be found, so a reworded README fails here.
 const readmePath = join(root, "README.md");
 let readme = readFileSync(readmePath, "utf-8");
@@ -220,12 +261,16 @@ const extPrefix = "skills/chrome-extensions/";
 const extFiles = paths.filter((p) => p.startsWith(extPrefix)).map((p) => p.slice(extPrefix.length)).sort();
 const extAdded = extFiles.filter((f) => !ext.files.includes(f));
 const extRemoved = ext.files.filter((f) => !extFiles.includes(f));
-sources[pkg] = { ...mwg, release: `v${version}`, npm: { ...mwg.npm, version, integrity, published: times[version] } };
-sources["chrome-extensions"] = { ...ext, release: `v${version}`, files: extFiles };
-writeFileSync(sourcesPath, `${JSON.stringify(sources, null, 2)}\n`);
-writeFileSync(readmePath, readme);
-for (const name of [pkg, "chrome-extensions"]) {
-  execFileSync("node", [join(root, "scripts", "sync-upstream.mjs"), "pull", name, commit], { stdio: ["ignore", "ignore", "inherit"] });
+sources[pkg] = { ...mwg, commit, release: `v${version}`, npm: { ...mwg.npm, version, integrity, published: times[version] } };
+sources["chrome-extensions"] = { ...ext, commit, release: `v${version}`, files: extFiles };
+const stage = join(work, "stage");
+mkdirSync(stage);
+writeFileSync(join(stage, "sources.json"), JSON.stringify(sources));
+try {
+  run("node", [join(root, "scripts", "sync-upstream.mjs"), "stage", stage, pkg, "chrome-extensions"]);
+} catch (error) {
+  console.error(`${error.stderr}bump-mwg: the build of v${version} failed. The checkout did not change.`);
+  process.exit(1);
 }
 
 // 4. The report and the texts.
@@ -262,6 +307,11 @@ const count = (m, p) => [...m].filter(([f]) => code(f)).reduce((sum, [, buf]) =>
 const grew = patterns.map((p) => [p, count(a, p), count(b, p)]).filter(([, x, y2]) => y2 !== x);
 const kb = (n) => `${(n / 1024).toFixed(1)} KiB`;
 const fileLine = (label, files) => (files.length ? `- ${label} (${files.length}): ${files.slice(0, 30).map((f) => `\`${f}\``).join(", ")}${files.length > 30 ? ", …" : ""}` : `- ${label}: none`);
+// Two dots compare the two versions directly, not from their merge base.
+// GitHub gives each file of the page the anchor "diff-" and the sha256 of its
+// path. The page has that anchor only when the file changed.
+const compared = `https://github.com/${repo}/compare/${old.commit}..${commit}`;
+const skillDiff = `${compared}#diff-${sha("skills/modern-web-guidance/SKILL.md")}`;
 const report = [
   `Package ${pkg} ${old.version} → ${version}. Unpacked size ${kb(size(a))} → ${kb(size(b))} (${size(b) >= size(a) ? "+" : ""}${kb(size(b) - size(a))}). Files ${a.size} → ${b.size}.`,
   "",
@@ -277,6 +327,19 @@ const report = [
 ].join("\n");
 
 if (opt.out) {
+  // Upstream does not change SKILL.md in each release. The body says so only
+  // when the file at the pin has the bytes of the new file, which the gates
+  // read. An error gives the text for a file that changed, which asks for
+  // more.
+  let sameSkill = false;
+  try {
+    sameSkill = (await skillAt(old.commit)).equals(upstreamBytes);
+  } catch (error) {
+    console.log(`The script cannot read the upstream SKILL.md of v${old.version} (${error.message}). The body asks for the review of its diff.`);
+  }
+  const review = sameSkill
+    ? `**The upstream \`SKILL.md\` is the same in v${old.version} and v${version}, byte for byte.** The script read the file at the two commits and compared the bytes. Thus this bump has no upstream \`SKILL.md\` diff to read, and the [compare of the two versions](${compared}) has no entry for that file. **Required before the merge: a person reads the package report below.**`
+    : `**Required before the merge: a person reads the whole [upstream SKILL.md diff from v${old.version} to v${version}](${skillDiff}).** The SKILL.md diff of this pull request is not enough, because it cannot show upstream text that the transform replaces. The checks of the transform are a tripwire and do not replace this review. Also read the package report below.`;
   mkdirSync(opt.out, { recursive: true });
   const title = `chore: update modern-web-guidance to v${version}`;
   writeFileSync(join(opt.out, "title"), `${title}\n`);
@@ -295,11 +358,13 @@ if (opt.out) {
   writeFileSync(
     join(opt.out, "body.md"),
     `### Description
-Update \`modern-web-guidance\` and \`chrome-extensions\` from [v${old.version}](https://github.com/${repo}/releases/tag/v${old.version}) to [v${version}](https://github.com/${repo}/releases/tag/v${version}) (\`${commit.slice(0, 12)}\`, [diff](https://github.com/${repo}/compare/${old.commit.slice(0, 12)}...${commit.slice(0, 12)})). npm published ${version} on ${times[version].slice(0, 10)}, ${Math.floor(age(version))} days ago. The skill version is \`${wanted}\`, so the 60-day limit is ${until}.
+Update \`modern-web-guidance\` and \`chrome-extensions\` from [v${old.version}](https://github.com/${repo}/releases/tag/v${old.version}) to [v${version}](https://github.com/${repo}/releases/tag/v${version}) (\`${commit.slice(0, 12)}\`, [diff](https://github.com/${repo}/compare/${old.commit.slice(0, 12)}...${commit.slice(0, 12)})). npm published ${version} on ${times[version].slice(0, 10)}, ${age(version)} days ago. The skill version is \`${wanted}\`, so the 60-day limit is ${until}.
 
 The transform \`upstream/transforms/modern-web-guidance.mjs\` made the local changes. chrome-extensions files: ${extAdded.length} added${extAdded.length ? ` (${extAdded.map((f) => `\`${f}\``).join(", ")})` : ""}, ${extRemoved.length} removed${extRemoved.length ? ` (${extRemoved.map((f) => `\`${f}\``).join(", ")})` : ""}.
 
-Read the SKILL.md diff and the package report below before you merge. After the merge, the tag workflow makes the next patch release, and the release starts the update pull requests in the consumers.
+${review} After the merge, "Release after a bump" names the next patch release and tries to push its tag. The ruleset "Only admins create release tags" refuses that push, so the job fails, and its job summary gives the commands. An organisation admin makes the tag by hand. The tag starts "Release". The release starts "Update consumers", which opens the update pull requests in the consumers when the App of the skills bot is set up.
+
+**Until #18 merges, do not take the gate table and the package report of this pull request as proof.** They are text that the script printed, with these limits. No gate binds the upstream git tag to the npm tarball that the gates examine. The provenance row prints the ref and does not check it. No gate reads the \`deprecated\` field or the advisories of the release. The report gives file names from the tarball with no escape.
 
 ### Referenced Issue
 None.
@@ -312,19 +377,29 @@ None.
 None of these: this is a dependency update.
 
 ### Breaking Changes
-- [x] **No**, this change is fully backwards-compatible and safe to deploy independently.
-- [ ] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).
+- [ ] **No**, this change is fully backwards-compatible and safe to deploy independently.
+- [x] **Yes**, this change requires downstream updates, manual intervention, or downtime (explain below).
+
+After the merge, an organisation admin must make the release tag by hand, as the Description tells.
 
 ### Validation
-Static gates on the npm package. The bot did not run the package.
+Static gates on the npm package. The script did not run the package.
 
 ${gateTable}
 
-The workflow then ran \`check-repo.mjs\`, \`sync-upstream.mjs verify\` and \`self-test.sh\`, and CI runs them again on this pull request.
+\`scripts/bump-mwg.mjs\` wrote this text before the checks \`check-repo.mjs\`, \`sync-upstream.mjs verify\` and \`self-test.sh\`. The bump workflow runs them after the script, and opens no pull request when one of them fails. A person who bumps on a computer runs them before the commit. CI runs them again on this pull request.
 
 ### Additional Context / Visuals
 ${report}
 `,
   );
 }
+// 5. The checkout.
+for (const name of [pkg, "chrome-extensions"]) {
+  const path = join("plugins", sources[name].plugin, "skills", name);
+  rmSync(join(root, path), { recursive: true, force: true });
+  cpSync(join(stage, path), join(root, path), { recursive: true });
+}
+cpSync(join(stage, "sources.json"), sourcesPath);
+writeFileSync(readmePath, readme);
 console.log(report);

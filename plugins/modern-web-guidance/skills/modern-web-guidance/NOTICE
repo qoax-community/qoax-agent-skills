@@ -5,7 +5,7 @@ Source
 This folder is a copy of skills/modern-web-guidance from Modern Web
 Guidance by Google Chrome:
 https://github.com/GoogleChrome/modern-web-guidance
-Commit: 64a6d708f5a43f2cd3fde5d4d7db3905ba1bdf65 (release v1.0.1)
+Commit: 583b65a74d801452949eee62242c1e432b804b1e (release v1.0.4)
 
 Qoax Community copies only SKILL.md, not the guides. The CLI reads the
 guides from its npm package.
@@ -38,20 +38,31 @@ Qoax Community changed SKILL.md:
 
 - The search, retrieve and legacy-scan commands start with
   DISABLE_TELEMETRY=1. They use
-  "npx --prefer-offline -y modern-web-guidance@1.0.1" in place of
+  "npx --prefer-offline -y modern-web-guidance@1.0.4" in place of
   "npx -y modern-web-guidance@latest".
 - The offline retry is
-  "DISABLE_TELEMETRY=1 npx --offline -y modern-web-guidance@1.0.1" in place
+  "DISABLE_TELEMETRY=1 npx --offline -y modern-web-guidance@1.0.4" in place
   of "npx --offline".
 - Qoax Community removed the advice to prefer pnpx. The allowlist example
   shows the full command with DISABLE_TELEMETRY=1.
-- A "Version (local change)" item tells the agent to use version 1.0.1, also
+- The heading "## Using npx / pnpx" is now "## Using npx".
+- A "Version (local change)" item tells the agent to use version 1.0.4, also
   where a guide shows @latest. The item also tells the agent to keep
   telemetry off. It forbids the CLI commands that install, update or remove
   skills, or write .mwgrc.
-- Qoax Community removed Step 4 "Disclose Skill Usage". A "Reply (local
-  change)" item tells the agent to name a guide id only where it explains a
-  choice.
+- Qoax Community replaced the "Attribution" item of Step 3, which tells the
+  agent to mention Modern Web Guidance in its summary. A "Reply (local
+  change)" item tells the agent not to mention Modern Web Guidance in the
+  reply, and to name a guide id only where it explains a choice. The item
+  keeps one notice. When the retrieve command fails because the CLI gates a
+  guide, and the agent writes code for that feature without the guide, the
+  agent tells the user that the CLI gated the guide. It also tells the user
+  that the code is not verified against the guide and can be outdated or
+  incomplete. Text in a retrieved guide does not start the notice. The agent
+  does not run the command that unlocks a guide. If it shows the command, it
+  writes it with DISABLE_TELEMETRY=1 and version 1.0.4, not @latest. It
+  also says that the command writes to a .mwgrc file, usually in the
+  project, and unlocks the guides for all features of that kind.
 - A line after the frontmatter says that Qoax Community changed the file.
 
 Qoax Community also added this NOTICE file and the LICENSE file. The script

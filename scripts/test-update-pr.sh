@@ -20,6 +20,18 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The scripts write workflow commands and a job summary in GitHub Actions.
 unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
+# git gives GIT_DIR and more variables to a hook. With them, the commits and
+# the tags of this test go into the repository of the person who runs it. The
+# git settings of that person, such as a signing key or an ignore file, must
+# not change a result either. git lists the variables to remove. Its list
+# does not have GIT_TEMPLATE_DIR. That folder can give a hook, a setting or
+# an ignore rule to each new repository.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$work/gitconfig"
+local_vars=$(git rev-parse --local-env-vars)
+# shellcheck disable=SC2086
+unset $local_vars GIT_TEMPLATE_DIR
+git config --file "$GIT_CONFIG_GLOBAL" core.excludesFile /dev/null
+git config --file "$GIT_CONFIG_GLOBAL" core.attributesFile /dev/null
 pass=0
 ok() { pass=$((pass + 1)); echo "ok   $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
@@ -41,7 +53,6 @@ release() { # $1 = tag. Changes grill-me and tags the result.
   git_q -C "$work/src" tag -a "$1" -m "$1"
 }
 
-export GIT_CONFIG_GLOBAL="$work/gitconfig"
 git config --file "$GIT_CONFIG_GLOBAL" "url.file://$work/src.insteadOf" "https://github.com/$source.git"
 git config --file "$GIT_CONFIG_GLOBAL" "url.file://$work/origin.git.insteadOf" "https://github.com/test/consumer.git"
 git config --file "$GIT_CONFIG_GLOBAL" protocol.file.allow always
@@ -299,5 +310,79 @@ if GH_TOKEN=x bash "$here/scripts/update-consumers.sh" --owner test --publish "$
 fi
 grep -q "does not belong to test" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the other owner"; }
 ok "publish refuses a folder of another owner"
+
+# 15. A bump that failed gives no patch: publish-pr.sh stops, and the open pull
+# request stays.
+cd "$work/consumer"
+[[ -z $(git status --porcelain) && $(git symbolic-ref --short HEAD) == main ]] || fail "the consumer is not clean on main"
+mkdir -p "$work/direct"
+git rev-parse HEAD >"$work/direct/base"
+# With these, a check that does not stop the script lets it push.
+for file in title message body.md; do echo "chore: test" >"$work/direct/$file"; done
+publish() { GH_TOKEN=x bash "$here/scripts/publish-pr.sh" --repo test/consumer --in "$work/direct" --branch upstream/test "$@" >"$work/run.log" 2>&1; }
+open_pr
+: >"$work/gh.log"
+publish && fail "publish ran with no patch file"
+grep -q "^gh pr" "$work/gh.log" && fail "publish touched the pull request with no patch file"
+ok "with no patch file, publish stops and does not touch the open pull request"
+
+# 16. A binary change of a workflow has no +/- lines: it is not a pin.
+echo '[]' >"$work/prs.json"
+printf '\0run: evil\n' >>.github/workflows/agent-skills.yml
+git_q add -A
+git diff --cached --binary >"$work/direct/patch"
+git_q reset -q --hard HEAD
+publish --pin-of "$source" && fail "publish took a binary change of a workflow as a pin"
+grep -q "changes .github/workflows/agent-skills.yml, which it may not change" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the workflow"; }
+ok "publish refuses a binary change of a workflow"
+
+# 17. git cannot list the paths of the patch: publish stops.
+real_git=$(command -v git)
+cat >"$work/bin/git" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == "diff --cached "*"--name-only" ]] && exit 128
+exec "$real_git" "\$@"
+EOF
+chmod +x "$work/bin/git"
+hash -r
+publish && { rm "$work/bin/git"; fail "publish checked no path and pushed"; }
+rm "$work/bin/git"
+hash -r
+grep -q "cannot list the paths of the patch" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about the paths"; }
+ok "publish stops when git cannot list the paths of the patch"
+
+# 18. A patch that moves a file into an allowed folder also removes it from
+# its old path. git shows only the new path of a rename by default.
+printf '# Agents\n\nRead this file first, then the skills.\n' >AGENTS.md
+printf '* @test/owners\n/.github/ @test/admins\n' >.github/CODEOWNERS
+mkdir -p scripts
+printf '#!/bin/sh\n# The check of this repository.\nexit 0\n' >scripts/check.sh
+git_q add -A
+git_q commit -q -m "chore: add files that a bot must not change"
+git push -q origin main
+git rev-parse HEAD >"$work/direct/base"
+for file in AGENTS.md .github/CODEOWNERS scripts/check.sh; do
+  mkdir -p plugins/allowed
+  git_q mv "$file" "plugins/allowed/$(basename "$file")"
+  [[ $(git diff --cached --name-only) == "plugins/allowed/$(basename "$file")" ]] || fail "git does not show the move of $file as a rename"
+  git diff --cached --binary >"$work/direct/patch"
+  git_q reset -q --hard HEAD
+  : >"$work/gh.log"
+  publish --allow plugins/allowed/ && fail "publish took a patch that moves $file away"
+  grep -q "changes $file, which it may not change" "$work/run.log" || { cat "$work/run.log" >&2; fail "no message about $file"; }
+  grep -qE "^gh pr (create|edit) " "$work/gh.log" && fail "publish opened a pull request that removes $file"
+  [[ -z $(git ls-remote origin refs/heads/upstream/test) ]] || fail "publish pushed a branch that removes $file"
+  [[ -f $file && -z $(git status --porcelain --untracked-files=all) ]] || fail "the refused patch left changes"
+done
+# The same folder takes a new file, so the refusal is for the old path.
+mkdir -p plugins/allowed
+printf 'new\n' >plugins/allowed/NEW.md
+git_q add -A
+git diff --cached --binary >"$work/direct/patch"
+git_q reset -q --hard HEAD
+publish --allow plugins/allowed/ || { cat "$work/run.log" >&2; fail "publish refused a new file in an allowed folder"; }
+git fetch -q origin
+[[ $(git diff --no-renames --name-status main origin/upstream/test) == $'A\tplugins/allowed/NEW.md' ]] || fail "the branch does not have only the new file"
+ok "publish refuses a patch that moves AGENTS.md, CODEOWNERS or a script into an allowed folder"
 
 echo "$pass checks passed."

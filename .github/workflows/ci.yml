@@ -17,10 +17,35 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+      # actionlint finds a step id or a job output that a workflow reads and
+      # nothing gives. It is a program, not an action. The step downloads the
+      # release archive, and runs the program only when the archive has the
+      # sha256 below. shellcheck and pyflakes are off, so only this version
+      # decides the result. To update, take a release that is at least 14 days
+      # old, as the org rule tells. Version 1.7.12 is from 2026-03-30. Give
+      # the version and the sha256 of the linux_amd64 archive.
+      - name: Check the workflows with actionlint
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -sSfL --retry 3 -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -color
       - name: Check the marketplace, plugins and skills
         run: node scripts/check-repo.mjs
+      # The modern-web-guidance transform reads SKILL.md with this pinned
+      # CommonMark parser. npm ci installs the versions and integrity of the
+      # lock file and runs no install scripts.
+      - name: Install the parser of the modern-web-guidance transform
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix upstream/transforms
       - name: Build each third-party skill at its pin and compare
         run: node scripts/sync-upstream.mjs verify
+      - name: Run the modern-web-guidance tests, with no network
+        run: node --test scripts/test-mwg.mjs
       - name: Install the skills with the skills CLI and check the hashes
         run: sh scripts/self-test.sh
         env:

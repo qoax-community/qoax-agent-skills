@@ -8,10 +8,13 @@
 //   node scripts/sync-upstream.mjs check            Report skills whose upstream folder changed.
 //   node scripts/sync-upstream.mjs pull NAME [SHA]  Copy NAME at SHA (default: upstream HEAD),
 //                                                   apply the local patches, update sources.json.
+//   node scripts/sync-upstream.mjs stage DIR NAME... Build each NAME in DIR as DIR/sources.json
+//                                                   says, and update that file. Changes nothing
+//                                                   else. bump-mwg.mjs uses it.
 //   node scripts/sync-upstream.mjs verify           Build each skill again at its pinned commit
 //                                                   and compare the result with plugins/.
 //
-// pull and verify use the same build step: fetch the upstream commit, copy the
+// pull, stage and verify use the same build step: fetch the upstream commit, copy the
 // listed files and the licence into a scratch folder, then apply the patches.
 // A source with "transform": NAME then runs upstream/transforms/NAME.mjs on
 // the folder. A transform finds its anchors in the text and fails when one is
@@ -161,6 +164,23 @@ function pull(name, ref = "HEAD") {
   }
 }
 
+// Build skills into dir/plugins/ from the entries of dir/sources.json.
+function stage(dir, names) {
+  const path = join(dir, "sources.json");
+  const staged = JSON.parse(readFileSync(path, "utf-8"));
+  for (const name of names) {
+    const src = staged[name];
+    const built = build(name, src, src.commit);
+    try {
+      for (const file of listFiles(built.out)) copyFile(join(built.out, file), join(dir, "plugins", src.plugin, "skills", name, file));
+      staged[name] = { ...src, commit: built.commit, tree: built.tree };
+    } finally {
+      rmSync(built.dir, { recursive: true, force: true });
+    }
+  }
+  writeFileSync(path, `${JSON.stringify(staged, null, 2)}\n`);
+}
+
 // Compare a fresh build with the folder in plugins/: the same relative paths,
 // the same bytes and the same executable bit.
 function differences(want, have) {
@@ -199,8 +219,9 @@ try {
   if (command === "check") check();
   else if (command === "verify") verify();
   else if (command === "pull" && rest[0]) pull(rest[0], rest[1]);
+  else if (command === "stage" && rest[1]) stage(rest[0], rest.slice(1));
   else {
-    console.error("usage: sync-upstream.mjs check | verify | pull NAME [SHA]");
+    console.error("usage: sync-upstream.mjs check | verify | pull NAME [SHA] | stage DIR NAME...");
     process.exit(2);
   }
 } catch (error) {

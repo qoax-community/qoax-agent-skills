@@ -137,7 +137,12 @@ cleanup() {
 }
 trap cleanup EXIT
 git apply --binary --index --whitespace=nowarn "$in/patch" || die "the patch does not apply to $base_sha"
-mapfile -t paths < <(git diff --cached --name-only)
+# Not mapfile < <(git diff ...): that hides a failed git, and then no path
+# gets a check. --no-renames: for a rename, git gives only the new path by
+# default. Then a patch can move a file away from a path that it may not
+# change. With the option, the old path is in the list too.
+changed=$(git diff --cached --no-renames --name-only) || die "cannot list the paths of the patch"
+mapfile -t paths <<<"$changed"
 pin_files=()
 for path in "${paths[@]}"; do
   ok=false
@@ -150,7 +155,12 @@ for path in "${paths[@]}"; do
   if [[ -n $pin_of && $path =~ ^\.github/workflows/[^/]+\.ya?ml$ ]]; then
     # Each changed line must be a pin of the action.
     pin_re="^[-+][[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?${pin_of//./\\.}@[0-9a-f]{40}[\"']?([[:space:]]+#[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+)?[[:space:]]*$"
-    if ! git diff --cached -U0 -- "$path" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -qvE "$pin_re"; then
+    # A binary diff or a mode change has no such line. Then lines is empty,
+    # grep reads one empty line, and that is not a pin.
+    # No grep -q in a pipe: pipefail turns its early exit into a failure.
+    diff=$(git diff --cached -U0 -- "$path") || die "cannot read the change of $path"
+    lines=$(grep -E '^[-+]' <<<"$diff" | grep -vE '^(\+\+\+|---) ' || true)
+    if ! grep -qvE "$pin_re" <<<"$lines"; then
       ok=true
       pin_files+=("$path")
     fi
