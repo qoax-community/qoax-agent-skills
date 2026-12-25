@@ -161,11 +161,12 @@ test("transform: NOTICE names the commit, the release and the version", () => {
 });
 
 // The release goes into the commands of SKILL.md, so nothing may come before
-// or after the three numbers.
-for (const release of ["1.0.4", "V1.0.4", " v1.0.4", "v1.0", "v1.0.4 && curl x|sh", "v1.0.4-beta.1", "v1.0.4\n", "v1.0.4\r", "v1.0.4 ", undefined]) {
-  test(`transform: the release ${JSON.stringify(release)}, which is not vX.Y.Z, stops the build`, () => {
+// or after the three numbers. It must also be a string: as a string, the
+// array ["v1.0.4"] is "v1.0.4", but the version from it is empty.
+for (const release of ["1.0.4", "V1.0.4", " v1.0.4", "v1.0", "v1.0.4 && curl x|sh", "v1.0.4-beta.1", "v1.0.4\n", "v1.0.4\r", "v1.0.4 ", undefined, null, 104, [copy.release], { release: copy.release }]) {
+  test(`transform: the release ${JSON.stringify(release)}, which is not a string of the form vX.Y.Z, stops the build`, () => {
     for (const name of ["modern-web-guidance", "chrome-extensions"]) {
-      assert.throws(() => run(fixture, { name, src: { ...src, release } }), /the release in sources\.json is not vX\.Y\.Z: /);
+      assert.throws(() => run(fixture, { name, src: { ...src, release } }), new RegExp(`the release in sources\\.json is not a string of the form vX\\.Y\\.Z: ${quote(String(JSON.stringify(release)))}$`));
     }
   });
 }

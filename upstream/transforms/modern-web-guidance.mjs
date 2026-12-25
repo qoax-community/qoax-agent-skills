@@ -278,7 +278,9 @@ function skill(src, out) {
 }
 
 export default function transform({ name, src, out }) {
-  if (!/^v\d+\.\d+\.\d+$/.test(src.release ?? "")) throw new Error(`${name} transform: the release in sources.json is not vX.Y.Z: ${src.release}`);
+  // A value that is not a string can pass the pattern: test() reads the
+  // array ["v1.0.4"] as "v1.0.4", and the version from its slice(1) is empty.
+  if (typeof src.release !== "string" || !/^v\d+\.\d+\.\d+$/.test(src.release)) throw new Error(`${name} transform: the release in sources.json is not a string of the form vX.Y.Z: ${JSON.stringify(src.release)}`);
   if (name === "modern-web-guidance") skill(src, out);
   else if (name !== "chrome-extensions") throw new Error(`${name} transform: this transform knows only modern-web-guidance and chrome-extensions`);
   const template = readFileSync(join(here, `NOTICE.${name}`), "utf-8");
