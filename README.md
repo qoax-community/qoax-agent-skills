@@ -655,23 +655,31 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
   in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
   workflow steps that have a pipe, and the tag step of "Release after a
-  bump" with a local origin. It uses no network, and it needs `jq` too. CI
-  also runs actionlint on the workflows, at the version that `ci.yml` gives.
-  If you have actionlint, run it before a pull request that changes a
-  workflow.
+  bump" with a local origin. It uses no network. It needs `jq` and
+  `sha256sum`. CI also runs actionlint on the workflows, at the version that
+  `ci.yml` gives. If you have actionlint, run it before a pull request that
+  changes a workflow.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
 
 Upstream releases the `modern-web-guidance` and `chrome-extensions` skills
 almost each week. The "Bump modern-web-guidance" workflow does not take each
-release. It bumps only when npm published the pinned version at least 28 days
-before. These 28 days do not count from the last bump. Each version is at
-least 14 days old when the workflow takes it (step 1). Thus, when upstream
-releases each week, the workflow opens a bump pull request each 14 days. The
-shortest time between two bumps of the weekly run is 7 days. This occurs when
-the first of the two bumps takes a version that is 21 days old or more, for
-example after a pause upstream.
+release. A run bumps only when npm published the pinned version 28 days or
+more before the run. These 28 days do not count from the last bump. The run
+takes the newest version that npm published at least 14 days before (step 1).
+
+Thus the time between two bumps is not 28 days. After a bump, the next bump
+is in the first run that is 28 days or more after the npm publish time of the
+version that the bump took. That version was 14 days old or more at the bump.
+When upstream releases each week, a bump pull request thus comes about each
+14 days. The time between two bumps can also be 7 days or 21 days, because
+the start time of a run is not exact. The schedule is Monday at 04:53 UTC,
+but GitHub often starts a scheduled run some hours late. Upstream usually
+publishes on a Monday at about 15:00 UTC, so a run can be before or after
+that time of the day. For a run before that time, the version from 14 days
+before is not yet 14 days old, and a pin from 28 days before is not yet 28
+days old.
 
 Do not let the pin get older than 60 days. The age counts from the date at
 the start of the `--skill-version` value in `SKILL.md`. The pinned CLI has
@@ -789,8 +797,9 @@ stops at the transform. Do these steps in this order:
    this commit alone. At this commit, `sync-upstream.mjs verify` fails for
    modern-web-guidance, because the pin still names the old release. That
    failure is correct.
-5. Run `bump-mwg.mjs` with `--version` and `--out`, as above. The clone is
-   not clean now, and the script does not need a clean clone.
+5. Run `bump-mwg.mjs` with `--version` and `--out`, as above. This clone is
+   not a new clone of `main`, because it has the commit of step 4. That is
+   correct here: the script needs the changed transform.
 6. Run the checks and commit with `message`, as above. All checks pass now.
    Push the branch and open the pull request with `title` and `body.md`. Add
    to the body what you changed in the transform and why.

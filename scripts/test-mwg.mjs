@@ -494,7 +494,9 @@ test("bump: with no --force, a pin less than 28 days old waits", () => {
 });
 
 // The 28 days count from the npm time of the pin, not from the last bump, and
-// a release can be 14 days old then. So two bumps can be 14 days apart.
+// a release can be 14 days old then. So two bumps can be 14 days apart. They
+// are 7 days apart when the second run starts 28 days or more after the npm
+// time of the version that the first bump took.
 test("bump: with no --force, a pin that is exactly 28 days old and a release that is exactly 14 days old give a bump", () => {
   const result = bump(["--check-only"], { pinned: ago(28), time: ago(14) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
