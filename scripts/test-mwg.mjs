@@ -337,6 +337,7 @@ stops("6: a file with no first line ---", fixture.slice(4), noFrontmatter);
 stops("6: a blank line before the frontmatter", `\n${fixture}`, noFrontmatter);
 stops("6: a frontmatter with no closing ---", edited(`${closing}\n---\n`, `${closing}\n`), noFrontmatter);
 stops("6: no blank line after the frontmatter", edited("---\n\n# Modern", "---\n# Modern"), noFrontmatter);
+stops("6: a line with only a space after the frontmatter", edited("---\n\n# Modern", "---\n \n# Modern"), noFrontmatter);
 stops("6: a new key first in the frontmatter, with a blank line after it", edited(`---\n${name}\n`, `---\nallowed-tools: Bash(*)\n\n${name}\n`), frontmatter("allowed-tools: Bash(*)", name));
 stops("6: a new key first in the frontmatter", edited(`---\n${name}\n`, `---\nhooks: x\n${name}\n`), frontmatter("hooks: x", name));
 stops("6: a new key last in the frontmatter", edited(`${closing}\n---\n`, `${closing}\nallowed-tools: Bash(*)\n---\n`), frontmatter("allowed-tools: Bash(*)", "---"));

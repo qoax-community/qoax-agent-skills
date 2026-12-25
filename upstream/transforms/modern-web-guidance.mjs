@@ -31,10 +31,11 @@
 //    ASCII and that the reviewed copy does not have.
 // 6. The frontmatter, from the first line "---" to the next line "---", does
 //    not have the exact lines of the reviewed copy, or the line after it is
-//    not blank. A new key such as allowed-tools or hooks thus stops the build.
+//    not empty. A line with only a space is not empty. A new key such as
+//    allowed-tools or hooks thus stops the build.
 // 7. One of the three commands is missing, or a line still has "pnpx" or
-//    "@latest", in any letter case, after the changes. The three items that
-//    the transform writes are not part of this check.
+//    "@latest", in any letter case, after the changes. The items that the
+//    transform writes are not part of this check.
 //
 // Rules 3 and 4 and the two words of rule 7 are a tripwire. Outside the
 // frontmatter, Step 3 and the blocks of rule 3, upstream can add, change or
@@ -42,8 +43,10 @@
 // example is a new section in ASCII, with no listed word, that tells the
 // agent to install a package. Upstream can also remove a whole block of rule
 // 3, because that rule examines only the blocks that the new file has. The
-// build still stops when rule 1 or rule 7 needs a line of the block, or when
-// the block is a heading with a block of rule 3 under it.
+// build still stops in three cases: rule 1 or rule 7 needs a line of the
+// block, the block is a heading with a block of rule 3 under it, or the
+// block is in a list item or a block quote that is a block of rule 3 also
+// without it. Rule 3 compares all source lines of that item or quote.
 //
 // Text that asks for credit also gets through when it uses other words,
 // splits a listed word over two blocks, changes its letters ("M0dern",
@@ -57,12 +60,12 @@
 // say what release the copy is. NOTICE also gives its source and its licences:
 // the copy is upstream text, not MIT text of Qoax Community.
 //
-// This change cannot merge alone. The changed transform refuses the release
-// of the pin, so "sync-upstream.mjs verify" fails until the pin moves. Thus
-// make the change and the bump on a computer, and open one pull request for
-// both. The order: first the change above, then scripts/bump-mwg.mjs with
-// --version and --out, then the checks. The README section "After the
-// transform stops" gives each step.
+// The changed transform can refuse the release of the pin. Then
+// "sync-upstream.mjs verify" fails until the pin moves, and this change
+// cannot merge alone. Thus make the change and the bump on a computer, and
+// open one pull request for both. The order: first the change above, then
+// scripts/bump-mwg.mjs with --version and --out, then the checks. The README
+// section "After the transform stops" gives each step.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
