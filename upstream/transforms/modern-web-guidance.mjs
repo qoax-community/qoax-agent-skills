@@ -40,12 +40,16 @@
 // frontmatter, Step 3 and the blocks of rule 3, upstream can add, change or
 // remove text, and the text gets through when no rule above catches it. An
 // example is a new section in ASCII, with no listed word, that tells the
-// agent to install a package. Text that asks for credit also gets through
-// when it uses other words, splits a listed word over two blocks, changes
-// its letters ("M0dern", "ModernzzWeb"), splits an escape with white space
-// or punctuation ("& #77;", "&\#77;" in code) or uses another encoding
-// (base64, rot13). The required control is a person who reads the whole
-// upstream SKILL.md diff.
+// agent to install a package. Upstream can also remove a whole block of rule
+// 3, because that rule examines only the blocks that the new file has. The
+// build still stops when rule 1 or rule 7 needs a line of the block, or when
+// the block is a heading with a block of rule 3 under it.
+//
+// Text that asks for credit also gets through when it uses other words,
+// splits a listed word over two blocks, changes its letters ("M0dern",
+// "ModernzzWeb"), splits an escape with white space or punctuation ("& #77;",
+// "&\#77;" in code) or uses another encoding (base64, rot13). The required
+// control is a person who reads the whole upstream SKILL.md diff.
 //
 // After a stop: read that diff, change the exact lines here when they changed,
 // and put the new upstream SKILL.md in the place of the reviewed copy. Then
