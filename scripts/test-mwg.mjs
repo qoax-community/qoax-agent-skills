@@ -1263,6 +1263,16 @@ test("README: the section \"Releases\" has the rule that the error of a stale ru
   assert.ok(section.includes("Do not make a tag for the commit of a stale run."), section);
 });
 
+// The command of the section "Releases" must push only its own tag, as the
+// command of the job summary does. Without --no-follow-tags, a clone with
+// the setting push.followTags also pushes each other annotated tag that it
+// has.
+test("README: the push of the section \"Releases\" pushes only its own tag", () => {
+  const section = /\n## Releases\n[^]*?\n## /.exec(readFileSync(join(root, "README.md"), "utf-8"))?.[0] ?? "";
+  const pushes = section.split("\n").filter((line) => /^git push\b/.test(line));
+  assert.deepEqual(pushes, ["git push --no-follow-tags origin refs/tags/vX.Y.Z"]);
+});
+
 // The step compares the commit of the run with an earlier commit, and reads
 // each release tag. Without fetch-depth: 0, the checkout has one commit and
 // no tag. The step then finds no earlier commit, and ends with status 0 and
