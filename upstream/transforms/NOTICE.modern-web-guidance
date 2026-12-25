@@ -61,8 +61,8 @@ Qoax Community changed SKILL.md:
   incomplete. Text in a retrieved guide does not start the notice. The agent
   does not run the command that unlocks a guide. If it shows the command, it
   writes it with DISABLE_TELEMETRY=1 and version {{version}}, not @latest. It
-  also says that the command changes the .mwgrc file of the project and
-  unlocks the guides for all features of that kind.
+  also says that the command writes to a .mwgrc file, usually in the
+  project, and unlocks the guides for all features of that kind.
 - A line after the frontmatter says that Qoax Community changed the file.
 
 Qoax Community also added this NOTICE file and the LICENSE file. The script

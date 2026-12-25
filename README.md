@@ -101,8 +101,12 @@ Local changes to third-party skills:
   The user decides whether to unlock a guide. The agent does not run the
   unlock command. If it shows the command, it writes it with
   `DISABLE_TELEMETRY=1` and the pinned version, not `@latest`. It also says
-  that the command changes the `.mwgrc` file of the project and unlocks the
-  guides for all features of that kind.
+  that the command writes to a `.mwgrc` file, usually in the project, and
+  unlocks the guides for all features of that kind. The CLI goes from the
+  current folder up to the first folder that has a `.mwgrc` file or a
+  `.git` entry, and takes the `.mwgrc` path of that folder. With no such
+  folder, it takes `~/.mwgrc` when that file is there, and else the
+  `.mwgrc` path of the current folder.
 - `modern-web-guidance`: the transform stops the build when upstream changes
   a line that it replaces, any line of the frontmatter or any line of Step 3.
   It also stops on HTML, on an escape such as `&#77;`, and on text that names
