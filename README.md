@@ -681,10 +681,12 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   4. Run `node scripts/sync-upstream.mjs verify`. It builds each skill again
      at its pinned commit and compares it with `plugins/`.
 - Before a pull request, run `node scripts/check-repo.mjs`,
-  `sh scripts/self-test.sh`, `bash scripts/test-update-pr.sh` and
-  `node --test scripts/test-mwg.mjs`, after the `npm ci` above. The
-  self-test installs every skill with the skills CLI and compares the
-  hashes. The update test runs the bot on a scratch repository with a fake
+  `node --test scripts/test-check-repo.mjs`, `sh scripts/self-test.sh`,
+  `bash scripts/test-update-pr.sh` and `node --test scripts/test-mwg.mjs`,
+  after the `npm ci` above. `test-check-repo.mjs` changes a scratch copy of
+  the skills and makes sure that `check-repo.mjs` then fails. It holds the
+  rules for the user-invoked-only skills. The self-test installs every
+  skill with the skills CLI and compares the hashes. The update test runs the bot on a scratch repository with a fake
   `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
   modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
   in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
