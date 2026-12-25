@@ -72,8 +72,9 @@ Local changes to third-party skills:
   `sha512-OudeK9K1TMmHc9v7eEwX7oULGeEzwQXry2JKNeLdqcLuWrqHCx5zyt+vTFX35PPBXsN4ym/45JQ+HWgdFiWSPA==`.
   The skill does not pin this value. Compare it with `npm view` at each
   update.
-- `modern-web-guidance`: the agent always uses `npx`, not `pnpx`. It does not
-  run the CLI commands `install`, `update`, `uninstall`, `set-baseline`,
+- `modern-web-guidance`: the agent always uses `npx`, not `pnpx`, and the
+  heading "Using npx / pnpx" is "Using npx". The agent does not run the CLI
+  commands `install`, `update`, `uninstall`, `set-baseline`,
   `set-allow-origin-trials` and `set-allow-volatile-features`. These commands
   install skills without a pin, or write `.mwgrc` into the repository.
 - `modern-web-guidance`: the transform replaces the "Attribution" item of

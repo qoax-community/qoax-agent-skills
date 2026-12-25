@@ -4,13 +4,13 @@
 // chrome-extensions: adds NOTICE from the template.
 // modern-web-guidance: adds NOTICE, a note after the frontmatter and a
 // "Version (local change)" item, pins the three CLI commands to the release in
-// upstream/sources.json (for example "v1.0.4") with telemetry off, and replaces
-// three list items (`items` below). Attribution, which asks the agent to
-// credit the tool, becomes a Reply item that tells it not to. The Reply item
-// keeps one notice: the CLI gates some guides (origin trials, features in
-// only one browser engine) and tells the agent to say so when it writes that
-// code without the guide. That notice tells the user about a risk. It is not
-// credit.
+// upstream/sources.json (for example "v1.0.4") with telemetry off, changes the
+// heading "## Using npx / pnpx" to "## Using npx", and replaces three list
+// items (`items` below). Attribution, which asks the agent to credit the tool,
+// becomes a Reply item that tells it not to. The Reply item keeps one notice:
+// the CLI gates some guides (origin trials, features in only one browser
+// engine) and tells the agent to say so when it writes that code without the
+// guide. That notice tells the user about a risk. It is not credit.
 //
 // The transform compares SKILL.md with the copy of the release that a person
 // reviewed (`reviewed` below), as the pinned CommonMark parser reads both.

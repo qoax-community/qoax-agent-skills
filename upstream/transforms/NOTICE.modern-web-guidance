@@ -45,6 +45,7 @@ Qoax Community changed SKILL.md:
   of "npx --offline".
 - Qoax Community removed the advice to prefer pnpx. The allowlist example
   shows the full command with DISABLE_TELEMETRY=1.
+- The heading "## Using npx / pnpx" is now "## Using npx".
 - A "Version (local change)" item tells the agent to use version {{version}}, also
   where a guide shows @latest. The item also tells the agent to keep
   telemetry off. It forbids the CLI commands that install, update or remove

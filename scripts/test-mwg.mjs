@@ -128,6 +128,7 @@ test("transform: NOTICE names the commit, the release and the version", () => {
   transform({ name: "modern-web-guidance", src, out });
   const notice = readFileSync(join(out, "NOTICE"), "utf-8");
   assert.ok(notice.includes(`modern-web-guidance@${copy.release.slice(1)}`));
+  assert.ok(notice.includes('The heading "## Using npx / pnpx" is now "## Using npx".'));
   assert.doesNotMatch(notice, /\{\{/);
 });
 
