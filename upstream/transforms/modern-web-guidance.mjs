@@ -115,6 +115,11 @@ const escapeLike = /&#[0-9x]|\\[ux][0-9a-f{]|%[0-9a-f]{2}|&[a-z][a-z0-9]*;?/i;
 const notAscii = /[^\t\n\x20-\x7e]/u;
 const codePoint = (char) => `U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
 
+// Upstream text of more than one line, as JSON text on one line. The message
+// goes into the log of a workflow step. There, a line that starts with "::"
+// is a command for the GitHub runner, also after white space.
+const quoted = (text) => JSON.stringify(text);
+
 function fail(message) {
   throw new Error(`modern-web-guidance transform: ${message}. A person must read the upstream SKILL.md diff, then change upstream/transforms/modern-web-guidance.mjs.`);
 }
@@ -187,7 +192,7 @@ function frontmatter(file) {
 // The source lines of Step 3.
 function step3(file) {
   const headings = file.nodes.filter((node) => node.type === "heading" && /step\s*3/i.test(shown(node)));
-  if (headings.length !== 1) fail(`expected one "Step 3" heading, found: ${headings.map((node) => `"${file.source(node)}"`).join(", ") || "none"}`);
+  if (headings.length !== 1) fail(`expected one "Step 3" heading, found: ${headings.map((node) => quoted(file.source(node))).join(", ") || "none"}`);
   let next = headings[0].next;
   while (next && !(next.type === "heading" && next.level <= 3)) next = next.next;
   return file.lines.slice(file.first(headings[0]), next ? file.first(next) : undefined);
@@ -234,7 +239,7 @@ function check(raw, copy) {
   });
   if (file.definitions.length) fail(`SKILL.md has a link reference definition ("${file.definitions[0]}")`);
   const html = file.nodes.find((node) => node.type.startsWith("html_"));
-  if (html) fail(`SKILL.md has HTML at line ${file.first(html) + 1}: "${html.literal.trim()}"`);
+  if (html) fail(`SKILL.md has HTML at line ${file.first(html) + 1}: ${quoted(html.literal.trim())}`);
 
   const front = frontmatter(file);
   if (!front.length || file.lines[front.length] !== "") fail("SKILL.md does not start with frontmatter and a blank line after it");
@@ -252,11 +257,11 @@ function check(raw, copy) {
   let after = 0;
   for (const { why, under, source, key } of flagged(blocks)) {
     after = known.indexOf(key, after) + 1;
-    if (!after) fail(`a block under "${under}" ${why}, and it is not a block of the reviewed copy at this place: "${source}"`);
+    if (!after) fail(`a block under ${quoted(under)} ${why}, and it is not a block of the reviewed copy at this place: ${quoted(source)}`);
   }
   for (const { text, source } of blocks) {
     const escape = text.match(escapeLike)?.[0];
-    if (escape) fail(`a text has an escape-like sequence ("${escape}") as the parser shows it: "${source}"`);
+    if (escape) fail(`a text has an escape-like sequence ("${escape}") as the parser shows it: ${quoted(source)}`);
   }
   return { ...file, at, end: front.length - 1 };
 }

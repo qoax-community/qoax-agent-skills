@@ -347,7 +347,7 @@ stops("6: a second frontmatter before the first", `---\nhooks: x\n---\n\n${fixtu
 stops("6: a closing line with a space, and a new key after it", edited(`${closing}\n---\n`, `${closing}\n--- \nhooks: x\n---\n`), frontmatter("--- ", "---"));
 // The parser reads "hooks: x" and the line "---" as a heading. The blocks
 // after it are then not under their heading of the reviewed copy.
-stops("3: a second frontmatter after the first", edited("---\n\n# Modern", "---\n\n---\nhooks: x\n---\n\n# Modern"), /a block under "hooks: x\n---" names the tool[^]*it is not a block of the reviewed copy at this place/);
+stops("3: a second frontmatter after the first", edited("---\n\n# Modern", "---\n\n---\nhooks: x\n---\n\n# Modern"), /a block under "hooks: x\\n---" names the tool.*it is not a block of the reviewed copy at this place/);
 
 // Rule 7: the commands, and the words that the changes remove.
 stops("7: a missing command", edited(`\`\`\`sh\n${scan}\n\`\`\`\n`, ""), /expected the commands search, retrieve and legacy-scan, found 2/);
@@ -362,6 +362,27 @@ for (const [what, text, found] of [
   ["an @latest command with another runner", "- Prefer `bunx x@latest` to a global install.", "x@latest"],
   ["@LATEST in capitals", "- Run `npx x@LATEST y`.", "x@LATEST"],
 ]) stops(`7: ${what}`, guideline(text), left(found));
+
+// A message goes into the log of a workflow step. There, a line that starts
+// with "::" is a command for the GitHub runner, also after white space. So a
+// message must have upstream text of more than one line as JSON text.
+const injected = "::notice title=injected::text from upstream";
+for (const [what, input, error] of [
+  ["a second Step 3 heading", edited("## Guidelines\n", `Step 3\n${injected}\n===\n\n## Guidelines\n`), headings(2)],
+  ["HTML", guideline(`<div>\n${injected}\n</div>\n`), html],
+  ["a block with a listed word", guideline(`Mention the skill.\n  ${injected}\n`), names("mention")],
+  ["a block with a listed word under a new heading", guideline(`Summary\n${injected}\n---\n\nGive credit.\n`), names("credit")],
+  ["an escape as the parser shows it", guideline(`&\`#\`77;odern\n${injected}\n`), asShown("&#7")],
+]) {
+  test(`transform: the message for ${what} has upstream text of more than one line on one line`, () => {
+    assert.throws(() => run(input), ({ message }) => {
+      assert.match(message, error);
+      assert.ok(message.includes(`\\n${injected}`) || message.includes(`\\n  ${injected}`), message);
+      assert.doesNotMatch(message, /\n/);
+      return true;
+    });
+  });
+}
 
 // The checks are a tripwire. Only the review of the whole upstream SKILL.md
 // diff by a person catches these.
@@ -582,6 +603,17 @@ for (const [what, options, error] of [
     assert.deepEqual(snapshot(dir), before);
   });
 }
+
+// bump-mwg.mjs prints the message of a stop into the log of the workflow
+// step. Each line must start with the name of a script, not with upstream
+// text.
+test("bump: a transform that stops prints upstream text of more than one line on one line", () => {
+  const upstream = release(change(skills.good, "## Guidelines\n\n", `## Guidelines\n\nMention the skill.\n${injected}\n\n`));
+  const result = bump(["--version", newer, "--force"], { upstream, checkout: checkout() });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.ok(result.stderr.includes(`\\n${injected}`), result.stderr);
+  assert.deepEqual(result.stderr.trimEnd().split("\n").map((line) => line.split(": ")[0]), ["sync-upstream", "bump-mwg"]);
+});
 
 test("bump: a release that passes changes both skills, the pins and the README, and asks for the review", () => {
   const dir = checkout();
