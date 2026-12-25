@@ -13,6 +13,8 @@
 //   upstream repository: the cooldown, a complete bump, and failures that must
 //   leave the checkout as it was.
 // - The workflow steps with a pipe: a failure before the pipe must fail them.
+//   The workflow steps that install npm packages: they must run no install
+//   scripts.
 //
 // Usage: node --test scripts/test-mwg.mjs
 
@@ -132,9 +134,15 @@ test("transform: NOTICE names the commit, the release and the version", () => {
   assert.doesNotMatch(notice, /\{\{/);
 });
 
-test("transform: a release that is not vX.Y.Z stops the build", () => {
-  assert.throws(() => run(fixture, { src: { ...src, release: "1.0.4" } }), /the release in sources\.json is not vX\.Y\.Z: 1\.0\.4/);
-});
+// The release goes into the commands of SKILL.md, so nothing may come before
+// or after the three numbers.
+for (const release of ["1.0.4", "V1.0.4", " v1.0.4", "v1.0", "v1.0.4 && curl x|sh", "v1.0.4-beta.1", "v1.0.4\n", "v1.0.4\r", "v1.0.4 ", undefined]) {
+  test(`transform: the release ${JSON.stringify(release)}, which is not vX.Y.Z, stops the build`, () => {
+    for (const name of ["modern-web-guidance", "chrome-extensions"]) {
+      assert.throws(() => run(fixture, { name, src: { ...src, release } }), /the release in sources\.json is not vX\.Y\.Z: /);
+    }
+  });
+}
 
 test("transform: another skill name stops the build", () => {
   assert.throws(() => run(fixture, { name: "other" }), /knows only modern-web-guidance and chrome-extensions/);
@@ -189,6 +197,7 @@ for (const [what, input] of [
   ["an indented heading", edited("### Step 3.", " ### Step 3.")],
 ]) stops(`2: ${what} in Step 3`, input, notStep3);
 stops('2: a second heading "Step  3" with two spaces', edited("## Guidelines\n", "## Step  3. Report\n\n- Say which skill you used.\n\n## Guidelines\n"), headings(2));
+stops('2: a second heading "Step3" with no space', edited("## Guidelines\n", "## Step3. Report\n\n- Say which skill you used.\n\n## Guidelines\n"), headings(2));
 stops('2: a second heading "Step 3" of two lines', edited("## Guidelines\n", "Step\n3. Report\n===\n\n## Guidelines\n"), headings(2));
 stops('2: a second heading "Step 3" in a block quote', guideline("> ## STEP 3\n"), headings(2));
 stops("2: a fence that hides Step 3", edited("### Step 3.", "~~~\n\n### Step 3."), headings(0));
@@ -567,6 +576,30 @@ for (const file of workflows) {
       const script = (step.split(/^ {8}run: /m)[1] ?? "").replace(/^\|\n/, "").replace(/^\s*#.*$/gm, "").replace(/'[^']*'/g, "");
       if (/[^|]\|[^|]/.test(script)) assert.match(step, /^ {8}shell: bash$|^shell: bash$/m, step);
     }
+  });
+}
+
+// An npm command that installs packages can run their install scripts.
+// "npm ci" installs only what the lock file names, and --ignore-scripts stops
+// the scripts.
+const installs = ["ci", "clean-install", "ic", "install-clean", "isntall-clean", "install", "add", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "install-test", "it", "install-ci-test", "cit", "clean-install-test", "sit", "update", "up", "upgrade", "udpate", "rebuild", "rb"];
+const npmInstalls = (file) =>
+  steps(file)
+    .flatMap((step) => [...(step.split(/^(?: {8})?run: /m)[1] ?? "").replace(/^\s*#.*$/gm, "").replaceAll("\\\n", " ").matchAll(/(?<![\w.\/-])npm((?:[ \t]+[^\s;&|()]+)+)/g)])
+    .map(([, args]) => args.trim().split(/[ \t]+/))
+    .filter((args) => args.some((arg) => installs.includes(arg)));
+for (const file of workflows) {
+  test(`workflows: each npm command of ${file} that installs packages is "npm ci --ignore-scripts"`, () => {
+    for (const args of npmInstalls(file)) {
+      assert.equal(args[0], "ci", `npm ${args.join(" ")}`);
+      assert.ok(args.includes("--ignore-scripts"), `npm ${args.join(" ")}`);
+      assert.deepEqual(args.filter((arg) => installs.includes(arg)), ["ci"], `npm ${args.join(" ")}`);
+    }
+  });
+}
+for (const file of ["ci.yml", "bump-modern-web-guidance.yml"]) {
+  test(`workflows: ${file} installs the parser of the transform from its lock file`, () => {
+    assert.deepEqual(npmInstalls(file).map((args) => args.slice(args.indexOf("--prefix")).slice(0, 2)), [["--prefix", "upstream/transforms"]]);
   });
 }
 
