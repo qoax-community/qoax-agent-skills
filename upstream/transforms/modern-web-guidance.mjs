@@ -28,15 +28,21 @@
 // 5. The file has HTML or a link reference definition (the parser does not
 //    show them as text), or a control character or a character that is not
 //    ASCII and that the reviewed copy does not have.
-// 6. The frontmatter or one of the three commands is missing, or "pnpx" or an
-//    "@latest" command is left after the changes.
+// 6. The frontmatter, from the first line "---" to the next line "---", does
+//    not have the exact lines of the reviewed copy, or the line after it is
+//    not blank. A new key such as allowed-tools or hooks thus stops the build.
+// 7. One of the three commands is missing, or a line still has "pnpx" or
+//    "@latest", in any letter case, after the changes. The three items that
+//    the transform writes are not part of this check.
 //
-// Rules 3 and 4 are a tripwire. Outside Step 3 and the blocks of rule 3, new
-// text gets through when it has no listed word, splits one over two blocks,
-// changes its letters ("M0dern", "ModernzzWeb"), splits an escape with white
-// space or punctuation ("& #77;", "&\#77;" in code) or uses another encoding
-// (base64, rot13). The required control is a person who reads the whole
-// upstream SKILL.md diff.
+// Rules 3 and 4 and the two words of rule 7 are a tripwire. Outside the
+// frontmatter, Step 3 and the blocks of rule 3, upstream can add, change or
+// remove text, for example a new section that tells the agent to install a
+// package. Such text gets through when it has no listed word, splits one over
+// two blocks, changes its letters ("M0dern", "ModernzzWeb"), splits an escape
+// with white space or punctuation ("& #77;", "&\#77;" in code) or uses
+// another encoding (base64, rot13). The required control is a person who
+// reads the whole upstream SKILL.md diff.
 //
 // After a stop: read that diff, change the exact lines here when they changed,
 // put the new upstream SKILL.md in the place of the reviewed copy, and change
@@ -146,6 +152,19 @@ function read(raw) {
   return { lines, nodes: all(doc), tops, first, source, definitions: Object.keys(parser.refmap) };
 }
 
+// Stops when two lists of source lines are not the same. `what` says which.
+function same(what, have, want) {
+  const differs = [...have, null].findIndex((line, i) => line !== (want[i] ?? null));
+  if (differs >= 0) fail(`${what} of the reviewed copy. First difference: "${have[differs] ?? "(end)"}", the reviewed copy has "${want[differs] ?? "(end)"}"`);
+}
+
+// The source lines of the frontmatter, from the first line "---" to the next
+// line "---", or no lines when one of the two is missing. A harness reads the
+// keys before the agent reads the text.
+function frontmatter(file) {
+  return file.lines[0] === "---" ? file.lines.slice(0, file.lines.indexOf("---", 1) + 1) : [];
+}
+
 // The source lines of Step 3.
 function step3(file) {
   const headings = file.nodes.filter((node) => node.type === "heading" && /step\s*3/i.test(shown(node)));
@@ -183,7 +202,8 @@ function* flagged(blocks) {
   }
 }
 
-// Checks rules 1 to 5. Gives the file and the index of the line of each item.
+// Checks rules 1 to 6. Gives the file, the index of the line of each item and
+// the index of the last line of the frontmatter.
 function check(raw, copy) {
   const odd = [...raw].find((char) => notAscii.test(char) && !copy.includes(char));
   if (odd) fail(`SKILL.md has a control character or a character that the reviewed copy does not have (${codePoint(odd)}) at line ${raw.slice(0, raw.indexOf(odd)).split("\n").length}`);
@@ -197,9 +217,10 @@ function check(raw, copy) {
   const html = file.nodes.find((node) => node.type.startsWith("html_"));
   if (html) fail(`SKILL.md has HTML at line ${file.first(html) + 1}: "${html.literal.trim()}"`);
 
-  const [have3, want3] = [step3(file), step3(want)];
-  const differs = [...have3, null].findIndex((line, i) => line !== (want3[i] ?? null));
-  if (differs >= 0) fail(`Step 3 is not the Step 3 of the reviewed copy. First difference: "${have3[differs] ?? "(end)"}", the reviewed copy has "${want3[differs] ?? "(end)"}"`);
+  const front = frontmatter(file);
+  if (!front.length || file.lines[front.length] !== "") fail("SKILL.md does not start with frontmatter and a blank line after it");
+  same("the frontmatter is not the frontmatter", front, frontmatter(want));
+  same("Step 3 is not the Step 3", step3(file), step3(want));
 
   const at = items.map(({ under, line }) => {
     const item = file.tops.filter((top) => top.under === under).flatMap(({ node }) => children(node)).find((node) => file.source(node) === line);
@@ -218,13 +239,13 @@ function check(raw, copy) {
     const escape = text.match(escapeLike)?.[0];
     if (escape) fail(`a text has an escape-like sequence ("${escape}") as the parser shows it: "${source}"`);
   }
-  return { ...file, at };
+  return { ...file, at, end: front.length - 1 };
 }
 
 function skill(src, out) {
   const version = src.release.slice(1);
   const path = join(out, "SKILL.md");
-  const { lines, tops, first, source, at } = check(readFileSync(path, "utf-8"), readFileSync(reviewed, "utf-8"));
+  const { lines, tops, first, source, at, end } = check(readFileSync(path, "utf-8"), readFileSync(reviewed, "utf-8"));
 
   items.forEach(({ by }, i) => {
     lines[at[i]] = by(version);
@@ -235,14 +256,13 @@ function skill(src, out) {
   if (commands.length !== 3) fail(`expected the commands search, retrieve and legacy-scan, found ${commands.length}`);
   for (const i of commands) lines[i] = lines[i].replace(command, pinned(version));
 
-  const end = lines.indexOf("---", 1);
-  if (lines[0] !== "---" || lines[end + 1] !== "") fail("SKILL.md does not start with frontmatter and a blank line after it");
   lines[end + 1] = `\n${note}\n`;
 
-  const text = lines.join("\n");
-  const left = text.match(/pnpx|\S*@latest /)?.[0];
-  if (left) fail(`SKILL.md still has "${left}" after the changes`);
-  writeFileSync(path, text);
+  lines.forEach((line, i) => {
+    const left = at.includes(i) ? null : line.match(/pnpx|\S*@latest/i)?.[0];
+    if (left) fail(`SKILL.md still has "${left}" after the changes, in this line: "${line}"`);
+  });
+  writeFileSync(path, lines.join("\n"));
 }
 
 export default function transform({ name, src, out }) {

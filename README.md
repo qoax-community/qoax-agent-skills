@@ -94,20 +94,20 @@ Local changes to third-party skills:
   run the unlock command. If it shows the command, it uses the pinned
   version, not `@latest`.
 - `modern-web-guidance`: the transform stops the build when upstream changes
-  a line that it replaces or any line of Step 3. It also stops on HTML, on an
-  escape such as `&#77;`, and on text that names the tool or has a word such
-  as "credit" or "mention", when a person did not review that exact text. The
-  header of `upstream/transforms/modern-web-guidance.mjs` gives the full
-  rules.
+  a line that it replaces, any line of the frontmatter or any line of Step 3.
+  It also stops on HTML, on an escape such as `&#77;`, and on text that names
+  the tool or has a word such as "credit" or "mention", when a person did not
+  review that exact text. The header of
+  `upstream/transforms/modern-web-guidance.mjs` gives the full rules.
 
-  These checks are a tripwire. Outside Step 3, new text can still ask for
-  credit and get through: wording without a listed word, a word split over
-  two blocks or with changed letters (`M0dern`), an escape split by white
-  space or punctuation (`& #77;`, `&\#77;` in a code span), or an encoding
-  such as base64. The required control is a person who reads the whole
-  upstream `SKILL.md` diff before each update merges. The diff of the copy in
-  this repository is not enough, because it cannot show upstream text that
-  the transform replaces.
+  These checks are a tripwire. Outside the frontmatter and Step 3, new text
+  can still ask for credit and get through: wording without a listed word, a
+  word split over two blocks or with changed letters (`M0dern`), an escape
+  split by white space or punctuation (`& #77;`, `&\#77;` in a code span), or
+  an encoding such as base64. The required control is a person who reads the
+  whole upstream `SKILL.md` diff before each update merges. The diff of the
+  copy in this repository is not enough, because it cannot show upstream text
+  that the transform replaces.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.

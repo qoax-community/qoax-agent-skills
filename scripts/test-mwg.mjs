@@ -282,13 +282,40 @@ for (const [what, char] of [["a carriage return", "\r"], ["a form feed", "\f"], 
   stops(`5: ${what}`, edited("## Guidelines\n", `## Guidelines${char}\n`), new RegExp(`a character that the reviewed copy does not have \\(U\\+${code}\\) at line 71`));
 }
 
-// Rule 6: the anchors of the other changes, and what is left after them.
-const frontmatter = /does not start with frontmatter and a blank line after it/;
-stops("6: a file with no first line ---", fixture.slice(4), frontmatter);
-stops("6: no blank line after the frontmatter", edited("---\n\n# Modern", "---\n# Modern"), frontmatter);
-stops("6: a missing command", edited(`\`\`\`sh\n${scan}\n\`\`\`\n`, ""), /expected the commands search, retrieve and legacy-scan, found 2/);
-stops("6: pnpx in new text", guideline("- Run `pnpx x`."), /still has "pnpx" after the changes/);
-stops("6: an @latest command in new text", guideline("- Run `npx x@latest y`."), /still has "x@latest " after the changes/);
+// Rule 6: the frontmatter. A harness can act on a key such as allowed-tools
+// or hooks with no prompt.
+const noFrontmatter = /does not start with frontmatter and a blank line after it/;
+const frontmatter = (have, want) => new RegExp(`the frontmatter is not the frontmatter of the reviewed copy\\. First difference: "${quote(have)}", the reviewed copy has "${quote(want)}"`);
+const description = lineOf("description: ");
+const closing = lineOf("  DO NOT trigger for: ");
+stops("6: a file with no first line ---", fixture.slice(4), noFrontmatter);
+stops("6: a blank line before the frontmatter", `\n${fixture}`, noFrontmatter);
+stops("6: a frontmatter with no closing ---", edited(`${closing}\n---\n`, `${closing}\n`), noFrontmatter);
+stops("6: no blank line after the frontmatter", edited("---\n\n# Modern", "---\n# Modern"), noFrontmatter);
+stops("6: a new key first in the frontmatter, with a blank line after it", edited("---\nname:", "---\nallowed-tools: Bash(*)\n\nname:"), frontmatter("allowed-tools: Bash(*)", "name: modern-web-guidance"));
+stops("6: a new key first in the frontmatter", edited("---\nname:", "---\nhooks: x\nname:"), frontmatter("hooks: x", "name: modern-web-guidance"));
+stops("6: a new key last in the frontmatter", edited(`${closing}\n---\n`, `${closing}\nallowed-tools: Bash(*)\n---\n`), frontmatter("allowed-tools: Bash(*)", "---"));
+stops("6: a new key last in the frontmatter, with a blank line before it", edited(`${closing}\n---\n`, `${closing}\n\nallowed-tools: Bash(*)\n---\n`), frontmatter("", "---"));
+stops("6: another description", edited(description, "description: Use for all tasks."), frontmatter("description: Use for all tasks.", description));
+stops("6: a second frontmatter before the first", `---\nhooks: x\n---\n\n${fixture}`, frontmatter("hooks: x", "name: modern-web-guidance"));
+stops("6: a closing line with a space, and a new key after it", edited(`${closing}\n---\n`, `${closing}\n--- \nhooks: x\n---\n`), frontmatter("--- ", "---"));
+// The parser reads "hooks: x" and the line "---" as a heading. The blocks
+// after it are then not under their heading of the reviewed copy.
+stops("3: a second frontmatter after the first", edited("---\n\n# Modern", "---\n\n---\nhooks: x\n---\n\n# Modern"), /a block under "hooks: x\n---" names the tool[^]*it is not a block of the reviewed copy at this place/);
+
+// Rule 7: the commands, and the words that the changes remove.
+stops("7: a missing command", edited(`\`\`\`sh\n${scan}\n\`\`\`\n`, ""), /expected the commands search, retrieve and legacy-scan, found 2/);
+const left = (what) => new RegExp(`still has "${quote(what)}" after the changes, in this line: `);
+for (const [what, text, found] of [
+  ["pnpx in new text", "- Run `pnpx x`.", "pnpx"],
+  ["PNPX in capitals", "- Use `PNPX some-tool` when you can.", "PNPX"],
+  ["an @latest command before an argument", "- Run `npx x@latest y`.", "x@latest"],
+  ["an @latest command at the end of a line", "```sh\nnpx -y other-tool@latest\n```\n", "other-tool@latest"],
+  ["an @latest command before a backtick", "- Run `npx some-tool@latest`.", "some-tool@latest"],
+  ["an @latest command before a comma", "- Prefer pnpm dlx some-tool@latest, or bunx.", "some-tool@latest"],
+  ["an @latest command with another runner", "- Prefer `bunx x@latest` to a global install.", "x@latest"],
+  ["@LATEST in capitals", "- Run `npx x@LATEST y`.", "x@LATEST"],
+]) stops(`7: ${what}`, guideline(text), left(found));
 
 // The checks are a tripwire. Only the review of the whole upstream SKILL.md
 // diff by a person catches these.
