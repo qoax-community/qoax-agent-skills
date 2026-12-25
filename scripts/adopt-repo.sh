@@ -2,7 +2,7 @@
 # Add the organisation's skills to a repository: the steps of the README
 # section "Add the skills to a repository", in one command.
 #
-# - The skills: the five base skills and the nine pull request skills. With
+# - The skills: the five base skills and the ten pull request skills. With
 #   --web, also modern-web-guidance. With --extension, also chrome-extensions.
 #   The skills CLI comes from scripts/skills-cli/package-lock.json and runs
 #   with a scratch home, as in update-skills.sh.
@@ -57,7 +57,7 @@ die() {
 note() { echo "NOTE: $*"; }
 
 base="asd-ste100 github-templates grill-me grilling writing-code-comments"
-pr="babysit-pr council file-pr full-send full-stop leaving-pr-comments modernize sol-loop takeover"
+pr="babysit-pr catch-up council file-pr full-send full-stop leaving-pr-comments modernize sol-loop takeover"
 all="$base $pr"
 [ "$web" = false ] || all="$all modern-web-guidance"
 [ "$extension" = false ] || all="$all chrome-extensions"
@@ -329,9 +329,10 @@ EOF
   fi
   cat >>AGENTS.md <<'EOF'
 
-Eight pull request skills start only when a person names them: `babysit-pr`,
-`council`, `file-pr`, `full-send`, `full-stop`, `modernize`, `sol-loop` and
-`takeover`. In Claude Code, type `/file-pr`. In Codex, type `$file-pr`.
+Nine pull request skills start only when a person names them: `babysit-pr`,
+`catch-up`, `council`, `file-pr`, `full-send`, `full-stop`, `modernize`,
+`sol-loop` and `takeover`. In Claude Code, type `/file-pr`. In Codex, type
+`$file-pr`.
 
 To update the skills, change them in qoax-agent-skills first. Then run this
 command in the root of this repository, on a computer that has a `~/.claude`

@@ -17,6 +17,7 @@ this repository.
 | `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `1b7c50e` | MIT, Theo Browne |
+| `catch-up` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/catch-up` | `1b7c50e` | MIT, Theo Browne |
 | `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `1b7c50e` | MIT, Theo Browne |
 | `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `1b7c50e` | MIT, Theo Browne |
 | `full-send` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-send` | `1b7c50e` | MIT, Theo Browne |
@@ -138,12 +139,30 @@ Local changes to third-party skills:
   approving review and drops approvals older than the latest push. It never
   approves a pull request itself. It does not merge past an automated review
   that asks for a human review. It keeps an ask-first rule for computer use
-  and browser automation. `full-send`, `babysit-pr` and `modernize` do not
-  push to the default branch.
+  and browser automation. `full-send`, `babysit-pr`, `catch-up` and
+  `modernize` do not push to the default branch.
 - `babysit-pr`: when the user only asked to watch the pull request, it asks
   before it pushes or posts. `scripts/pr-wait` also runs on Windows. With
   `--until green`, it ends on a pull request that has no CI checks, and it
   exits 1 when workflows wait for a maintainer's approval.
+- `catch-up`: upstream starts it on the words "catch up" or "catch me up".
+  Here, a person starts it by name, and the plain words give no permission.
+  These limits are local:
+  - It does not merge.
+  - It closes without a question only what the thread opened. A pull request
+    or an issue that the user named is not the thread's own for that reason.
+  - It does not close what another person opened, also when the user named
+    it. It asks before it pushes to the branch of such a pull request.
+  - In each other case, and when it cannot tell, it asks before it closes or
+    pushes. When the user refuses such a close, the thread stays unsettled
+    and the skill reports what is open.
+  - It asks before it posts the comment on a teammate's pull request.
+  - It does not delete the head branch of a pull request in any step, also
+    not when it closes the pull request.
+  - It does not push with `--force`, with `-f` or with a `+` before the
+    refspec. After a rebase, it pushes only with `--force-with-lease`.
+  - The reason that it gives for a close is a GitHub comment, so
+    `leaving-pr-comments` applies to it.
 - Qoax rules: in a pull request whose base repository is owned by
   `qoax-community`, and in comments there, these changes apply. In other
   repositories, the upstream text applies. Each such change starts with
@@ -169,7 +188,7 @@ sh ../qoax-agent-skills/scripts/adopt-repo.sh --web      # also modern-web-guida
 sh ../qoax-agent-skills/scripts/adopt-repo.sh --extension  # also chrome-extensions
 ```
 
-The script adds the five base skills and the nine pull request skills, the
+The script adds the five base skills and the ten pull request skills, the
 `.gitattributes` line, the workflow pinned to the latest release,
 `templates/claude-settings.json` and a section "Agent skills" in
 `AGENTS.md`. It adds `!` lines for the new skills to a `.gitignore` that
@@ -313,25 +332,26 @@ Then do these steps, in addition to the steps above:
 
 ### Pull request skills
 
-Nine skills from `t3dotgg/tstack` are for pull request work. Some skills use
-others, so add all nine together:
+Ten skills from `t3dotgg/tstack` are for pull request work. Some skills use
+others, so add all ten together:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.7.3 add qoax-community/qoax-agent-skills \
-  --skill babysit-pr council file-pr full-send full-stop leaving-pr-comments \
-  modernize sol-loop takeover -a claude-code codex gemini-cli -y
+  --skill babysit-pr catch-up council file-pr full-send full-stop \
+  leaving-pr-comments modernize sol-loop takeover \
+  -a claude-code codex gemini-cli -y
 ```
 
 Then merge `templates/claude-settings.json` into the repository's
-`.claude/settings.json` and commit it. Its `skillOverrides` make eight of the
+`.claude/settings.json` and commit it. Its `skillOverrides` make nine of the
 skills user-invoked only in Claude Code. `skillOverrides` does not reach
 plugin skills, so the template also turns off the `qoax-agent-skills@qoax`
 plugin in the repository. The repository has its own copies of the skills.
 
-Eight skills are user-invoked only: `babysit-pr`, `council`, `file-pr`,
-`full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`. The agent
-does not start one because the words "full stop" or "council" are in a
-message. A person starts one by name:
+Nine skills are user-invoked only: `babysit-pr`, `catch-up`, `council`,
+`file-pr`, `full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`.
+The agent does not start one because the words "full stop", "catch up" or
+"council" are in a message. A person starts one by name:
 
 - Claude Code: `/file-pr`, or the T3 Code picker.
 - Codex: `$file-pr`, or the skill picker.
@@ -379,15 +399,24 @@ Know these points before you add them:
   a project file says to ask about first, but not computer use or browser
   automation unless the person allows them in their message. `full-stop` does
   the same work, but it never merges.
+- `catch-up` is for an old thread. When the work is obsolete, it closes the
+  pull requests and issues that the thread opened, each with a one-line
+  reason. It does not ask before such a close. It also stops the processes
+  that the task started. When a teammate's open pull request replaces the
+  work, it asks before it posts one comment there. It keeps the head branch
+  of each pull request that it closes. When the work is still necessary, it
+  rebases the branch, pushes it with `--force-with-lease` and gives a short
+  status. In T3 Code, it settles the thread after it drops the work, but
+  not after a failure and not after a close that the user refused.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
   comment that an agent writes. It checks the comment for secrets and
   private details, and keeps it short and direct. In repositories owned by
   `qoax-community`, it adds no agent note. In other repositories, it adds the
   upstream note that names the model and the person.
-- The Claude Code plugin `qoax-agent-skills@qoax` has the nine skills too. A
+- The Claude Code plugin `qoax-agent-skills@qoax` has the ten skills too. A
   person who installs the plugin gets all of them. `skillOverrides` does not
   reach plugin skills, so outside a repository that turns the plugin off,
-  only the "Invocation (local change)" section stops the eight.
+  only the "Invocation (local change)" section stops the nine.
 - Nothing checks yet that a repository merged `templates/claude-settings.json`.
 
 ### Symbolic links

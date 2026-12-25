@@ -4,6 +4,7 @@
   },
   "skillOverrides": {
     "babysit-pr": "user-invocable-only",
+    "catch-up": "user-invocable-only",
     "council": "user-invocable-only",
     "file-pr": "user-invocable-only",
     "full-send": "user-invocable-only",
