@@ -46,6 +46,11 @@ function folder() {
   return dir;
 }
 
+// The environment of git and of each script under test: these variables of
+// the person who runs the tests, and `more`. Other variables, such as
+// GIT_DIR in a git hook or UPSTREAM_GIT_BASE, must not change a result.
+const environment = (more = {}) => ({ ...Object.fromEntries(["PATH", "HOME", "TMPDIR"].flatMap((key) => (key in process.env ? [[key, process.env[key]]] : []))), ...more });
+
 // text with the one copy of from replaced by to.
 function change(text, from, to) {
   assert.equal(text.split(from).length, 2, `the input must have one ${JSON.stringify(from)}`);
@@ -159,7 +164,7 @@ for (const [what, version] of [["missing", null], ["older", "0.30.0"]]) {
     }
     writeFileSync(join(dir, "SKILL.md"), fixture);
     const script = `const { default: t } = await import(${JSON.stringify(pathToFileURL(join(dir, "modern-web-guidance.mjs")))}); t({ name: "modern-web-guidance", src: ${JSON.stringify(src)}, out: ${JSON.stringify(dir)} });`;
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf-8" });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf-8", env: environment() });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, new RegExp(`commonmark@0\\.31\\.2 is not installed \\(found: ${version ?? "none"}\\)\\. Run: npm ci --ignore-scripts --prefix upstream/transforms`));
   });
@@ -351,7 +356,10 @@ const ago = (days, ms = 0) => new Date(now - days * day + ms).toISOString();
 // key does not exist any more.
 const certificate = "MIIByTCCAW6gAwIBAgIUR3WTvRhawZNBl8AyWhhNWj9vXgswCgYIKoZIzj0EAwIwDzENMAsGA1UEAwwEdGVzdDAgFw0yNjEyMjIwMDIzMzhaGA8yMTI2MTEyODAwMjMzOFowDzENMAsGA1UEAwwEdGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABNRuIoWTn5yb2v2wfVGIR/kW6N2s19Wh2/bcodDQi/qgvftA8OSQKI/VtzfjA7tnKW0O++sc2CNQl1W/JJpqUCijgaUwgaIwHQYDVR0OBBYEFCN/ImMA5axef+Tt6L1wSlvrs6VYMA8GA1UdEwEB/wQFMAMBAf8wcAYDVR0RBGkwZ4ZlaHR0cHM6Ly9naXRodWIuY29tL0dvb2dsZUNocm9tZS9tb2Rlcm4td2ViLWd1aWRhbmNlLXNyYy8uZ2l0aHViL3dvcmtmbG93cy9wdWJsaXNoLnltbEByZWZzL2hlYWRzL21haW4wCgYIKoZIzj0EAwIDSQAwRgIhAIb19nNicYc0CwU5Z3nHXxLG/bocEzyIqCW0J0bCe6uRAiEA++iSvZJvuYaRDNo60JDcxw35aJK+1D0pj/egtQ83/5M=";
 
-const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+// git for the tests. The commits and tags must not need the name, the hooks or
+// the signing key of the person who runs the tests.
+const settings = ["user.name=Test", "user.email=test@example.com", "core.hooksPath=/dev/null", "commit.gpgsign=false", "tag.gpgsign=false"];
+const git = (cwd, ...args) => execFileSync("git", [...settings.flatMap((setting) => ["-c", setting]), ...args], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: environment() }).trim();
 
 // The upstream repository with the two tags, and the npm package.
 function release(skill) {
@@ -376,8 +384,10 @@ function release(skill) {
   execFileSync("tar", ["-czf", join(dir, "package.tgz"), "-C", dir, "package"]);
   return { dir, repo, commit: git(repo, "rev-parse", "HEAD") };
 }
-const good = release(edited(copy.skillVersion, "2030_01_02-0123abcd"));
-const bad = release(edited(copy.skillVersion, "2030_01_02-0123abcd").replace(offline, "- **Offline**: Stop."));
+const skills = { good: edited(copy.skillVersion, "2030_01_02-0123abcd") };
+skills.bad = skills.good.replace(offline, "- **Offline**: Stop.");
+const good = release(skills.good);
+const bad = release(skills.bad);
 
 // Runs bump-mwg.mjs in a checkout. time is the npm time of the new version, and
 // fail is the start of an npm command that must fail.
@@ -418,7 +428,7 @@ globalThis.fetch = async (url) => {
   writeFileSync(join(bin, "gitconfig"), `[url "file://${upstream.repo}"]\n\tinsteadOf = https://github.com/GoogleChrome/modern-web-guidance.git\n[protocol "file"]\n\tallow = always\n`);
   return spawnSync(process.execPath, [join(checkout, "scripts", "bump-mwg.mjs"), ...args], {
     encoding: "utf-8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(join(bin, "fake.mjs"))}`, GIT_CONFIG_GLOBAL: join(bin, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" },
+    env: environment({ PATH: `${bin}:${process.env.PATH}`, NODE_OPTIONS: `--import=${pathToFileURL(join(bin, "fake.mjs"))}`, GIT_CONFIG_GLOBAL: join(bin, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }),
   });
 }
 
@@ -560,7 +570,7 @@ function runStep({ script, shell }, { cwd, env = {}, node = "exit 0" }) {
   chmodSync(join(bin, "node"), 0o755);
   const files = { GITHUB_STEP_SUMMARY: join(bin, "summary"), GITHUB_OUTPUT: join(bin, "output"), OUT: join(bin, "out") };
   writeFileSync(files.GITHUB_OUTPUT, "");
-  const result = spawnSync("bash", [...shell, join(bin, "step.sh")], { cwd, encoding: "utf-8", env: { ...process.env, ...files, PATH: `${bin}:${process.env.PATH}`, ...env } });
+  const result = spawnSync("bash", [...shell, join(bin, "step.sh")], { cwd, encoding: "utf-8", env: environment({ ...files, PATH: `${bin}:${process.env.PATH}`, ...env }) });
   return { ...result, output: readFileSync(files.GITHUB_OUTPUT, "utf-8"), out: readdirSync(join(bin)).includes("out") ? readdirSync(files.OUT) : [] };
 }
 function commits() {
@@ -643,4 +653,27 @@ test("workflows: a release step that cannot read the earlier sources.json fails"
   const cwd = commits();
   const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { BEFORE: git(cwd, "rev-parse", "HEAD") } });
   assert.notEqual(result.status, 0, result.stdout);
+});
+
+// The person who runs the tests can have a signing key that needs a prompt
+// for each commit and tag, and git variables from a hook or a mirror.
+test("tests: the git settings and variables of the person who runs them do not change a result", () => {
+  const home = folder();
+  writeFileSync(join(home, ".gitconfig"), `[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = ${join(home, "no-gpg")}\n[user]\n\tuseConfigOnly = true\n`);
+  const theirs = { HOME: home, GIT_DIR: join(home, "none"), GIT_WORK_TREE: join(home, "none"), GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), UPSTREAM_GIT_BASE: "https://example.invalid/" };
+  const before = Object.keys(theirs).map((key) => [key, process.env[key]]);
+  Object.assign(process.env, theirs);
+  try {
+    const upstream = release(skills.bad);
+    const stopped = bump(["--version", newer, "--force"], { upstream, checkout: checkout() });
+    assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+    assert.match(stopped.stderr, /expected this list item of one line under "## Using npx \/ pnpx"/);
+    const step = runStep(stepOf("bump-modern-web-guidance.yml", "Bump and check"), { cwd: commits() });
+    assert.equal(step.status, 0, step.stdout + step.stderr);
+  } finally {
+    for (const [key, value] of before) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
