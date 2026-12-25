@@ -1,7 +1,19 @@
 # After a push to main that changes the modern-web-guidance release in
-# upstream/sources.json, tag the next patch release and start "Release".
-# A tag that GITHUB_TOKEN pushes starts no workflow, so the job starts
-# "Release" by hand. The release then starts "Update consumers".
+# upstream/sources.json, name the next patch release and try to push its tag.
+#
+# Today GitHub refuses that push. The ruleset "Only admins create release
+# tags" lets only organisation admins make a v* tag, and the GITHUB_TOKEN of
+# the job is not an organisation admin. The job then fails with one error. The
+# error and the job summary give the tag, the commit and the commands. An
+# organisation admin runs them. That tag push starts "Release". Until then,
+# the bump has no release.
+#
+# The job keeps the push, so that it makes the release again when a token
+# of the job can make the tag. A tag that GITHUB_TOKEN pushes starts no
+# workflow, so the job then starts "Release" by hand.
+#
+# The release starts "Update consumers". That workflow needs the App of the
+# README section "Set up the bot", and fails until the App is there.
 name: Release after a bump
 
 on:
@@ -61,11 +73,45 @@ jobs:
             exit 1
           fi
           tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          commit=$(git rev-parse HEAD)
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             tag -a "$tag" -m "$tag" -m "modern-web-guidance $old to $new."
           b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           echo "::add-mask::$b64"
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" git push -q origin "refs/tags/$tag"
+          # --porcelain gives one line for the tag. It has "[remote rejected]"
+          # when the remote refuses the tag, as the ruleset does.
+          status=0
+          pushed=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" git push --porcelain origin "refs/tags/$tag" 2>&1) || status=$?
+          echo "$pushed"
+          if [ "$status" != 0 ]; then
+            # Each other failure, such as no network: no commands, because a
+            # new run of the job can be enough.
+            if ! grep -qF '[remote rejected]' <<<"$pushed"; then
+              echo "::error title=No release $tag::The push of the tag $tag for the commit $commit failed. The git output above gives the cause. No release was made."
+              exit "$status"
+            fi
+            # A person runs these commands in a shell. The tag has only
+            # digits and dots after the "v", and the commit is a hash.
+            make="git fetch origin && git tag -a $tag -m $tag $commit && git push origin refs/tags/$tag"
+            start="gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref main -f tag=$tag"
+            echo "::error title=No release $tag::GitHub refused the tag $tag for the commit $commit. The ruleset \"Only admins create release tags\" lets only organisation admins make a v* tag. No release was made. An organisation admin runs: $make"
+            {
+              echo "### Make the release $tag by hand"
+              echo
+              echo "GitHub refused the push of the tag $tag for the commit $commit. The ruleset \"Only admins create release tags\" lets only organisation admins make a v* tag. No release was made. An organisation admin runs this in a clone of $GITHUB_REPOSITORY:"
+              echo
+              echo '```sh'
+              echo "$make"
+              echo '```'
+              echo
+              echo "The tag push starts \"Release\". If \"Release\" does not start, run:"
+              echo
+              echo '```sh'
+              echo "$start"
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$tag"
           echo "Tagged $tag (modern-web-guidance $old to $new) and started Release." | tee -a "$GITHUB_STEP_SUMMARY"

@@ -585,15 +585,25 @@ const stepOf = (file, name) => {
   const script = step.split(/^ {8}run: \|\n/m)[1].split("\n").filter((line) => line === "" || line.startsWith("          ")).map((line) => line.slice(10)).join("\n");
   return { script, shell: /^ {8}shell: bash$/m.test(step) ? ["--noprofile", "--norc", "-eo", "pipefail"] : ["-e"] };
 };
-function runStep({ script, shell }, { cwd, env = {}, node = "exit 0" }) {
+// Runs a step with a fake node, a fake gh and a fake curl. gh is the list of
+// the gh calls.
+function runStep({ script, shell }, { cwd, env = {}, node = "exit 0", curl = "exit 1" }) {
   const bin = folder();
   writeFileSync(join(bin, "step.sh"), script);
-  writeFileSync(join(bin, "node"), `#!/bin/sh\n${node}\n`);
-  chmodSync(join(bin, "node"), 0o755);
+  for (const [name, text] of Object.entries({ node, curl, gh: `echo "gh $*" >>"${join(bin, "gh.log")}"` })) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
   const files = { GITHUB_STEP_SUMMARY: join(bin, "summary"), GITHUB_OUTPUT: join(bin, "output"), OUT: join(bin, "out") };
-  writeFileSync(files.GITHUB_OUTPUT, "");
+  for (const file of [files.GITHUB_STEP_SUMMARY, files.GITHUB_OUTPUT, join(bin, "gh.log")]) writeFileSync(file, "");
   const result = spawnSync("bash", [...shell, join(bin, "step.sh")], { cwd, encoding: "utf-8", env: environment({ ...files, PATH: `${bin}:${process.env.PATH}`, ...env }) });
-  return { ...result, output: readFileSync(files.GITHUB_OUTPUT, "utf-8"), out: readdirSync(join(bin)).includes("out") ? readdirSync(files.OUT) : [] };
+  return {
+    ...result,
+    output: readFileSync(files.GITHUB_OUTPUT, "utf-8"),
+    summary: readFileSync(files.GITHUB_STEP_SUMMARY, "utf-8"),
+    gh: readFileSync(join(bin, "gh.log"), "utf-8").split("\n").filter(Boolean),
+    out: readdirSync(join(bin)).includes("out") ? readdirSync(files.OUT) : [],
+  };
 }
 function commits() {
   const cwd = folder();
@@ -675,6 +685,82 @@ test("workflows: a release step that cannot read the earlier sources.json fails"
   const cwd = commits();
   const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { BEFORE: git(cwd, "rev-parse", "HEAD") } });
   assert.notEqual(result.status, 0, result.stdout);
+});
+
+// The tag step of "Release after a bump", after a bump from v1.0.1 to v1.0.4
+// on main. The origin is a bare repository with the release tag v1.2.0. With
+// `refuse`, its update hook refuses each new v* tag, as the ruleset "Only
+// admins create release tags" does for the token of the job. The step needs
+// jq.
+const alone = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+function tagStep({ refuse = false, origin = true } = {}) {
+  const dir = folder();
+  const [cwd, remote] = [join(dir, "clone"), join(dir, "origin.git")];
+  git(dir, "init", "-q", "--bare", remote);
+  git(dir, "init", "-q", "-b", "main", cwd);
+  mkdirSync(join(cwd, "upstream"));
+  const pinAt = (release) => {
+    writeFileSync(join(cwd, "upstream", "sources.json"), JSON.stringify({ "modern-web-guidance": { release } }));
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-q", "-m", release);
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  const before = pinAt("v1.0.1");
+  git(cwd, "tag", "-a", "v1.2.0", "-m", "v1.2.0");
+  const head = pinAt("v1.0.4");
+  git(cwd, "remote", "add", "origin", remote);
+  git(cwd, "push", "-q", "origin", "main", "v1.2.0");
+  const hook = join(remote, "hooks", "update");
+  if (refuse) {
+    writeFileSync(hook, `#!/bin/sh\ncase "$1 $2" in "refs/tags/v"*" ${"0".repeat(40)}") echo "Cannot create ref due to creations being restricted." >&2; exit 1 ;; esac\n`);
+    chmodSync(hook, 0o755);
+  }
+  if (!origin) rmSync(remote, { recursive: true });
+  const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { ...alone, BEFORE: before, GH_TOKEN: "token-for-test", GITHUB_REPOSITORY: "o/r" } });
+  const tags = () => git(remote, "for-each-ref", "--format=%(refname:short) %(objecttype) %(*objectname)", "refs/tags");
+  return { ...result, dir, remote, head, hook, tags, errors: result.stdout.split("\n").filter((line) => line.startsWith("::error")) };
+}
+const start = "gh workflow run release.yml --repo o/r --ref main -f tag=v1.2.1";
+
+test("workflows: when the tag push works, the release step tags the next patch release and starts Release", () => {
+  const result = tagStep();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.tags(), `v1.2.0 tag ${git(result.remote, "rev-parse", "v1.2.0^{commit}")}\nv1.2.1 tag ${result.head}`);
+  assert.deepEqual(result.gh, [start]);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.summary, "Tagged v1.2.1 (modern-web-guidance v1.0.1 to v1.0.4) and started Release.\n");
+});
+
+test("workflows: when GitHub refuses the tag, the release step fails with the commands for an organisation admin, and does not start Release", () => {
+  const result = tagStep({ refuse: true });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.deepEqual(result.gh, []);
+  assert.doesNotMatch(result.tags(), /v1\.2\.1/);
+  assert.doesNotMatch(result.stdout + result.summary, /Tagged|started Release/);
+  const make = `git fetch origin && git tag -a v1.2.1 -m v1.2.1 ${result.head} && git push origin refs/tags/v1.2.1`;
+  assert.equal(result.errors.length, 1, result.stdout);
+  assert.ok(result.errors[0].startsWith(`::error title=No release v1.2.1::GitHub refused the tag v1.2.1 for the commit ${result.head}. The ruleset "Only admins create release tags"`), result.errors[0]);
+  assert.ok(result.errors[0].endsWith(`An organisation admin runs: ${make}`), result.errors[0]);
+  const blocks = [...result.summary.matchAll(/^```sh\n(.*)\n```$/gm)].map((match) => match[1]);
+  assert.deepEqual(blocks, [make, start]);
+  assert.ok(result.summary.includes(`the tag v1.2.1 for the commit ${result.head}`));
+  assert.match(result.summary, /An organisation admin runs this in a clone of o\/r:/);
+  // The commands work for a person whom the origin lets make the tag.
+  rmSync(result.hook);
+  const clone = join(result.dir, "admin");
+  git(result.dir, "clone", "-q", result.remote, clone);
+  execFileSync("bash", ["-ec", make], { cwd: clone, stdio: "pipe", env: environment({ ...alone, GIT_COMMITTER_NAME: "Admin", GIT_COMMITTER_EMAIL: "admin@example.com" }) });
+  assert.match(result.tags(), new RegExp(`^v1\\.2\\.1 tag ${result.head}$`, "m"));
+});
+
+test("workflows: when the tag push fails for another cause, the release step fails with the status of git and gives no commands", () => {
+  const result = tagStep({ origin: false });
+  assert.equal(result.status, 128, result.stdout + result.stderr);
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
+  assert.equal(result.errors.length, 1, result.stdout);
+  assert.match(result.errors[0], /^::error title=No release v1\.2\.1::The push of the tag v1\.2\.1 for the commit [0-9a-f]{40} failed\./);
+  assert.doesNotMatch(result.stdout, /organisation admin|git tag -a/);
 });
 
 // The person who runs the tests can have a signing key that needs a prompt
