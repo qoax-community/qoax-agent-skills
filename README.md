@@ -545,6 +545,12 @@ Do these steps one time. Steps 1 to 3 need an owner of qoax-community.
 6. Run "Update consumers" by hand with "dry-run" on. The log shows each pull
    request that the bot would open. Then run it again with "dry-run" off.
 
+Until these steps are done, "Update consumers" fails at the step that makes
+the App token. The "Open the pull request" job of "Bump modern-web-guidance"
+fails at the same step. Until then, update each consumer by hand, as "Update
+a repository" tells, and bump on a computer, as "Update modern-web-guidance"
+tells.
+
 GitHub Free does not give organisation secrets to private repositories. Thus
 the key is in this repository only, not in each consumer.
 
@@ -647,15 +653,25 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   hashes. The update test runs the bot on a scratch repository with a fake
   `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
   modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
-  in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, and the
-  workflow steps that have a pipe. It uses no network.
+  in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
+  workflow steps that have a pipe, and the tag step of "Release after a
+  bump" with a local origin. It uses no network, and it needs `jq` too. CI
+  also runs actionlint on the workflows, at the version that `ci.yml` gives.
+  If you have actionlint, run it before a pull request that changes a
+  workflow.
 - After the merge, make a release as "Releases" tells.
 
 ### Update modern-web-guidance
 
 Upstream releases the `modern-web-guidance` and `chrome-extensions` skills
-almost each week. The "Bump modern-web-guidance" workflow moves the pin at
-most once in 28 days.
+almost each week. The "Bump modern-web-guidance" workflow does not take each
+release. It bumps only when npm published the pinned version at least 28 days
+before. These 28 days do not count from the last bump. Each version is at
+least 14 days old when the workflow takes it (step 1). Thus, when upstream
+releases each week, the workflow opens a bump pull request each 14 days. The
+shortest time between two bumps of the weekly run is 7 days. This occurs when
+the first of the two bumps takes a version that is 21 days old or more, for
+example after a pause upstream.
 
 Do not let the pin get older than 60 days. The age counts from the date at
 the start of the `--skill-version` value in `SKILL.md`. The pinned CLI has
@@ -685,9 +701,8 @@ The workflow runs each Monday and by hand:
    `upstream/transforms/modern-web-guidance.mjs` makes the local changes. The
    job installs its parser first, with `npm ci --ignore-scripts`. A new
    `--skill-version` value alone does not stop the transform. When the
-   transform refuses the upstream text, the job fails. Then read the whole
-   upstream `SKILL.md` diff and change the transform by hand, as its header
-   tells.
+   transform refuses the upstream text, the job fails. Then do the steps of
+   "After the transform stops" below.
 4. After all gates and both builds pass, the script changes the two skills,
    `upstream/sources.json`, and the commit, the version, the integrity and the
    dates in this README. A failure before that leaves the files as they were.
@@ -697,28 +712,88 @@ The workflow runs each Monday and by hand:
    `upstream/modern-web-guidance`. The body has the gate results and a report
    of the npm package change: the files, the size, new hosts in the code, and
    calls such as `child_process` and `fetch`. When there is nothing to bump,
-   the bot changes no pull request.
+   the bot changes no pull request. This job needs the App of "Set up the
+   bot". Until the App is there, the job fails and opens no pull request.
 6. A person reads the whole upstream `SKILL.md` diff between the two versions,
    which the pull request links, and the report, and merges. This review is
-   required. The checks of the transform do not replace it.
-7. After the merge, "Release after a bump" tags the next patch release and
-   starts "Release". The release starts "Update consumers", which opens an
-   update pull request in each web repository.
+   required. The checks of the transform do not replace it. When upstream did
+   not change `SKILL.md` between the two versions, the page of the link has
+   no `SKILL.md` entry.
+7. After the merge, "Release after a bump" names the next patch release and
+   tries to push its tag. GitHub refuses that push: the ruleset "Only admins
+   create release tags" lets only organisation admins make a `v*` tag. So the
+   job fails, and the merge alone makes no release. The error of the job and
+   its job summary give the tag, the commit and the commands. An organisation
+   admin runs them, as "Releases" tells. That tag push starts "Release".
+8. The release starts "Update consumers", which opens an update pull request
+   in each web repository. "Update consumers" needs the App of "Set up the
+   bot" too. Until the App is there, it fails. Then update each web
+   repository as "Update a repository" tells.
 
-The workflow uses the `skills-bot` environment and the App, as "Set up the
-bot" tells. To bump to one version, run the workflow by hand and give the
-version. "force" bumps also when the pin is less than 28 days old.
+To bump to one version, run the workflow by hand and give the version. A run
+with a version does not wait for the 28 days. "force" is for a run with no
+version: the workflow then takes the newest release also when npm published
+the pinned version less than 28 days before. Each run obeys the 14 days of
+step 1.
 
-To bump on a computer, run these commands in a clean clone. Then commit and
-open a pull request:
+To bump on a computer, run these commands in a clean clone. `DIR` is a new
+folder outside the clone:
 
 ```sh
 npm ci --ignore-scripts --prefix upstream/transforms
-node scripts/bump-mwg.mjs --version X.Y.Z --force
+node scripts/bump-mwg.mjs --version X.Y.Z --out DIR
 ```
 
 When a gate, the parser or a build fails, the script changes no file of the
 clone. With `--check-only`, it runs only the gates and changes nothing.
+
+`--out` writes the files `title`, `message` and `body.md` to `DIR`. `body.md`
+is the body of the pull request. It has the required review of step 6 with
+the link to the upstream `SKILL.md` diff, the gate table and the report of
+the npm package. Do not write the body by hand. The body says that the checks
+of step 4 ran, so run them before the commit. Then commit with `message` and
+open the pull request with `title` and `body.md`:
+
+```sh
+node scripts/check-repo.mjs
+node scripts/sync-upstream.mjs verify
+sh scripts/self-test.sh
+git switch -c BRANCH
+git add -A
+git commit -F DIR/message
+git push -u origin BRANCH
+gh pr create --title "$(head -1 DIR/title)" --body-file DIR/body.md
+```
+
+Steps 6 to 8 are the same for this pull request.
+
+#### After the transform stops
+
+The transform stops the bump when upstream changed a line that it replaces
+or compares. Then the change of the transform and the bump must be in one
+pull request, and a person makes it on a computer. The changed transform
+refuses the release of the pin. Thus a pull request with only the change of
+the transform fails in CI at `sync-upstream.mjs verify`. The bump alone
+stops at the transform. Do these steps in this order:
+
+1. Read the whole upstream `SKILL.md` diff between the release of the pin and
+   the new release.
+2. Make a branch in a clone, and install the parser with the `npm ci` command
+   above.
+3. Change `upstream/transforms/modern-web-guidance.mjs` as its header tells.
+   Put the new upstream `SKILL.md` in the place of the reviewed copy in
+   `upstream/transforms/fixtures/`, with no change. Change `NOTICE` in that
+   folder and `copy` in `scripts/test-mwg.mjs` to the new release.
+4. Run `node --test scripts/test-mwg.mjs`. Change each test that uses a
+   changed line, until all tests pass. Commit. Do not open a pull request for
+   this commit alone. At this commit, `sync-upstream.mjs verify` fails for
+   modern-web-guidance, because the pin still names the old release. That
+   failure is correct.
+5. Run `bump-mwg.mjs` with `--version` and `--out`, as above. The clone is
+   not clean now, and the script does not need a clean clone.
+6. Run the checks and commit with `message`, as above. All checks pass now.
+   Push the branch and open the pull request with `title` and `body.md`. Add
+   to the body what you changed in the transform and why.
 
 ### Stop or remove modern-web-guidance
 
@@ -748,15 +823,28 @@ it is at least 14 days old, as the org rule tells.
 
 A release is an annotated tag `vX.Y.Z` on `main`. Make a release after each
 merge that changes `plugins/`, `action.yml` or
-`scripts/check-skills-lock.mjs`:
+`scripts/check-skills-lock.mjs`. The ruleset "Only admins create release
+tags" lets only organisation admins make a `v*` tag. An organisation admin
+runs:
 
 ```sh
-git tag -a vX.Y.Z -m vX.Y.Z
-git push origin vX.Y.Z
+git fetch origin
+git tag -a vX.Y.Z -m vX.Y.Z COMMIT
+git push origin refs/tags/vX.Y.Z
 ```
 
-The release workflow then makes the GitHub release, with notes from the
-merged pull requests.
+The tag push starts the release workflow, which makes the GitHub release,
+with notes from the merged pull requests.
+
+No workflow makes a release tag today. After a modern-web-guidance bump,
+"Release after a bump" tries to push the tag with the `GITHUB_TOKEN` of its
+job. The ruleset refuses that token, so the job fails. Its job summary gives
+the commands above with the next tag and the commit. If the release workflow
+does not start after the tag push, run it by hand:
+
+```sh
+gh workflow run release.yml -R qoax-community/qoax-agent-skills --ref main -f tag=vX.Y.Z
+```
 
 Consumers pin the action by the commit of the tag, not by the tag name. Do not
 move or delete a tag after you push it. The skills CLI does not read the tags.

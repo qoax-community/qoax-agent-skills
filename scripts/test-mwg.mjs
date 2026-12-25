@@ -9,11 +9,15 @@
 //   SKILL.md of an upstream release (`copy` below) byte for byte. The NOTICE
 //   file in that folder gives its source and its licences.
 // - scripts/bump-mwg.mjs, with a fake npm, a fake fetch and a local copy of the
-//   upstream repository: the cooldown, a complete bump, and failures that must
-//   leave the checkout as it was.
+//   upstream repository: the cooldown, the interval, a complete bump, the
+//   bump after a change of the transform, and failures that must leave the
+//   checkout as it was.
 // - The workflow steps with a pipe: a failure before the pipe must fail them.
 //   The workflow steps that install npm packages: they must run no install
-//   scripts.
+//   scripts. The `changed` output between the two jobs of the bump. The tag
+//   step of "Release after a bump", with a local origin that takes or
+//   refuses the tag and a fake gh (needs jq). The actionlint step of CI, with
+//   a fake curl.
 //
 // Usage: node --test scripts/test-mwg.mjs
 

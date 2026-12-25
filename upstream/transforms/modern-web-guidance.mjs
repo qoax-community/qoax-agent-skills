@@ -52,6 +52,13 @@
 // change `copy` in scripts/test-mwg.mjs and the NOTICE file in fixtures/. Both
 // say what release the copy is. NOTICE also gives its source and its licences:
 // the copy is upstream text, not MIT text of Qoax Community.
+//
+// This change cannot merge alone. The changed transform refuses the release
+// of the pin, so "sync-upstream.mjs verify" fails until the pin moves. Thus
+// make the change and the bump on a computer, and open one pull request for
+// both. The order: first the change above, then scripts/bump-mwg.mjs with
+// --version and --out, then the checks. The README section "After the
+// transform stops" gives each step.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
