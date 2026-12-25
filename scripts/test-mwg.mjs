@@ -880,10 +880,27 @@ test("workflows: a release step that cannot read the earlier sources.json fails"
 
 // The tag step of "Release after a bump", after a bump from v1.0.1 to v1.0.4
 // on main. The origin is a bare repository with the release tag v1.2.0. With
-// `refuse`, its update hook refuses each new v* tag, as the ruleset "Only
-// admins create release tags" does for the token of the job. The step needs
-// jq.
-function tagStep({ refuse = false, origin = true, taken = false } = {}) {
+// `refuse`, its update hook refuses each new v* tag and prints the lines of
+// `refusals`. The step needs jq.
+//
+// `creation` has the lines that GitHub prints when a ruleset does not let the
+// token make the tag, as "Only admins create release tags" does for the token
+// of the job. `signature` has another rule in the same form.
+const refusal = (rule) => ["error: GH013: Repository rule violations found for refs/tags/v1.2.1.", "Review all repository rules at https://github.com/o/r/rules?ref=refs%2Ftags%2Fv1.2.1", "", `- ${rule}`, ""];
+const refusals = { creation: refusal("Cannot create ref due to creations being restricted."), signature: refusal("Commits must have verified signatures.") };
+// The token of the step, and the text that the step gives to git for it.
+const token = "token-for-test";
+const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+// - origin: false removes the origin before the step.
+// - taken: the origin has the tag of the next patch release on another
+//   commit, and the clone does not know it.
+// - released: false gives a history with no release tag.
+// - later: main has one more commit with the release tag v1.2.1, and the step
+//   runs at the commit of the bump, as a new run of an old run does.
+// - broken: the latest release tag does not name a commit.
+// - drop: after the lines of `refuse`, the origin stops with no answer, as a
+//   connection that fails does.
+function tagStep({ refuse = null, origin = true, taken = false, released = true, later = false, broken = false, drop = false } = {}) {
   const dir = folder();
   const [cwd, remote] = [join(dir, "clone"), join(dir, "origin.git")];
   git(dir, "init", "-q", "--bare", remote);
@@ -896,58 +913,142 @@ function tagStep({ refuse = false, origin = true, taken = false } = {}) {
     return git(cwd, "rev-parse", "HEAD");
   };
   const before = pinAt("v1.0.1");
-  git(cwd, "tag", "-a", "v1.2.0", "-m", "v1.2.0");
+  if (released) git(cwd, "tag", "-a", "v1.2.0", "-m", "v1.2.0");
   const head = pinAt("v1.0.4");
+  if (later) {
+    pinAt("v1.0.5");
+    git(cwd, "tag", "-a", "v1.2.1", "-m", "v1.2.1");
+    git(cwd, "checkout", "-q", "--detach", head);
+  }
+  if (broken) git(cwd, "tag", "v1.3.0", "HEAD^{tree}");
   git(cwd, "remote", "add", "origin", remote);
-  git(cwd, "push", "-q", "origin", "main", "v1.2.0");
+  git(cwd, "push", "-q", "origin", "main", ...git(cwd, "tag", "--list", "v*").split("\n").filter(Boolean));
+  // The step must push only its tag. The clone has one more annotated tag
+  // that the origin does not have, and the setting that makes "git push"
+  // send such a tag.
+  git(cwd, "tag", "-a", "other", "-m", "other", before);
+  git(cwd, "config", "push.followTags", "true");
   const hook = join(remote, "hooks", "update");
   if (refuse) {
-    writeFileSync(hook, `#!/bin/sh\ncase "$1 $2" in "refs/tags/v"*" ${"0".repeat(40)}") echo "Cannot create ref due to creations being restricted." >&2; exit 1 ;; esac\n`);
+    writeFileSync(hook, `#!/bin/sh\ncase "$1 $2" in "refs/tags/v"*" ${"0".repeat(40)}") printf '%s\\n' ${refusals[refuse].map((line) => `'${line}'`).join(" ")} >&2; ${drop ? "sleep 1; kill -9 $PPID; " : ""}exit 1 ;; esac\n`);
     chmodSync(hook, 0o755);
   }
-  // The origin has the tag of the next patch release on another commit, and
-  // the clone does not know it.
   if (taken) git(remote, "tag", "v1.2.1", before);
   if (!origin) rmSync(remote, { recursive: true });
-  const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { BEFORE: before, GH_TOKEN: "token-for-test", GITHUB_REPOSITORY: "o/r" } });
+  const result = runStep(stepOf("release-after-bump.yml", "Tag when the modern-web-guidance release changed"), { cwd, env: { BEFORE: before, GH_TOKEN: token, GITHUB_REPOSITORY: "o/r" } });
+  // The token must stay out of the log, the job summary and the settings of
+  // the clone. The one line that can have it is the line that tells the
+  // runner to hide it. `masks` is the number of those lines.
+  const mask = `::add-mask::${basic}`;
+  const lines = result.stdout.split("\n");
+  const texts = { log: lines.filter((line) => line !== mask).join("\n") + result.stderr, summary: result.summary, output: result.output, gh: result.gh.join("\n"), config: readFileSync(join(cwd, ".git", "config"), "utf-8") };
+  for (const [name, text] of Object.entries(texts)) assert.doesNotMatch(text, new RegExp(`${quote(token)}|${quote(basic)}|extraheader|authorization`, "i"), `the ${name} of the tag step has the token`);
   const tags = () => git(remote, "for-each-ref", "--format=%(refname:short) %(objecttype) %(*objectname)", "refs/tags");
-  return { ...result, dir, remote, before, head, hook, tags, errors: result.stdout.split("\n").filter((line) => line.startsWith("::error")) };
+  return { ...result, dir, cwd, remote, before, head, hook, tags, masks: lines.filter((line) => line === mask).length, errors: lines.filter((line) => line.startsWith("::error")) };
 }
 const start = "gh workflow run release.yml --repo o/r --ref main -f tag=v1.2.1";
+const push = "git push --no-follow-tags origin refs/tags/v1.2.1";
+// A person pastes a command into a shell of a clone. With -c and a pipe as
+// its input, bash can read ~/.bashrc. status is the exit status.
+const paste = (command, cwd) => spawnSync("bash", ["--noprofile", "--norc", "-ec", command], { cwd, encoding: "utf-8", env: environment({ GIT_COMMITTER_NAME: "Admin", GIT_COMMITTER_EMAIL: "admin@example.com" }) });
+// The clone of an organisation admin. It has an annotated tag that the origin
+// does not have, and the setting that makes "git push" send such a tag.
+function adminClone(result) {
+  const clone = folder();
+  git(result.dir, "clone", "-q", result.remote, clone);
+  git(clone, "tag", "-a", "v9.0.0", "-m", "v9.0.0", result.before);
+  git(clone, "config", "push.followTags", "true");
+  return clone;
+}
 
+// The latest release tag, v1.2.0, is on the commit before the bump, so it is
+// in the history of the commit of the run.
 test("workflows: when the tag push works, the release step tags the next patch release and starts Release", () => {
   const result = tagStep();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.tags(), `v1.2.0 tag ${git(result.remote, "rev-parse", "v1.2.0^{commit}")}\nv1.2.1 tag ${result.head}`);
   assert.deepEqual(result.gh, [start]);
   assert.deepEqual(result.errors, []);
+  assert.equal(result.masks, 1, result.stdout);
   assert.equal(result.summary, "Tagged v1.2.1 (modern-web-guidance v1.0.1 to v1.0.4) and started Release.\n");
 });
 
-test("workflows: when GitHub refuses the tag, the release step fails with the commands for an organisation admin, and does not start Release", () => {
-  const result = tagStep({ refuse: true });
+test("workflows: when GitHub refuses the tag because a ruleset restricts its creation, the release step fails with the commands for an organisation admin, and does not start Release", () => {
+  const result = tagStep({ refuse: "creation" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.deepEqual(result.gh, []);
-  assert.doesNotMatch(result.tags(), /v1\.2\.1/);
+  assert.equal(result.tags(), `v1.2.0 tag ${result.before}`);
   assert.doesNotMatch(result.stdout + result.summary, /Tagged|started Release/);
-  const make = `git fetch origin && git tag -a v1.2.1 -m v1.2.1 ${result.head} && git push origin refs/tags/v1.2.1`;
+  assert.equal(result.masks, 1, result.stdout);
+  const make = `git fetch origin && git tag -a v1.2.1 -m v1.2.1 ${result.head} && ${push}`;
   assert.equal(result.errors.length, 1, result.stdout);
   assert.ok(result.errors[0].startsWith(`::error title=No release v1.2.1::GitHub refused the tag v1.2.1 for the commit ${result.head}. The ruleset "Only admins create release tags"`), result.errors[0]);
   assert.ok(result.errors[0].endsWith(`An organisation admin runs: ${make}`), result.errors[0]);
   const blocks = [...result.summary.matchAll(/^```sh\n(.*)\n```$/gm)].map((match) => match[1]);
-  assert.deepEqual(blocks, [make, start]);
+  assert.deepEqual(blocks, [make, push, start]);
   assert.ok(result.summary.includes(`the tag v1.2.1 for the commit ${result.head}`));
   assert.match(result.summary, /An organisation admin runs this in a clone of o\/r:/);
   // The log of the job has the line of git and the cause that the origin gives.
   assert.match(result.stdout, /^!\trefs\/tags\/v1\.2\.1:refs\/tags\/v1\.2\.1\t\[remote rejected\] /m);
-  assert.match(result.stdout + result.stderr, /Cannot create ref due to creations being restricted\./);
-  // The commands work for a person whom the origin lets make the tag.
+  assert.match(result.stdout, /^remote: - Cannot create ref due to creations being restricted\./m);
+  // The first command works for a person whom the origin lets make the tag.
+  // Only the tag of the release gets to the origin.
   rmSync(result.hook);
-  const clone = join(result.dir, "admin");
-  git(result.dir, "clone", "-q", result.remote, clone);
-  // With -c and a pipe as its input, bash can read ~/.bashrc.
-  execFileSync("bash", ["--noprofile", "--norc", "-ec", make], { cwd: clone, stdio: "pipe", env: environment({ GIT_COMMITTER_NAME: "Admin", GIT_COMMITTER_EMAIL: "admin@example.com" }) });
-  assert.match(result.tags(), new RegExp(`^v1\\.2\\.1 tag ${result.head}$`, "m"));
+  const made = paste(make, adminClone(result));
+  assert.equal(made.status, 0, made.stdout + made.stderr);
+  assert.equal(result.tags(), `v1.2.0 tag ${result.before}\nv1.2.1 tag ${result.head}`);
+});
+
+// The job summary tells the person what to do after a push that failed: not
+// the first command again, only the push.
+test("workflows: after a push of the admin commands that failed, the first command stops at the tag, and the push alone makes the release tag", () => {
+  const result = tagStep({ refuse: "creation" });
+  assert.match(result.summary, /If the push of that command fails, the clone keeps the tag v1\.2\.1\. Do not run the command again then, because "git tag" stops it\. Correct the cause and run only the push:\n\n```sh\n/);
+  const [make] = [...result.summary.matchAll(/^```sh\n(.*)\n```$/gm)].map((match) => match[1]);
+  const clone = adminClone(result);
+  // The origin refuses this person too.
+  const first = paste(make, clone);
+  assert.equal(first.status, 1, first.stdout + first.stderr);
+  assert.match(first.stderr, /\[remote rejected\]/);
+  assert.equal(git(clone, "rev-parse", "v1.2.1^{commit}"), result.head);
+  rmSync(result.hook);
+  const again = paste(make, clone);
+  assert.notEqual(again.status, 0, again.stdout + again.stderr);
+  assert.match(again.stderr, /tag 'v1\.2\.1' already exists/);
+  assert.equal(result.tags(), `v1.2.0 tag ${result.before}`);
+  const alone = paste(push, clone);
+  assert.equal(alone.status, 0, alone.stdout + alone.stderr);
+  assert.equal(result.tags(), `v1.2.0 tag ${result.before}\nv1.2.1 tag ${result.head}`);
+});
+
+// A refusal by the origin for another cause has "[remote rejected]" too. The
+// ruleset "Only admins create release tags" is not the cause then, and the
+// commands for an organisation admin do not help.
+test("workflows: when GitHub refuses the tag for another rule, the release step fails, points to the git output and gives no commands", () => {
+  const result = tagStep({ refuse: "signature" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^!\trefs\/tags\/v1\.2\.1:refs\/tags\/v1\.2\.1\t\[remote rejected\] /m);
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
+  assert.equal(result.tags(), `v1.2.0 tag ${result.before}`);
+  assert.deepEqual(result.errors, [`::error title=No release v1.2.1::The push of the tag v1.2.1 for the commit ${result.head} failed. The git output above gives the cause. No release was made.`]);
+  assert.doesNotMatch(result.stdout, /organisation admin|ruleset|git tag -a/);
+  // The error points to the git output, so the log of the job must have the
+  // cause before the error.
+  assert.match(result.stdout.split("::error")[0], /^remote: - Commits must have verified signatures\./m);
+});
+
+// The step needs the two parts of the refusal: the cause in a line of the
+// origin, and the line of git that says that the origin refused the tag.
+test("workflows: when the origin gives the cause of the ruleset and then stops with no answer, the release step fails and gives no commands", () => {
+  const result = tagStep({ refuse: "creation", drop: true });
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^remote: - Cannot create ref due to creations being restricted\./m);
+  assert.doesNotMatch(result.stdout, /\[remote rejected\]/);
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
+  assert.deepEqual(result.errors, [`::error title=No release v1.2.1::The push of the tag v1.2.1 for the commit ${result.head} failed. The git output above gives the cause. No release was made.`]);
+  assert.doesNotMatch(result.stdout, /organisation admin|ruleset|git tag -a/);
 });
 
 test("workflows: when the tag push fails for another cause, the release step fails with the status of git and gives no commands", () => {
@@ -976,6 +1077,47 @@ test("workflows: when the origin already has the tag on another commit, the rele
   assert.doesNotMatch(result.stdout, /organisation admin|ruleset|git tag -a/);
   // The tag of the origin is as it was.
   assert.equal(git(result.remote, "rev-parse", "v1.2.1"), result.before);
+});
+
+// A person starts the failed run of a bump again, after a later commit got
+// the release v1.2.1. The next version, v1.2.2, on the commit of the run
+// would be the latest release with older content. The step must stop before
+// the tag: with an origin that takes the tag, and with one that refuses it
+// and so makes the step give commands for an organisation admin.
+for (const refuse of [null, "creation"]) {
+  test(`workflows: in a stale run, after a later release, the release step makes no tag and gives no commands (the origin ${refuse ? "refuses" : "takes"} a new tag)`, () => {
+    const result = tagStep({ later: true, refuse });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.deepEqual(result.errors, [
+      `::error title=No release, this run is stale::The latest release tag v1.2.1 is not in the history of the commit ${result.head} of this run. A tag v1.2.2 for this commit would give an older commit a higher version. The job made no tag and gives no commands. Do not make a tag for this commit. Make each release from the head of main, as the README section "Releases" tells.`,
+    ]);
+    assert.deepEqual(git(result.cwd, "tag", "--list").split("\n"), ["other", "v1.2.0", "v1.2.1"]);
+    assert.doesNotMatch(result.tags(), /v1\.2\.2/);
+    assert.deepEqual(result.gh, []);
+    assert.equal(result.summary, "");
+    assert.equal(result.masks, 0, result.stdout);
+    assert.doesNotMatch(result.stdout + result.stderr, /organisation admin|git tag -a|git push|Tagged|started Release/);
+  });
+}
+
+test("workflows: when git cannot compare the latest release tag with the commit of the run, the release step fails with the status of git and makes no tag", () => {
+  const result = tagStep({ broken: true });
+  assert.equal(result.status, 128, result.stdout + result.stderr);
+  assert.match(result.stderr, /^fatal: .*v1\.3\.0/m);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(git(result.cwd, "tag", "--list").split("\n"), ["other", "v1.2.0", "v1.3.0"]);
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
+});
+
+test("workflows: with no release tag in the history, the release step fails and makes no tag", () => {
+  const result = tagStep({ released: false });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.deepEqual(result.errors, ["::error::No vX.Y.Z tag."]);
+  assert.deepEqual(git(result.cwd, "tag", "--list").split("\n"), ["other"]);
+  assert.equal(result.tags(), "");
+  assert.deepEqual(result.gh, []);
+  assert.equal(result.summary, "");
 });
 
 // The person who runs the tests can have a signing key that needs a prompt

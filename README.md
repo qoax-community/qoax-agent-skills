@@ -844,8 +844,12 @@ runs:
 ```sh
 git fetch origin
 git tag -a vX.Y.Z -m vX.Y.Z COMMIT
-git push origin refs/tags/vX.Y.Z
+git push --no-follow-tags origin refs/tags/vX.Y.Z
 ```
+
+With `--no-follow-tags`, git pushes only this tag, also in a clone that has
+the setting `push.followTags`. If the push fails, the clone keeps the tag.
+Then correct the cause and run only the push again.
 
 The tag push starts the release workflow, which makes the GitHub release,
 with notes from the merged pull requests.
@@ -853,8 +857,17 @@ with notes from the merged pull requests.
 No workflow makes a release tag today. After a modern-web-guidance bump,
 "Release after a bump" tries to push the tag with the `GITHUB_TOKEN` of its
 job. The ruleset refuses that token, so the job fails. Its job summary gives
-the commands above with the next tag and the commit. If the release workflow
-does not start after the tag push, run it by hand:
+the commands above with the next tag and the commit.
+
+The job gives the commands only when GitHub gives the cause of the ruleset,
+"Cannot create ref due to creations being restricted". For each other
+failure of the push, the error of the job points to the git output. The job
+also examines the latest release tag. When that tag is not in the history of
+the commit of the run, the run is stale. An example is a new run of an old
+failed run after a later release. The job then fails before the tag and
+gives no commands. Do not make a tag for the commit of a stale run.
+
+If the release workflow does not start after the tag push, run it by hand:
 
 ```sh
 gh workflow run release.yml -R qoax-community/qoax-agent-skills --ref main -f tag=vX.Y.Z
