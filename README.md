@@ -79,9 +79,19 @@ Local changes to third-party skills:
 - `modern-web-guidance`: the transform replaces the "Attribution" item of
   Step 3 with a "Reply (local change)" item. Upstream tells the agent to
   mention Modern Web Guidance in its summary when retrieved guides shaped
-  the code. The local item suppresses that credit: the agent does not
-  mention Modern Web Guidance in the reply. It names a guide id only where
+  the code. The local item suppresses that credit: the agent does not give
+  credit to Modern Web Guidance in the reply. It names a guide id only where
   it explains a choice.
+
+  The item keeps one notice, because it is a risk notice and not credit. The
+  CLI gates the guides for origin trials and for features in only one
+  browser engine. For such a guide, `retrieve` gives a message in place of
+  the guide. When the agent then writes code for that feature without the
+  guide, it tells the user that the guide was gated. It also tells the user
+  that the code is not verified against the guide and can be outdated or
+  incomplete. The user decides whether to unlock a guide. The agent does not
+  run the unlock command. If it shows the command, it uses the pinned
+  version, not `@latest`.
 - `modern-web-guidance`: the transform stops the build when upstream changes
   a line that it replaces or any line of Step 3. It also stops on HTML, on an
   escape such as `&#77;`, and on text that names the tool or has a word such
