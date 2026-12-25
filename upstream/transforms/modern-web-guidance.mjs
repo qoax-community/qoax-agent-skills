@@ -18,7 +18,8 @@
 // 1. A replaced item is not its exact source line, as a list item of one line
 //    under its heading.
 // 2. Step 3, from its heading to the next heading of level 1 to 3, is not the
-//    exact source of the reviewed copy, or another heading says "Step 3".
+//    exact source of the reviewed copy, or another heading has "step 3" in
+//    any letter case, with any white space or none before the 3.
 // 3. A block has a listed word (`words`) or a character that is not ASCII, and
 //    it is not a block of the reviewed copy: the same source lines, under the
 //    same heading, in the same order. Only a --skill-version value may change,
@@ -37,12 +38,14 @@
 //
 // Rules 3 and 4 and the two words of rule 7 are a tripwire. Outside the
 // frontmatter, Step 3 and the blocks of rule 3, upstream can add, change or
-// remove text, for example a new section that tells the agent to install a
-// package. Such text gets through when it has no listed word, splits one over
-// two blocks, changes its letters ("M0dern", "ModernzzWeb"), splits an escape
-// with white space or punctuation ("& #77;", "&\#77;" in code) or uses
-// another encoding (base64, rot13). The required control is a person who
-// reads the whole upstream SKILL.md diff.
+// remove text, and the text gets through when no rule above catches it. An
+// example is a new section in ASCII, with no listed word, that tells the
+// agent to install a package. Text that asks for credit also gets through
+// when it uses other words, splits a listed word over two blocks, changes
+// its letters ("M0dern", "ModernzzWeb"), splits an escape with white space
+// or punctuation ("& #77;", "&\#77;" in code) or uses another encoding
+// (base64, rot13). The required control is a person who reads the whole
+// upstream SKILL.md diff.
 //
 // After a stop: read that diff, change the exact lines here when they changed,
 // and put the new upstream SKILL.md in the place of the reviewed copy. Then

@@ -109,10 +109,12 @@ Local changes to third-party skills:
   can still ask for credit and get through: wording without a listed word, a
   word split over two blocks or with changed letters (`M0dern`), an escape
   split by white space or punctuation (`& #77;`, `&\#77;` in a code span), or
-  an encoding such as base64. The required control is a person who reads the
-  whole upstream `SKILL.md` diff before each update merges. The diff of the
-  copy in this repository is not enough, because it cannot show upstream text
-  that the transform replaces.
+  an encoding such as base64. New text about another subject also gets
+  through, for example a section that tells the agent to install a package.
+  The required control is a person who reads the whole upstream `SKILL.md`
+  diff before each update merges. The diff of the copy in this repository is
+  not enough, because it cannot show upstream text that the transform
+  replaces.
 - `modern-web-guidance`: a line after the frontmatter says that Qoax
   Community changed the file. The transform is
   `upstream/transforms/modern-web-guidance.mjs`.
