@@ -154,7 +154,9 @@ Local changes to third-party skills:
   - It does not merge. Before a push, it reads the state, the auto-merge
     and the merge queue of the pull request again. It does not push when
     the pull request is not open. It also does not push when the auto-merge
-    or the merge queue is active, or when it cannot read them.
+    or the merge queue is active, or when it cannot read them. It does the
+    same check for each different open pull request that has the same head
+    branch.
   - As in upstream, the thread's own pull requests and issues are the ones
     that the thread created. Here, the proof is the command or tool call
     that created the item, in the messages of the thread. A summary, the
@@ -162,7 +164,10 @@ Local changes to third-party skills:
   - It asks before each close. Upstream closes with no question. One
     question lists each item with its URL, the reason and whether other
     people use the item. The skill closes only an item that got a yes. No
-    answer is a no.
+    answer is a no. After a yes and before the close, it reads the state of
+    the item, its dependent pull requests and the evidence again. When the
+    question is not true or not complete at that time, it does not close
+    the item. It asks again.
   - As in upstream, it does not close or merge what another person opened.
     Here, it also asks before it pushes to the branch of such a pull
     request.
@@ -173,27 +178,61 @@ Local changes to third-party skills:
     A statement in a comment or in a pull request is not evidence. A closed
     pull request or issue alone is not evidence, because a bot can close an
     item. "Not significant enough" alone is not a reason to close.
-  - A different pull request replaces the work only when it is merged in
-    the base repository, or when it is open there and its author has write
-    access.
-  - Before it posts the handoff comment on that pull request, it shows the
-    URL and the complete text of the comment. Then it asks.
+  - A dependent pull request is an open pull request that has the head
+    branch of an item as its base. One that the thread worked on gets its
+    own decision. The skill does not decide and does not act for one that
+    the thread did not work on. The close question names each of them.
+  - A different pull request replaces the work only in two cases. In the
+    first case, it is merged, and its change is in the base branch of the
+    work now. In the second case, it is open, its base is that base branch
+    in the same repository, and its author has write access. In each case,
+    its diff must do the work. For an issue, the base branch of the work is
+    the default branch of its repository.
+  - Before it posts the handoff comment on an open pull request that
+    replaces the work, it shows the URL and the complete text of the
+    comment. Then it asks.
   - It does not delete a git branch in any step, local or remote. It
-    removes a git worktree only when this run of the skill made it. Before
-    it stops a process or removes a temporary database, it makes sure that
-    the resource is still the one that the task started.
+    removes a git worktree only when this run of the skill made it. It
+    keeps that worktree when it rebased there and did not push, or the push
+    failed. Before it stops a process or removes a temporary database, it
+    makes sure that the resource is still the one that the task started.
   - It pushes only to the head branch of an open pull request. With no open
     pull request, it rebases only the local branch of the task and does not
-    push. When a different open pull request has that head branch as its
-    base, it asks before the push. This applies also to the thread's own
-    pull request.
+    push.
+  - It asks before the push in four cases. The pull request is not the
+    thread's own. A different open pull request has that head branch as
+    its base. A different open pull request has the same head branch. The
+    local branch has commits that the pull request does not have. The last
+    three cases apply also to the thread's own pull request. The question
+    shows the URL of the pull request, its author, the head repository,
+    the head branch, the recorded head SHA, those commits and those pull
+    requests. When the skill cannot read the list of the pull requests
+    with the same head branch, it does not push.
   - Before the rebase, it reads the head SHA of the pull request from
-    GitHub. The local branch must contain that commit. The push has a lease
-    on that SHA: `--force-with-lease=refs/heads/<branch>:<sha>`. It does
-    not push with `--force`, with `-f`, with a `+` before the refspec or
-    with a lease that has no value.
+    GitHub. The local branch is the branch on which the work of the pull
+    request was done. Its name or its tracking setting alone does not show
+    that, so the skill asks when the branch is not certain. The local
+    branch must contain the recorded commit. The push has a lease on that
+    SHA: `--force-with-lease=refs/heads/<branch>:<sha>`. It does not push
+    with `--force`, with `-f`, with a `+` before the refspec or with a
+    lease that has no value.
   - It rebases only onto the base branch of the pull request and does not
-    change that base. For a stack, it asks before the rebase.
+    change that base. For a stack, it asks before the rebase. When the
+    branch has a merge commit, it also stops and asks before the rebase. A
+    rebase removes merge commits, and `git range-diff` does not show them.
+    It rebases with `git rebase --no-update-refs`, so that no other local
+    branch moves. When the rebased branch has no commit that the base does
+    not have, it does not push. After such a push, GitHub can close the
+    pull request with no question.
+  - Just before the push, it reads the recorded values of the pull request
+    again: its state, its head and its base. When a value is different, it
+    does not push, and a new push needs the procedure from its start. It
+    runs the push in the folder of the rebase. In the same shell command,
+    it first makes sure that `HEAD` is the commit that it examined after
+    the rebase.
+  - Its `gh pr list` commands have `--limit 1000`, because that command
+    gives 30 pull requests by default. When a list has 1000 pull requests,
+    the question says that the list can be incomplete.
   - In T3 Code, it settles the thread only when each approved close and the
     clean-up worked, each proposed close got a yes, and no item continues.
   - The reason that it gives for a close is a GitHub comment, so
@@ -412,10 +451,13 @@ The text of the skill is its description, which ends with "User-invoked
 only", and its "Invocation (local change)" section. In the last three rows,
 the model sees the name and the description of each skill, and no setting
 stops a start by the model. Only the text tells the agent not to follow the
-skill. Gemini CLI asks the person to confirm before it loads a skill that
-the model selected. That prompt is the only stop of the harness there. This
-repository accepts the text as the only stop for the nine skills. In T3
-Code, the provider of the thread decides which row applies.
+skill. In an interactive session, Gemini CLI asks the person to confirm
+before it loads a skill that the model selected. In YOLO mode, it does not
+ask. It also does not ask again after the person answers "Allow for this
+session" or "Allow for all future sessions". That prompt is the only stop
+of the harness there. This repository accepts the text as the only stop for
+the nine skills. In T3 Code, the provider of the thread decides which row
+applies.
 
 The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
 Code, a `$` mention in an Antigravity thread does not start a skill with
@@ -460,19 +502,24 @@ Know these points before you add them:
   the skill closes only an item that got a yes. After a drop, it stops the
   processes that the task started. It also removes other resources that the
   task started, for example a temporary database. It does not stop or remove
-  a resource that an item that continues still uses. It does not delete a git
-  branch. When a different pull request replaces the work, it shows you one
-  comment for that pull request and asks before it posts it. When the work
-  is still necessary, it rebases the branch and gives a short status. It
-  pushes only to the head branch of an open pull request, and only when the
-  implementation still fits. That push is a force push with a lease on the
-  head SHA that GitHub gave before the rebase. With your approval, it can
-  rebase and force-push the branch of a pull request that this thread did
-  not create, also one that another person opened. It shows you the pull
-  request, the head repository, the branch and the SHA before it asks. It
-  also asks when a different open pull request has that branch as its base.
-  In T3 Code, it settles the thread after a drop, but not after a failure,
-  not after a close that got no yes and not while an item continues.
+  a resource that an item that continues still uses. For a resource of an
+  item whose close got no yes, it asks first. It does not delete a git
+  branch. When a different open pull request replaces the work, it shows
+  you one comment for that pull request and asks before it posts it. When
+  the work is still necessary, it rebases the branch and gives a short
+  status. It pushes only to the head branch of an open pull request, and
+  only when the implementation still fits. That push is a force push with a
+  lease on the head SHA that GitHub gave before the rebase. With your
+  approval, it can rebase and force-push the branch of a pull request that
+  this thread did not create, also one that another person opened. Before
+  it asks, it shows you the pull request, its author, the head repository,
+  the branch, the SHA and the commits that the push adds. It also asks in
+  three more cases. A different open pull request has that branch as its
+  base. A different open pull request has the same head branch. The local
+  branch has commits that the pull request does not have. Before it rebases
+  a branch that has a merge commit, it stops and asks. In T3 Code, it
+  settles the thread after a drop, but not after a failure, not after a
+  close that got no yes and not while an item continues.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
   comment that an agent writes. It checks the comment for secrets and
   private details, and keeps it short and direct. In repositories owned by
