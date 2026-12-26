@@ -163,9 +163,11 @@ a replacement.
   DROP for the other items.
 - Before you choose DROP for a PR, find the open PRs that have its head
   branch as their base (a stack):
-  `gh pr list --base <head-branch> --state open`. Decide for each of them
-  separately. In the close question, name them with the item that they
-  depend on. This does not propose their close.
+  `gh pr list -R <owner>/<repo> --base <head-branch> --state open`, in the
+  head repository. Decide for each of them separately. In the close
+  question, name them with the item that they depend on. This does not
+  propose their close. If you cannot read that list, say so in the close
+  question.
 - Evidence for a drop is only what you examined yourself in the git history
   and in the live state of GitHub:
   - GitHub shows that the PR is merged.
@@ -221,6 +223,14 @@ a replacement.
   - For a database, use its full location, its identity and its current use.
 - If you cannot confirm that, or other work uses the resource, leave it and
   report it. A resource that you left and reported is not a failure.
+- When an item is on CONTINUE, or a close got no yes, the clean-up has these
+  limits:
+  - Stop or remove only a resource that belongs to an item on DROP.
+  - Do not stop or remove a resource that an item on CONTINUE uses.
+  - For a resource of an item whose close got no yes, "Close" gives the
+    rule.
+  - If you cannot tell which item a resource belongs to, leave it and
+    report it.
 - In T3 Code, call `unwatch_pull_request` only for a PR that GitHub shows as
   closed or merged.
 - In the final reply, name the git branches and the git worktrees of this
@@ -236,6 +246,7 @@ Where a push is permitted:
   - A different open PR has the head branch as its base. A force push
     changes what that PR shows. Find such PRs in the head repository:
     `gh pr list -R <owner>/<repo> --base <head-branch> --state open`.
+    If you cannot read that list, say so in the question, and ask.
 - In each other case, the push question is not necessary.
 - Show in the push question the URL of the PR, the head repository, the
   head branch and the recorded head SHA. Name each open PR that has the
@@ -303,8 +314,9 @@ branch, and `<remote>` is the git remote that you push to.
    the rebase. If you do not have the recorded SHA, do not push. Report, and
    ask.
 
-   If you rebased in a disposable worktree, the local branch does not have
-   the pushed commits. Say so in the final reply.
+   If you rebased in a disposable worktree, the local branch can be without
+   the pushed commits. Examine it, and say in the final reply where the
+   rebased commits are. Do not remove that worktree when the push failed.
 9. **Lease failure.** If Git refuses the push, do not push again with a new
    SHA. Fetch, look at the new commits, and report.
 

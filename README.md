@@ -459,7 +459,8 @@ Know these points before you add them:
   each close: one question lists each item with its URL and the reason, and
   the skill closes only an item that got a yes. After a drop, it stops the
   processes that the task started. It also removes other resources that the
-  task started, for example a temporary database. It does not delete a git
+  task started, for example a temporary database. It does not stop or remove
+  a resource that an item that continues still uses. It does not delete a git
   branch. When a different pull request replaces the work, it shows you one
   comment for that pull request and asks before it posts it. When the work
   is still necessary, it rebases the branch and gives a short status. It
