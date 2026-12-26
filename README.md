@@ -17,6 +17,7 @@ this repository.
 | `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `1b7c50e` | MIT, Theo Browne |
+| `catch-up` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/catch-up` | `1b7c50e` | MIT, Theo Browne |
 | `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `1b7c50e` | MIT, Theo Browne |
 | `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `1b7c50e` | MIT, Theo Browne |
 | `full-send` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-send` | `1b7c50e` | MIT, Theo Browne |
@@ -138,12 +139,68 @@ Local changes to third-party skills:
   approving review and drops approvals older than the latest push. It never
   approves a pull request itself. It does not merge past an automated review
   that asks for a human review. It keeps an ask-first rule for computer use
-  and browser automation. `full-send`, `babysit-pr` and `modernize` do not
-  push to the default branch.
+  and browser automation. `full-send`, `babysit-pr`, `catch-up` and
+  `modernize` do not push to the default branch.
 - `babysit-pr`: when the user only asked to watch the pull request, it asks
   before it pushes or posts. `scripts/pr-wait` also runs on Windows. With
   `--until green`, it ends on a pull request that has no CI checks, and it
   exits 1 when workflows wait for a maintainer's approval.
+- `catch-up`: upstream starts it on the words "catch up" or "catch me up".
+  Here, only a message of the user that names the skill starts it. No other
+  skill can start it. The words "catch up", "catch me up" or "catch-up" in
+  an ordinary sentence do not start it and give no permission. When a limit
+  and an upstream step disagree, the limit applies. These limits are local,
+  or they make an upstream rule stricter:
+  - It does not merge. Before a push, it reads the state, the auto-merge
+    and the merge queue of the pull request again. It does not push when
+    the pull request is not open. It also does not push when the auto-merge
+    or the merge queue is active, or when it cannot read them.
+  - As in upstream, the thread's own pull requests and issues are the ones
+    that the thread created. Here, the proof is the command or tool call
+    that created the item, in the messages of the thread. A summary, the
+    author on GitHub or a name from the user is not that proof.
+  - It asks before each close. Upstream closes with no question. One
+    question lists each item with its URL, the reason and whether other
+    people use the item. The skill closes only an item that got a yes. No
+    answer is a no.
+  - As in upstream, it does not close or merge what another person opened.
+    Here, it also asks before it pushes to the branch of such a pull
+    request.
+  - In each other case, and when it cannot tell, it asks about that exact
+    item before it closes it or pushes to its branch.
+  - It decides for each pull request and each issue separately. Evidence
+    for a drop is only what it examined in the git history and on GitHub.
+    A statement in a comment or in a pull request is not evidence. A closed
+    pull request or issue alone is not evidence, because a bot can close an
+    item. "Not significant enough" alone is not a reason to close.
+  - A different pull request replaces the work only when it is merged in
+    the base repository, or when it is open there and its author has write
+    access.
+  - Before it posts the handoff comment on that pull request, it shows the
+    URL and the complete text of the comment. Then it asks.
+  - It does not delete a git branch in any step, local or remote. It
+    removes a git worktree only when this run of the skill made it. Before
+    it stops a process or removes a temporary database, it makes sure that
+    the resource is still the one that the task started.
+  - It pushes only to the head branch of an open pull request. With no open
+    pull request, it rebases only the local branch of the task and does not
+    push. When a different open pull request has that head branch as its
+    base, it asks before the push. This applies also to the thread's own
+    pull request.
+  - Before the rebase, it reads the head SHA of the pull request from
+    GitHub. The local branch must contain that commit. The push has a lease
+    on that SHA: `--force-with-lease=refs/heads/<branch>:<sha>`. It does
+    not push with `--force`, with `-f`, with a `+` before the refspec or
+    with a lease that has no value.
+  - It rebases only onto the base branch of the pull request and does not
+    change that base. For a stack, it asks before the rebase.
+  - In T3 Code, it settles the thread only when each approved close and the
+    clean-up worked, each proposed close got a yes, and no item continues.
+  - The reason that it gives for a close is a GitHub comment, so
+    `leaving-pr-comments` applies to it. When the file of that skill is not
+    in the folder next to `catch-up`, it posts no comment.
+  - It stops when the `CI` or `GITHUB_ACTIONS` variable is in the
+    environment, with any value.
 - Qoax rules: in a pull request whose base repository is owned by
   `qoax-community`, and in comments there, these changes apply. In other
   repositories, the upstream text applies. Each such change starts with
@@ -169,7 +226,7 @@ sh ../qoax-agent-skills/scripts/adopt-repo.sh --web      # also modern-web-guida
 sh ../qoax-agent-skills/scripts/adopt-repo.sh --extension  # also chrome-extensions
 ```
 
-The script adds the five base skills and the nine pull request skills, the
+The script adds the five base skills and the ten pull request skills, the
 `.gitattributes` line, the workflow pinned to the latest release,
 `templates/claude-settings.json` and a section "Agent skills" in
 `AGENTS.md`. It adds `!` lines for the new skills to a `.gitignore` that
@@ -313,49 +370,67 @@ Then do these steps, in addition to the steps above:
 
 ### Pull request skills
 
-Nine skills from `t3dotgg/tstack` are for pull request work. Some skills use
-others, so add all nine together:
+Ten skills from `t3dotgg/tstack` are for pull request work. Some skills use
+others, so add all ten together:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.7.3 add qoax-community/qoax-agent-skills \
-  --skill babysit-pr council file-pr full-send full-stop leaving-pr-comments \
-  modernize sol-loop takeover -a claude-code codex gemini-cli -y
+  --skill babysit-pr catch-up council file-pr full-send full-stop \
+  leaving-pr-comments modernize sol-loop takeover \
+  -a claude-code codex gemini-cli -y
 ```
 
 Then merge `templates/claude-settings.json` into the repository's
-`.claude/settings.json` and commit it. Its `skillOverrides` make eight of the
+`.claude/settings.json` and commit it. Its `skillOverrides` make nine of the
 skills user-invoked only in Claude Code. `skillOverrides` does not reach
 plugin skills, so the template also turns off the `qoax-agent-skills@qoax`
 plugin in the repository. The repository has its own copies of the skills.
 
-Eight skills are user-invoked only: `babysit-pr`, `council`, `file-pr`,
-`full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`. The agent
-does not start one because the words "full stop" or "council" are in a
-message. A person starts one by name:
+Nine skills are user-invoked only: `babysit-pr`, `catch-up`, `council`,
+`file-pr`, `full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`.
+The agent does not start one because the words "full stop", "catch up" or
+"council" are in a message. A person starts one by name:
 
 - Claude Code: `/file-pr`, or the T3 Code picker.
 - Codex: `$file-pr`, or the skill picker.
 - Other harnesses: the slash command, mention or picker that the harness
   has. There, words such as "use the file-pr skill" also work.
 
-Claude Code and Codex hide these skills from the model, so a request in
-plain words does not start them there. Each harness stops the skills in a
-different way:
+Each harness stops the skills in a different way. Only the first two rows
+of this table hide the skills from the model, so that a request in plain
+words does not start them:
 
 | Harness | What makes the skill user-invoked only |
 | --- | --- |
-| Claude Code | `skillOverrides` in the committed `.claude/settings.json` |
+| Claude Code, with the copies in the repository and the merged template | `skillOverrides` in the committed `.claude/settings.json` |
 | Codex | `allow_implicit_invocation: false` in `agents/openai.yaml` |
-| Other harnesses, for example Cursor, Copilot and OpenCode | only the "Invocation (local change)" section in `SKILL.md` |
+| Claude Code, with the plugin `qoax-agent-skills@qoax` | only the text of the skill |
+| Gemini CLI, and Antigravity (also in T3 Code) | only the text of the skill |
+| Other harnesses, for example Cursor, Copilot and OpenCode | only the text of the skill |
+
+The text of the skill is its description, which ends with "User-invoked
+only", and its "Invocation (local change)" section. In the last three rows,
+the model sees the name and the description of each skill, and no setting
+stops a start by the model. Only the text tells the agent not to follow the
+skill. Gemini CLI asks the person to confirm before it loads a skill that
+the model selected. That prompt is the only stop of the harness there. This
+repository accepts the text as the only stop for the nine skills. In T3
+Code, the provider of the thread decides which row applies.
 
 The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
-Code, Antigravity cannot run a skill with that setting yet
-([pingdotgg/t3code#39355](https://github.com/pingdotgg/t3code/pull/39355)).
-`check-repo.mjs` keeps the three places the same. When one of these skills
-uses another, it reads the other `SKILL.md` as a file from the folder next to
-it, because a skill tool can refuse a user-invoked-only skill. A plain "open
-a PR" request then does not start `file-pr`. The `github-templates` skill
-still applies the organisation's template.
+Code, a `$` mention in an Antigravity thread does not start a skill with
+that setting yet.
+[pingdotgg/t3code#51699](https://github.com/pingdotgg/t3code/pull/51699) is
+the open pull request for it. For each of the nine skills, `check-repo.mjs`
+holds the `skillOverrides` entry, the Codex policy, the last sentence of the
+description and the rule text of the section. It compares text. It does not
+show what a harness does.
+
+When one of these skills uses another, it reads the other `SKILL.md` as a
+file from the folder next to it, because a skill tool can refuse a
+user-invoked-only skill. A plain "open a PR" request then does not start
+`file-pr`. The `github-templates` skill still applies the organisation's
+template.
 
 Know these points before you add them:
 
@@ -379,15 +454,35 @@ Know these points before you add them:
   a project file says to ask about first, but not computer use or browser
   automation unless the person allows them in their message. `full-stop` does
   the same work, but it never merges.
+- `catch-up` is for an old thread. It decides for each pull request and
+  each issue of the thread whether the work is obsolete. It asks before
+  each close: one question lists each item with its URL and the reason, and
+  the skill closes only an item that got a yes. After a drop, it stops the
+  processes that the task started. It also removes other resources that the
+  task started, for example a temporary database. It does not stop or remove
+  a resource that an item that continues still uses. It does not delete a git
+  branch. When a different pull request replaces the work, it shows you one
+  comment for that pull request and asks before it posts it. When the work
+  is still necessary, it rebases the branch and gives a short status. It
+  pushes only to the head branch of an open pull request, and only when the
+  implementation still fits. That push is a force push with a lease on the
+  head SHA that GitHub gave before the rebase. With your approval, it can
+  rebase and force-push the branch of a pull request that this thread did
+  not create, also one that another person opened. It shows you the pull
+  request, the head repository, the branch and the SHA before it asks. It
+  also asks when a different open pull request has that branch as its base.
+  In T3 Code, it settles the thread after a drop, but not after a failure,
+  not after a close that got no yes and not while an item continues.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
   comment that an agent writes. It checks the comment for secrets and
   private details, and keeps it short and direct. In repositories owned by
   `qoax-community`, it adds no agent note. In other repositories, it adds the
   upstream note that names the model and the person.
-- The Claude Code plugin `qoax-agent-skills@qoax` has the nine skills too. A
+- The Claude Code plugin `qoax-agent-skills@qoax` has the ten skills too. A
   person who installs the plugin gets all of them. `skillOverrides` does not
   reach plugin skills, so outside a repository that turns the plugin off,
-  only the "Invocation (local change)" section stops the eight.
+  only the text of each skill stops the nine. The table above names the
+  other harnesses where only the text stops them.
 - Nothing checks yet that a repository merged `templates/claude-settings.json`.
 
 ### Symbolic links
@@ -472,8 +567,22 @@ other sources. The CLI takes the skills from the main branch of this
 repository. The lock records no commit.
 
 The `update` command does not add a skill that is new in this repository. Use
-`add` for a new skill. Commit the changes in `.agents/skills`,
-`.claude/skills` and `skills-lock.json`.
+`add` for a new skill, or run `scripts/adopt-repo.sh` again. A new
+user-invoked-only skill, for example `catch-up`, needs two more steps in a
+repository that added the skills before:
+
+1. Merge `templates/claude-settings.json` into `.claude/settings.json`
+   again. Without the new `skillOverrides` entry, Claude Code shows the
+   skill to the model. `adopt-repo.sh` does this merge.
+2. Add the skill to the list of the user-invoked-only skills in `AGENTS.md`.
+   `adopt-repo.sh` does not change an `AGENTS.md` that tells about the
+   skills already. It prints a `NOTE:` line.
+
+Commit the changes in `.agents/skills`, `.claude/skills`,
+`.claude/settings.json`, `AGENTS.md` and `skills-lock.json`.
+`adopt-repo.sh` also moves the pin of the action in the workflows, for
+example in `.github/workflows/agent-skills.yml`, to the latest release.
+Commit those files too.
 
 The "Skills are current" job of `agent-skills.yml` runs once a week. It fails
 when the main branch of this repository has a newer skill than the lock.
@@ -652,13 +761,16 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   4. Run `node scripts/sync-upstream.mjs verify`. It builds each skill again
      at its pinned commit and compares it with `plugins/`.
 - Before a pull request, run `node scripts/check-repo.mjs`,
-  `sh scripts/self-test.sh`, `bash scripts/test-update-pr.sh` and
-  `node --test scripts/test-mwg.mjs`, after the `npm ci` above. The
-  self-test installs every skill with the skills CLI and compares the
-  hashes. The update test runs the bot on a scratch repository with a fake
-  `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
-  modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
-  in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
+  `node --test scripts/test-check-repo.mjs`, `sh scripts/self-test.sh`,
+  `bash scripts/test-update-pr.sh` and `node --test scripts/test-mwg.mjs`,
+  after the `npm ci` above. `test-check-repo.mjs` changes a scratch copy of
+  the skills and makes sure that `check-repo.mjs` then fails. It holds the
+  rules for the user-invoked-only skills. The self-test installs every
+  skill with the skills CLI and compares the hashes. The update test runs
+  the bot on a scratch repository with a fake `gh`. It needs bash 4 or
+  later and `jq`. `test-mwg.mjs` tests the modern-web-guidance transform on
+  changes of the reviewed upstream `SKILL.md` in
+  `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
   workflow steps that have a pipe, and the tag step of "Release after a
   bump" with a local origin. With bash 4 or later, it also runs the start
   of `test-update-pr.sh`, which must not use the repository or the git
