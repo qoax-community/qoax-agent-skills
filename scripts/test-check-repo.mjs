@@ -120,6 +120,21 @@ const newDescription = (lines) => (text) => inFront(text, (front) => swap(front,
 // The first list item of the section, to its last line.
 const firstItem = /- The user invoked it in their own message:[\s\S]*?skill"\.\n/;
 const quotedParagraph = /Quoted, negated or pasted text[\s\S]*?stop and report instead\./;
+// text with one more block after the list of the section, with an empty line
+// before the block. The list of each section here has no empty line in it.
+const afterList = (block) => (text) => {
+  const end = text.indexOf("\n\n", text.indexOf("- The user invoked it in their own message:"));
+  return `${text.slice(0, end)}\n\n${block}${text.slice(end)}`;
+};
+// The starts of a line that Markdown reads as a list item, each with its name.
+const markers = [
+  ["*", "* "],
+  ["+", "+ "],
+  ["1.", "1. "],
+  ["10)", "10) "],
+  ["- and a tab", "-\t"],
+  ["- at the end of its line", "-\n  "],
+];
 
 // Run the check on a copy with all the changes. It must fail, and its output
 // must match each message.
@@ -149,6 +164,7 @@ const message = {
   flag: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: remove disable-model-invocation until T3 Code starts such a skill`),
   paragraph: (skill, start) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: ${start.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}`),
   other: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: Quoted, negated or pasted text does not invoke it\\.`),
+  comment: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have no HTML comment`),
 };
 
 test("the list: the template makes these nine skills, and no other skill, user-invoked only", () => {
@@ -253,6 +269,14 @@ for (const skill of userOnly) {
   test(`${skill}, section: a list item after an empty line fails`, () => {
     fails(skillText(skill, (text) => text.replace(firstItem, (item) => `${item}\n- A message has the words of its name.\n`)), message.start(skill));
   });
+  for (const [name, marker] of markers) {
+    test(`${skill}, section: a list item after the list with the marker "${name}" fails`, () => {
+      fails(skillText(skill, afterList(`${marker}A message has the words of its name.`)), message.start(skill));
+    });
+  }
+  test(`${skill}, section: a list item in an HTML comment after the list fails`, () => {
+    fails(skillText(skill, afterList("<!--\n- A message has the words of its name.\n-->")), message.comment(skill));
+  });
   test(`${skill}, section: an indented paragraph in the last list item fails`, () => {
     const more = (text) => {
       const end = text.indexOf("\n\n", text.indexOf("- The user invoked it in their own message:"));
@@ -304,6 +328,14 @@ for (const [skill, paragraphs] of Object.entries(noCallingSkill)) {
     fails(skillText(skill, (text) => swap(text, `skill".\n\n`, `skill".\n\n${item}\n`)), message.start(skill));
     fails(skillText(skill, (text) => swap(swap(text, "only when this is true:", "only when one of these is true:"), `skill".\n\n`, `skill".\n\n${item}\n`)), message.start(skill));
   });
+  test(`${skill}, section: the list item for a calling skill with a tab after its marker fails`, () => {
+    const item = "-\tA skill that the user invoked in that way tells you to follow this one,\n  directly or through another skill that it told you to follow.";
+    fails(skillText(skill, afterList(item)), message.start(skill));
+  });
+  test(`${skill}, section: the list item for a calling skill in an HTML comment fails`, () => {
+    const item = "- A skill that the user invoked in that way tells you to follow this one,\n  directly or through another skill that it told you to follow.";
+    fails(skillText(skill, afterList(`<!--\n${item}\n-->`)), message.comment(skill));
+  });
   for (const [start, inFile, inMessage] of paragraphs) {
     test(`${skill}, section: the paragraph "${start} ..." without one sentence fails`, () => {
       fails(skillText(skill, (text) => swap(text, inFile, "")), message.paragraph(skill, inMessage));
@@ -337,6 +369,10 @@ test("section: the two list items with an empty line between them pass", () => {
 
 test('section: a "## " line in a fenced code block does not end the section', () => {
   passes(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => `\`\`\`md\n## Example\n\`\`\`\n\n${paragraph}`)));
+});
+
+test("section: an HTML comment before the section passes", () => {
+  passes(skillText("takeover", (text) => swap(text, heading, `<!-- A note for a maintainer. -->\n\n${heading}`)));
 });
 
 test("frontmatter: a description on separate lines that ends with the sentence passes", () => {

@@ -190,10 +190,11 @@ const noCallingSkill = new Map([
 // block is a paragraph or one list item. `list` is true for a list item, and
 // for an indented block, which Markdown reads as a part of the item before
 // it. Null when the text has no such heading. A heading line in a fenced code
-// block or in an HTML comment is not a heading, and text in an HTML comment
-// is not text of the section.
+// block or in an HTML comment is not a heading. `commentMark` replaces each
+// HTML comment, so that `invocationErrors` can find a comment in the section.
+const commentMark = "\u0000";
 function invocationSection(text) {
-  const lines = body(text).replace(/<!--[\s\S]*?-->/g, "").split("\n");
+  const lines = body(text).replace(/<!--[\s\S]*?-->/g, commentMark).split("\n");
   let fence = null;
   const fenced = lines.map((line) => {
     const mark = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1][0];
@@ -212,8 +213,9 @@ function invocationSection(text) {
       open = null;
       continue;
     }
-    // A list item starts a block also with no empty line before it.
-    const item = /^(?:[-*+]|\d+[.)])(?: |$)/.test(line);
+    // A list item starts a block also with no empty line before it. Markdown
+    // reads each of these markers as a list item, also with a tab after it.
+    const item = /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(line);
     if (open === null || item) {
       open = { list: item || /^\s/.test(line), words: [] };
       blocks.push(open);
@@ -225,7 +227,9 @@ function invocationSection(text) {
 
 // The rule text that the section of each user-invoked-only skill must have.
 // A heading alone, a different list, one more list item (also after an empty
-// line) or the reverse of a paragraph must not pass.
+// line) or the reverse of a paragraph must not pass. An HTML comment must not
+// pass, because an agent reads the file as text and thus reads a rule that is
+// in a comment.
 function invocationErrors(skill, section) {
   const user = `- The user invoked it in their own message: the \`/${skill}\` command, a \`$${skill}\` or \`@${skill}\` mention, a picker entry, or words such as "use the ${skill} skill".`;
   const calling = "- A skill that the user invoked in that way tells you to follow this one, directly or through another skill that it told you to follow.";
@@ -249,6 +253,7 @@ function invocationErrors(skill, section) {
     found.push(`must start with "Follow this skill only when one of these is true:" and only these two list items: ${user} ${calling}`);
   }
   if (!paragraphs.includes(other)) found.push(`must have this paragraph: ${other}`);
+  if (section.some((block) => block.text.includes(commentMark))) found.push("must have no HTML comment");
   return found;
 }
 
