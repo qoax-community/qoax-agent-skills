@@ -65,6 +65,10 @@ that its limits change. Before you do a step, read its limits again.
 
 In these limits, an item is a PR or an issue.
 
+`gh pr list` gives 30 PRs at most when it has no limit. Keep the
+`--limit 1000` of the commands below. If a list has 1000 PRs, say in the
+question that uses it that the list can be incomplete.
+
 ### The request and a question (all steps)
 
 - A "catch up" request is an invocation of this skill by the rules of the
@@ -140,11 +144,14 @@ put the item in one of these three categories:
 
 A PR is a replacement of our work only when one of these is true. Step 1
 calls its author "a core teammate". Step 2A calls it "a teammate's open PR".
+Here, "our base branch" is the base branch of our PR in its base
+repository. For an issue, it is the default branch of its repository.
 
-- GitHub shows that the PR is merged in the base repository of our work.
-- The PR is open in that repository, and its author has write access to
-  that repository. Examine the access. This command must give `admin` or
-  `write`:
+- GitHub shows that the PR is merged, and its change is in our base branch
+  now. Examine the code of that branch.
+- The PR is open, and its base is our base branch, in the same repository.
+  Its author has write access to that repository. Examine the access. This
+  command must give `admin` or `write`:
 
   ```sh
   gh api repos/<owner>/<repo>/collaborators/<login>/permission \
@@ -162,12 +169,18 @@ a replacement.
 - Decide for each PR and each issue separately. DROP for one item is not
   DROP for the other items.
 - Before you choose DROP for a PR, find the open PRs that have its head
-  branch as their base (a stack):
-  `gh pr list -R <owner>/<repo> --base <head-branch> --state open`, in the
-  head repository. Decide for each of them separately. In the close
-  question, name them with the item that they depend on. This does not
-  propose their close. If you cannot read that list, say so in the close
-  question.
+  branch as their base (a stack). These are its dependent PRs. Run this
+  command in the head repository:
+
+  ```sh
+  gh pr list -R <owner>/<repo> --base <head-branch> --state open --limit 1000
+  ```
+
+  A dependent PR that this thread worked on gets its own decision. Do not
+  decide and do not act for a dependent PR that this thread did not work
+  on. In the close question, name each dependent PR with the item that it
+  depends on. This does not propose their close. If you cannot read that
+  list, say so in the close question.
 - Evidence for a drop is only what you examined yourself in the git history
   and in the live state of GitHub:
   - GitHub shows that the PR is merged.
@@ -192,6 +205,11 @@ a replacement.
     to it, reviewed it, pushed to its branch or linked work to it.
 - Ask for a separate yes or no for each item. Close only an item that got a
   yes.
+- After a yes, and before the close, read these again: the state of the
+  item, its dependent PRs and the evidence. If what the close question
+  said about that item is not true or not complete now, do not close the
+  item. Ask again. An example is a replacement that someone closed without
+  a merge.
 - Do not propose the close of another person's item.
 - A refused close leaves that item open and the thread unsettled. A close
   with no answer does the same. This is not a failure.
@@ -241,18 +259,38 @@ a replacement.
 Where a push is permitted:
 
 - Push only to the head branch of an open PR.
-- Ask first in these two cases. This is the push question.
+- Ask first in these four cases. This is the push question.
   - The PR is not this thread's own.
   - A different open PR has the head branch as its base. A force push
     changes what that PR shows. Find such PRs in the head repository:
-    `gh pr list -R <owner>/<repo> --base <head-branch> --state open`.
+
+    ```sh
+    gh pr list -R <owner>/<repo> --base <head-branch> --state open --limit 1000
+    ```
+
     If you cannot read that list, say so in the question, and ask.
+  - A different open PR has the same head branch. The push changes that
+    PR too. Find such PRs in the base repository, and in the head
+    repository when it is a different one:
+
+    ```sh
+    gh pr list -R <owner>/<repo> --head <head-branch> --state open \
+      --limit 1000 --json url,baseRefName,headRepositoryOwner,headRepository
+    ```
+
+    The filter reads only the name of the branch. Use only the PRs whose
+    head repository is the recorded head repository. If you cannot read
+    that list, do not push.
+  - `HEAD` has commits that the PR does not have (part 3 of the
+    procedure).
 - In each other case, the push question is not necessary.
-- Show in the push question the URL of the PR, the head repository, the
-  head branch and the recorded head SHA. Name each open PR that has the
-  head branch as its base. Say that the push is a rebase with a force
-  push, which replaces the history of that branch. If the destination or
-  the SHA changes after the answer, ask again.
+- Show in the push question the URL of the PR, its author, the head
+  repository, the head branch and the recorded head SHA. If the PR is
+  another person's, say so. List the commits of `HEAD` that the PR does
+  not have. Name each different open PR that has the head branch as its
+  base, or that has the same head branch. Say that the push is a rebase
+  with a force push, which replaces the history of that branch. If a value
+  that the question showed changes after the answer, ask again.
 - If no open PR exists, do not push. This applies when the task never had a
   PR, and when its PR is closed or merged. You can rebase the local task
   branch that this thread made, and no other branch. Report that it is not
@@ -260,48 +298,89 @@ Where a push is permitted:
 - Do not rewrite the remote branch that was the head of a closed or merged
   PR.
 
-For each push, do this procedure from its start to its end. A name in bold
-is the name of a part. In the commands, `<branch>` is the recorded head
-branch, and `<remote>` is the git remote that you push to.
+How to rebase, with or without a PR. In the commands, `<base>` is the
+commit of the base branch that you fetched for this rebase.
+
+- Before each rebase, look for merge commits:
+  `git rev-list --merges <base>..HEAD`. A rebase removes merge commits, and
+  `git range-diff` does not show them. If the command lists a commit, do
+  not rebase and do not push. Show each listed commit with the changes
+  that it made itself (`git show --remerge-diff <sha>`), and ask if the
+  user wants the rebase. After a yes, the result of the rebase must keep
+  each of those changes. If you cannot show that it does, do not push.
+- Rebase with `git rebase --no-update-refs <base>`. When the
+  `rebase.updateRefs` setting is on, a plain rebase also moves other local
+  branches.
+
+For each push, do this procedure from its start to its end. Before you
+start it again after a rebase that you did not push, move `HEAD` back to
+the commit from before that rebase. A name in bold is the name of a part.
+In the commands, `<branch>` is the recorded head branch, and `<remote>` is
+the git remote that you push to.
 
 1. **Record.** Read these values of the PR from GitHub: its state, the head
    repository, the head branch, the head SHA, the base repository and the
    base branch. Write them in this thread. In step 2B.1, "the pre-rebase
    head SHA" is this recorded SHA, and "the base" is this base branch. The
-   base repository is the repository of the PR. This command gives the
-   other values:
+   base repository is the repository in `url`. This command gives the
+   values:
 
    ```sh
-   gh pr view <url> --json \
-     state,headRepositoryOwner,headRepository,headRefName,headRefOid,baseRefName
+   gh pr view <url> \
+     --json url,state,headRepositoryOwner,headRepository \
+     --json headRefName,headRefOid,baseRefName
    ```
 2. **Base.** Rebase only onto the base branch of the PR. Never change the
    base of a PR. If the base branch is not the default branch of the base
    repository (a stack), stop and ask before the rebase. Do the same if the
    base branch was merged or deleted.
 3. **Head.** Fetch the recorded head from the head repository. Use the tip
-   of the local branch of this PR as `HEAD`. That is the local branch that
-   tracks the head branch, or that has its name. If no such branch exists,
-   make one at the recorded head. `HEAD` must contain the recorded head:
+   of the local branch of this PR as `HEAD`. That is the branch on which
+   the work of this PR was done. Its name or its tracking setting alone
+   does not show this. A branch that someone made from `origin/<branch>`
+   for other work also tracks it. A branch with the same name can track a
+   different remote. If more than one branch can be the correct one, or
+   none is certain, ask. If no such branch exists, make one at the
+   recorded head.
+
+   `HEAD` must contain the recorded head:
    `git merge-base --is-ancestor <recorded-sha> HEAD` must give exit status
    0. If it does not, do not rebase and do not push. Report the commits that
-   `HEAD` does not have (`git log HEAD..<recorded-sha>`), and ask.
+   `HEAD` does not have (`git log HEAD..<recorded-sha>`), and ask what to
+   do with them. No answer permits a push while `HEAD` does not contain the
+   recorded head.
+
+   Then read the commits that the PR does not have:
+   `git log <recorded-sha>..HEAD`. The push would publish them. If one of
+   them is not a part of the work of this PR, or you cannot tell, do not
+   rebase and do not push. In that case, show those commits, and ask what
+   to do with them. Then continue with this `HEAD` only if the user says
+   that each of them belongs in this PR.
 4. **Question.** If "Where a push is permitted" tells you to ask, ask the
    push question now.
 5. **Rebase.** Fetch the base branch from the base repository. `origin` can
-   be a different repository. Rebase, and examine the result as step 2B.1
-   says.
-6. **State and merge settings.** Run the command of "No merge" now. It
-   reads the state of the PR again. If the PR is not open now, do not push.
-   Report.
+   be a different repository. Rebase as "How to rebase" says, and examine
+   the result as step 2B.1 says. Write the SHA of the examined `HEAD` in
+   this thread. Then count the commits of `HEAD` that the base does not
+   have: `git rev-list --count <base>..HEAD`. If the count is 0, do not
+   push. GitHub closes a PR when its head branch has no such commit, and
+   that is a close with no close question. Report it. The item is then a
+   candidate for DROP, with the close question.
+6. **State and merge settings.** Run the command of part 1 again now. If a
+   value is different from the record, or you cannot read it, do not push.
+   Stop and report. A new push needs this procedure from its start. Then
+   do the check of "No merge" for this PR, and for each different open PR
+   that has the same head branch.
 7. **Destination.** Find the default branch of the repository that you push
    to: `gh api repos/<owner>/<repo> --jq .default_branch`. Never push when
    `<branch>` is the default branch. If you cannot find the default branch,
    do not push. Stop and report. Make sure that `<remote>` pushes to the
    head repository: `git remote get-url --push --all <remote>` must give
    only one URL, the URL of the head repository.
-8. **Push.** Push only with an explicit destination and a lease on the
-   recorded SHA:
+8. **Push.** Run the push in the folder where you rebased. In the same
+   shell command, before the push, make sure that `git rev-parse HEAD`
+   gives the SHA that you wrote in part 5. If it does not, do not push.
+   Push only with an explicit destination and a lease on the recorded SHA:
 
    ```sh
    git push --no-follow-tags --recurse-submodules=no \
@@ -310,13 +389,14 @@ branch, and `<remote>` is the git remote that you push to.
    ```
 
    Never use `--force`, `-f`, a `+` before the refspec, or
-   `--force-with-lease` without the value. Do not read the SHA again after
-   the rebase. If you do not have the recorded SHA, do not push. Report, and
-   ask.
+   `--force-with-lease` without the value. The lease takes only the SHA of
+   part 1, never a SHA that you read later. If you do not have the recorded
+   SHA, do not push. Report, and ask.
 
    If you rebased in a disposable worktree, the local branch can be without
    the pushed commits. Examine it, and say in the final reply where the
-   rebased commits are. Do not remove that worktree when the push failed.
+   rebased commits are. Do not remove that worktree when you did not push
+   or the push failed.
 9. **Lease failure.** If Git refuses the push, do not push again with a new
    SHA. Fetch, look at the new commits, and report.
 
