@@ -165,9 +165,9 @@ Local changes to third-party skills:
     question lists each item with its URL, the reason and whether other
     people use the item. The skill closes only an item that got a yes. No
     answer is a no. After a yes and before the close, it reads the state of
-    the item, its dependent pull requests and the evidence again. When the
-    question is not true or not complete at that time, it does not close
-    the item. It asks again.
+    the item, its use by other people, its dependent pull requests and the
+    evidence again. When the question is not true or not complete at that
+    time, it does not close the item. It asks again.
   - As in upstream, it does not close or merge what another person opened.
     Here, it also asks before it pushes to the branch of such a pull
     request.
@@ -220,34 +220,50 @@ Local changes to third-party skills:
   - It rebases only onto the base branch of the pull request and does not
     change that base. For a stack, it asks before the rebase. When the
     branch has a merge commit, it also stops and asks before the rebase. A
-    rebase removes merge commits, and `git range-diff` does not show them.
-    After a yes, it pushes only when it can show that the result keeps each
-    change that a merge commit made itself. One way is a comparison of two
-    diffs: `git diff` from the old `HEAD` to the new one, and `git diff`
-    from the merge base of the old `HEAD` and the base branch to that
-    branch. The two must give the same text. It rebases with
+    rebase removes merge commits, and `git range-diff` does not show that.
+    The question shows each merge commit with
+    `git show --no-relative --remerge-diff`. With `--no-relative`, the
+    `diff.relative` setting of Git hides no file. When a merge commit has
+    more than two parents, the skill stops and reports. After a yes, it
+    pushes only when it can show that the result keeps each change of the
+    old `HEAD`. One way is `git merge-tree --write-tree` with the old
+    `HEAD` and the base: it must give the tree of the new `HEAD`. When the
+    skill cannot show that, it does not push.
+  - Before each rebase, it writes the folder, the branch (or the detached
+    state) and the SHA of `HEAD` in the thread. For a pull request, it
+    writes them when it examines the local branch. Just before the rebase,
+    it stops when the branch or that SHA is different. It rebases with
     `git rebase --no-update-refs`, so that no other local branch moves.
     When the rebased branch has no commit that the base does not have, it
     does not push. After such a push, GitHub can close the pull request
     with no question.
   - Just before the push, it reads the recorded values of the pull request
-    again: its state, its head and its base. It also reads the list of the
-    open pull requests with the same head branch again. When a value is
-    different, or that list has a new pull request, it does not push. A new
-    push then needs the procedure from its start. It runs the push in the
+    again: its state, its head and its base. It also reads two lists again:
+    the open pull requests that have the head branch as their base, and
+    the open pull requests with the same head branch. It does not push
+    when a value is different, a list has a new pull request, a listed
+    pull request changed its base, or it cannot compare them. A new push
+    then needs the procedure from its start. It runs the push in the
     folder of the rebase. In the same shell command, it first makes sure
     that `HEAD` is the commit that it examined after the rebase.
-  - Before each rebase, it writes the SHA of `HEAD` in the thread. Before
-    it starts the procedure again after a rebase that it did not push, it
-    reads `HEAD` in the folder of that rebase. When that `HEAD` is the
-    rebased commit, it moves it back to the written commit with
-    `git -C <folder> reset --keep`. That command does not remove
-    uncommitted changes. When it fails, the skill stops and reports.
+  - Before it starts the procedure again after a rebase that it did not
+    push, it examines the folder of that rebase. The skill stops if the
+    branch, the detached state or the commit changed, or the index or the
+    worktree is not clean. Then it moves `HEAD` back to the written commit
+    with `git -C <folder> reset --keep`. When that command fails, the skill
+    also stops and reports.
+  - The rebase text needs Git 2.38 or later, for
+    `git rebase --no-update-refs` and `git merge-tree --write-tree`.
+    `git show --remerge-diff` needs Git 2.36. With an older Git, these
+    commands fail and the agent stops.
   - Its `gh pr list` commands have `--limit 1000`, because that command
     gives 30 pull requests by default. When a list has 1000 pull requests,
     the question says that the list can be incomplete.
   - In T3 Code, it settles the thread only when each approved close and the
-    clean-up worked, each proposed close got a yes, and no item continues.
+    clean-up worked, each proposed close got a yes, and nothing continues.
+    Work with no pull request and no issue, for example a local branch, also
+    counts. The clean-up does not stop or remove a resource that such work
+    uses.
   - The reason that it gives for a close is a GitHub comment, so
     `leaving-pr-comments` applies to it. When the file of that skill is not
     in the folder next to `catch-up`, it posts no comment.
@@ -516,7 +532,7 @@ Know these points before you add them:
   the skill closes only an item that got a yes. After a drop, it stops the
   processes that the task started. It also removes other resources that the
   task started, for example a temporary database. It does not stop or remove
-  a resource that an item that continues still uses. For a resource of an
+  a resource that work that continues still uses. For a resource of an
   item whose close got no yes, it asks first. It does not delete a git
   branch. When a different open pull request replaces the work, it shows
   you one comment for that pull request and asks before it posts it. When
@@ -533,7 +549,7 @@ Know these points before you add them:
   branch has commits that the pull request does not have. Before it rebases
   a branch that has a merge commit, it stops and asks. In T3 Code, it
   settles the thread after a drop, but not after a failure, not after a
-  close that got no yes and not while an item continues.
+  close that got no yes and not while work continues.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
   comment that an agent writes. It checks the comment for secrets and
   private details, and keeps it short and direct. In repositories owned by
@@ -635,7 +651,15 @@ repository that added the skills before:
 1. Merge `templates/claude-settings.json` into `.claude/settings.json`
    again. Without the new `skillOverrides` entry, Claude Code shows the
    skill to the model. `adopt-repo.sh` does this merge.
-2. Add the skill to the list of the user-invoked-only skills in `AGENTS.md`.
+2. Add the skill to the list of the user-invoked-only skills in `AGENTS.md`,
+   and correct the count. If that section does not have this sentence, add
+   it after the list:
+
+   ```text
+   The words "catch up", "full stop" or "council" in an ordinary
+   sentence do not name a skill and do not start one.
+   ```
+
    `adopt-repo.sh` does not change an `AGENTS.md` that tells about the
    skills already. It prints a `NOTE:` line.
 
