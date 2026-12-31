@@ -151,6 +151,10 @@ const descriptionFirst = (text) =>
   });
 
 const skillText = (skill, change) => (dir) => edit(skillFile(dir, skill), change);
+// The description of a skill in a different layout: a YAML style, or the
+// place of the key. A skill can have that layout already. Then the file does
+// not change, which is no error here.
+const skillLayout = (skill, layout) => (dir) => writeFileSync(skillFile(dir, skill), layout(readFileSync(skillFile(dir, skill), "utf-8")));
 const noEntry = (skill) => (dir) =>
   edit(settingsFile(dir), (text) => {
     const data = JSON.parse(text);
@@ -743,7 +747,7 @@ test("frontmatter: a description on separate lines that ends with the sentence p
 for (const style of Object.keys(styles)) {
   test(`frontmatter: the rules for the description hold when it is ${style}`, () => {
     for (const skill of ["catch-up", "council"]) {
-      const styled = skillText(skill, restyle(style));
+      const styled = skillLayout(skill, restyle(style));
       passes(styled);
       fails([styled, skillText(skill, noDescriptionSentence)], message.says(skill));
       fails([styled, skillText(skill, descriptionEnd("Not when the user is away."))], message.ends(skill));
@@ -754,7 +758,7 @@ for (const style of Object.keys(styles)) {
 
 test("frontmatter: the rules for the description hold when it is the first key", () => {
   const skill = "catch-up";
-  const first = skillText(skill, descriptionFirst);
+  const first = skillLayout(skill, descriptionFirst);
   passes(first);
   fails([first, skillText(skill, noDescriptionSentence)], message.says(skill));
   fails([first, skillText(skill, descriptionEnd("Not when the user is away."))], message.ends(skill));
