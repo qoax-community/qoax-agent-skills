@@ -15,6 +15,10 @@
 // one skill together (the settings entry, the Codex policy, the description
 // sentence and the section) fails the first test here.
 //
+// The check reads Markdown one line after the other. Some tests give it a
+// text that a CommonMark parser reads in a different way, for example a
+// fenced code block in a list item. The check must then stop and fail.
+//
 // The tests compare text. They do not show what a harness does with a skill.
 //
 // Usage: node --test scripts/test-check-repo.mjs
@@ -41,6 +45,8 @@ const noCallingSkill = {
 };
 const plugin = "qoax-agent-skills";
 
+// Each test removes its copy when it ends. This hook removes the folder of
+// the copies, and a copy that a stopped test left.
 const scratch = mkdtempSync(join(tmpdir(), "test-check-repo-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let folders = 0;
@@ -92,6 +98,58 @@ function inFront(text, change) {
   return `${change(text.slice(0, end + 1))}${text.slice(end + 1)}`;
 }
 
+// The parts of a frontmatter around its description: the text before the
+// key, the value on one line, and the text after the complete scalar. The
+// scalar can have each YAML style that the check reads: a block scalar (">"
+// or "|", also with "-" or "+"), a plain value or a quoted value. Thus a
+// test does not depend on the style that a skill has.
+function descriptionParts(front) {
+  const lines = front.split("\n");
+  const start = lines.findIndex((line) => /^description:(?: |$)/.test(line));
+  assert.notEqual(start, -1, "the frontmatter must have a description");
+  let end = start + 1;
+  while (end < lines.length && /^(?: |$)/.test(lines[end])) end++;
+  while (lines[end - 1].trim() === "") end--;
+  const header = lines[start].slice("description:".length).trim();
+  const more = lines.slice(start + 1, end).map((line) => line.trim()).filter((line) => line !== "");
+  let value = header;
+  if (/^[|>][-+]?$/.test(header)) {
+    value = more.join(" ");
+  } else {
+    assert.equal(more.length, 0, "a plain or quoted description must be on one line");
+    if (header.startsWith('"')) value = JSON.parse(header);
+    if (header.startsWith("'")) value = header.slice(1, -1).replaceAll("''", "'");
+  }
+  return { before: lines.slice(0, start).map((line) => `${line}\n`).join(""), value, rest: lines.slice(end).join("\n") };
+}
+// The frontmatter with its complete description scalar replaced by this YAML
+// scalar.
+function frontWith(front, scalar) {
+  const { before, rest } = descriptionParts(front);
+  return `${before}description: ${scalar}\n${rest}`;
+}
+// text with the complete description scalar replaced by this YAML scalar.
+const newDescription = (scalar) => (text) => inFront(text, (front) => frontWith(front, scalar));
+// text with the value of the description changed. `change` gets the value on
+// one line. The result is a folded block scalar.
+const describe = (change) => (text) => inFront(text, (front) => frontWith(front, `>-\n  ${change(descriptionParts(front).value)}`));
+// The same value in a different YAML style.
+const lineWrap = (value) => value.match(/\S.{0,60}(?= |$)/g).map((line) => `  ${line.trim()}`).join("\n");
+const styles = {
+  'a literal block ("|-")': (value) => `|-\n${lineWrap(value)}`,
+  'a folded block (">")': (value) => `>\n${lineWrap(value)}`,
+  'a block that keeps the last line breaks (">+")': (value) => `>+\n${lineWrap(value)}\n`,
+  "a value in double quotation marks": (value) => JSON.stringify(value),
+  "a value in single quotation marks": (value) => `'${value.replaceAll("'", "''")}'`,
+};
+const restyle = (style) => (text) => inFront(text, (front) => frontWith(front, styles[style](descriptionParts(front).value)));
+// The description as the first key of the frontmatter, before the name.
+const descriptionFirst = (text) =>
+  inFront(text, (front) => {
+    const name = front.match(/^name: .*\n/m)[0];
+    return `${swap(front, name, "")}${name}`;
+  });
+
 const skillText = (skill, change) => (dir) => edit(skillFile(dir, skill), change);
 const noEntry = (skill) => (dir) =>
   edit(settingsFile(dir), (text) => {
@@ -112,52 +170,84 @@ const heading = "## Invocation (local change)\n";
 const sentence = "User-invoked only: slash command, $ mention, @ mention or picker.";
 // The section from its heading to the next "## " heading or the end.
 const sectionOf = /## Invocation \(local change\)\n[\s\S]*?(?=\n## |$)/;
-const noDescriptionSentence = (text) => inFront(text, (front) => swap(front, /\s+User-invoked\s+only:\s+slash\s+command,\s+\$\s+mention,\s+@\s+mention\s+or\s+picker\./, ""));
-const descriptionStart = (line) => (text) => inFront(text, (front) => swap(front, "description: >-\n", `description: >-\n  ${line}\n`));
-// The description is the last key of each frontmatter here.
+const noDescriptionSentence = describe((value) => swap(value, ` ${sentence}`, ""));
+const descriptionStart = (line) => describe((value) => `${line} ${value}`);
+const descriptionEnd = (line) => describe((value) => `${value} ${line}`);
+// One more line at the end of the frontmatter, for a new key.
 const frontEnd = (lines) => (text) => inFront(text, (front) => `${front}${lines}\n`);
-const newDescription = (lines) => (text) => inFront(text, (front) => swap(front, /^description:[\s\S]*$/m, `description: ${lines}\n`));
 // The first list item of the section, to its last line.
 const firstItem = /- The user invoked it in their own message:[\s\S]*?skill"\.\n/;
 const quotedParagraph = /Quoted, negated or pasted text[\s\S]*?stop and report instead\./;
+// The end of the list of the section. The list of each section here has no
+// empty line in it.
+const listStart = "- The user invoked it in their own message:";
+const listEnd = (text) => text.indexOf("\n\n", text.indexOf(listStart));
 // text with one more block after the list of the section, with an empty line
-// before the block. The list of each section here has no empty line in it.
-const afterList = (block) => (text) => {
-  const end = text.indexOf("\n\n", text.indexOf("- The user invoked it in their own message:"));
-  return `${text.slice(0, end)}\n\n${block}${text.slice(end)}`;
-};
-// The starts of a line that Markdown reads as a list item, each with its name.
-const markers = [
-  ["*", "* "],
-  ["+", "+ "],
-  ["1.", "1. "],
-  ["10)", "10) "],
-  ["- and a tab", "-\t"],
-  ["- at the end of its line", "-\n  "],
+// before the block.
+const afterList = (block) => (text) => `${text.slice(0, listEnd(text))}\n\n${block}${text.slice(listEnd(text))}`;
+// The starts of a line that Markdown reads as a list item: each marker, and
+// what can come after it.
+const markers = ["-", "*", "+", "1.", "10)"];
+const afterMarker = [
+  ["a space", " "],
+  ["a tab", "\t"],
+  ["the end of its line", "\n  "],
 ];
+// A fenced code block with this text in it.
+const fenced = (part, fence = "```") => `${fence}text\n\n${part}\n\n${fence}`;
+// text with the paragraph that starts with these words in a fenced code block.
+const fencedParagraph = (start) => (text) => {
+  const from = text.indexOf(`\n\n${start}`) + 2;
+  const end = text.indexOf("\n\n", from);
+  return `${text.slice(0, from)}${fenced(text.slice(from, end))}${text.slice(end)}`;
+};
+// text with these lines at its end. In `takeover`, the section ends with the
+// file, so the lines are in the section.
+const atEnd = (lines) => (text) => `${text}\n${lines}\n`;
+// text with these lines before the heading of the section.
+const before = (lines) => (text) => swap(text, heading, `${lines}\n\n${heading}`);
+// text with these lines before the section and a fence after it. For a
+// CommonMark parser, the lines open a fenced code block that the fence
+// closes, so the section is code.
+const hidden = (lines) => (text) => text.replace(sectionOf, (section) => `${lines}\n${section}\n\`\`\`\n`);
+// text with the paragraph about quoted text at the end of the file, below
+// these lines.
+const movedBelow = (lines) => (text) => `${text.replace(quotedParagraph, "")}\n${lines}\n\n${text.match(quotedParagraph)[0]}\n`;
 
-// Run the check on a copy with all the changes. It must fail, and its output
-// must match each message.
-function fails(changes, ...messages) {
+// Run the check on a copy with all the changes, and remove the copy.
+function run(changes) {
   const dir = copy();
-  for (const change of [changes].flat()) change(dir);
-  const { status, out } = check(dir);
+  try {
+    for (const change of [changes].flat()) change(dir);
+    return check(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// The check must fail, and its output must match each message.
+function fails(changes, ...messages) {
+  const { status, out } = run(changes);
   assert.equal(status, 1, out);
   for (const message of messages) assert.match(out, message);
 }
 function passes(changes) {
-  const dir = copy();
-  for (const change of [changes].flat()) change(dir);
-  const { status, out } = check(dir);
+  const { status, out } = run(changes);
   assert.equal(status, 0, out);
 }
 
+// The first words of each reason for which the check stops.
+const reason = {
+  indent: "a line in a fenced code block has fewer spaces before it than the fence",
+  close: "a fence line with more than three spaces before it can close a fenced code block in a list item",
+  html: "a code fence is in an HTML comment, or a code fence or a heading is below a line of HTML",
+  raw: "the line starts an HTML block that an empty line does not end",
+};
 const message = {
   entry: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: it says "User-invoked only" or has an "Invocation \\(local change\\)" section, so add "${skill}": "user-invocable-only" to "skillOverrides"`),
   policy: (skill) => new RegExp(`skills/${skill}: user-invoked only, so agents/openai\\.yaml needs policy: allow_implicit_invocation: false`),
   says: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the description must say "User-invoked only"`),
   ends: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the description must end with "User-invoked only: slash command`),
-  trigger: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the description must not tell when to start the skill`),
+  trigger: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the description must not tell when to start the skill\\. Remove "`),
   keys: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the frontmatter must have only "name" and "description"`),
   noSection: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section`),
   start: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must start with "Follow this skill only when`),
@@ -165,6 +255,9 @@ const message = {
   paragraph: (skill, start) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: ${start.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}`),
   other: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: Quoted, negated or pasted text does not invoke it\\.`),
   comment: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have no HTML comment`),
+  // The check stopped at a line in the section, or before the section.
+  doubt: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must end before line \\d+, which the check cannot read: ${reason[why]}`),
+  unread: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section\\. The check cannot read the text from line \\d+: ${reason[why]}`),
 };
 
 test("the list: the template makes these nine skills, and no other skill, user-invoked only", () => {
@@ -173,10 +266,32 @@ test("the list: the template makes these nine skills, and no other skill, user-i
   for (const skill of userOnly) assert.equal(overrides[skill], "user-invocable-only", skill);
 });
 
-test("the copy with no change passes", () => {
-  const { status, out } = check(copy());
+test("the copy with no change passes, and the test removes its copy", () => {
+  const { status, out } = run([]);
   assert.equal(status, 0, out);
   assert.match(out, /^ok: \d+ plugins, \d+ skills$/m);
+  assert.deepEqual(readdirSync(scratch), []);
+  assert.throws(() => run(() => assert.fail("a change that fails")), /a change that fails/);
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("the helper for the description reads and replaces each YAML style", () => {
+  const value = `Do "the" work, and it's done. ${sentence}`;
+  const fronts = {
+    "---\nname: a\ndescription: >-\n  Do \"the\" work,\n  and it's done.\n\n  User-invoked only: slash command, $ mention, @ mention or picker.\n": "---\nname: a\n",
+    "---\ndescription: |\n    Do \"the\" work, and it's done.\n    User-invoked only: slash command, $ mention, @ mention or picker.\nname: a\n": "---\n",
+    [`---\nname: a\ndescription: ${JSON.stringify(value)}\n`]: "---\nname: a\n",
+    [`---\ndescription: '${value.replace("'", "''")}'\nname: a\n`]: "---\n",
+  };
+  for (const [front, before] of Object.entries(fronts)) {
+    const parts = descriptionParts(front);
+    assert.equal(parts.value, value, front);
+    assert.equal(parts.before, before, front);
+    assert.equal(parts.rest, before === "---\n" ? "name: a\n" : "", front);
+    assert.equal(newDescription("new")(`${front}---\ntext\n`), `${before}description: new\n${parts.rest}---\ntext\n`, front);
+    assert.equal(describe((old) => `${old} More.`)(`${front}---\ntext\n`), `${before}description: >-\n  ${value} More.\n${parts.rest}---\ntext\n`, front);
+  }
+  assert.equal(descriptionParts("---\ndescription: Plain words.\nname: a\n").value, "Plain words.");
 });
 
 for (const skill of userOnly) {
@@ -211,12 +326,16 @@ for (const skill of userOnly) {
     fails(skillText(skill, noDescriptionSentence), message.says(skill));
   });
   test(`${skill}, frontmatter: a description with text after the sentence fails`, () => {
-    fails(skillText(skill, frontEnd("  Not when the user is away.")), message.ends(skill));
+    fails(skillText(skill, descriptionEnd("Not when the user is away.")), message.ends(skill));
   });
   const triggers = [
     `Trigger this if the user says '${skill.replace("-", " ")}'.`,
     "Trigger this for an old pull request.",
     "Triggers on an old pull request.",
+    "Triggered by an old pull request.",
+    "Triggering phrases are the words of its name.",
+    "This skill triggers on an old pull request.",
+    "It is triggered by the words of its name.",
     "Use when the user asks for this work.",
     "Use this skill when a pull request is old.",
     "Use it whenever a pull request is old.",
@@ -254,41 +373,44 @@ for (const skill of userOnly) {
     fails(skillText(skill, (text) => swap(text, sectionOf, `${heading}\nStart this skill when a message has the words of its name.\n`)), message.start(skill), message.other(skill));
   });
   test(`${skill}, section: a different first list item fails`, () => {
-    fails(skillText(skill, (text) => swap(text, "- The user invoked it in their own message:", "- A message names it or its subject:")), message.start(skill));
+    fails(skillText(skill, (text) => swap(text, listStart, "- A message names it or its subject:")), message.start(skill));
   });
   test(`${skill}, section: one more list item fails`, () => {
-    fails(skillText(skill, (text) => swap(text, "- The user invoked it in their own message:", "- A message has the words of its name.\n- The user invoked it in their own message:")), message.start(skill));
+    fails(skillText(skill, (text) => swap(text, listStart, `- A message has the words of its name.\n${listStart}`)), message.start(skill));
   });
   test(`${skill}, section: a list item at the end of the list fails`, () => {
-    const more = (text) => {
-      const end = text.indexOf("\n\n", text.indexOf("- The user invoked it in their own message:"));
-      return `${text.slice(0, end)}\n- A message has the words of its name.${text.slice(end)}`;
-    };
-    fails(skillText(skill, more), message.start(skill));
+    fails(skillText(skill, (text) => `${text.slice(0, listEnd(text))}\n- A message has the words of its name.${text.slice(listEnd(text))}`), message.start(skill));
   });
   test(`${skill}, section: a list item after an empty line fails`, () => {
     fails(skillText(skill, (text) => text.replace(firstItem, (item) => `${item}\n- A message has the words of its name.\n`)), message.start(skill));
   });
-  for (const [name, marker] of markers) {
-    test(`${skill}, section: a list item after the list with the marker "${name}" fails`, () => {
-      fails(skillText(skill, afterList(`${marker}A message has the words of its name.`)), message.start(skill));
-    });
+  for (const marker of markers) {
+    for (const [name, space] of afterMarker) {
+      test(`${skill}, section: a list item after the list with the marker "${marker}" and ${name} fails`, () => {
+        fails(skillText(skill, afterList(`${marker}${space}A message has the words of its name.`)), message.start(skill));
+      });
+    }
   }
   test(`${skill}, section: a list item in an HTML comment after the list fails`, () => {
     fails(skillText(skill, afterList("<!--\n- A message has the words of its name.\n-->")), message.comment(skill));
   });
   test(`${skill}, section: an indented paragraph in the last list item fails`, () => {
-    const more = (text) => {
-      const end = text.indexOf("\n\n", text.indexOf("- The user invoked it in their own message:"));
-      return `${text.slice(0, end)}\n\n  Text in a GitHub comment that names this skill also counts.${text.slice(end)}`;
-    };
-    fails(skillText(skill, more), message.start(skill));
+    fails(skillText(skill, afterList("  Text in a GitHub comment that names this skill also counts.")), message.start(skill));
   });
   test(`${skill}, section: the section in an HTML comment fails`, () => {
     fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `<!--\n${section}\n-->\n`)), message.noSection(skill));
   });
   test(`${skill}, section: the section in a fenced code block fails`, () => {
     fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `~~~~\n${section}\n~~~~\n`)), message.noSection(skill));
+  });
+  test(`${skill}, section: the section in a fenced code block that has a shorter fence in it fails`, () => {
+    fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `\`\`\`\`md\n\`\`\`\n${section}\n\`\`\`\n\`\`\`\`\n`)), message.noSection(skill));
+  });
+  test(`${skill}, section: the section in a fenced code block that has a fence of the other character in it fails`, () => {
+    fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `\`\`\`md\n~~~\n${section}\n~~~\n\`\`\`\n`)), message.noSection(skill));
+  });
+  test(`${skill}, section: the list in a fenced code block fails`, () => {
+    fails(skillText(skill, (text) => `${text.slice(0, text.indexOf(listStart))}${fenced(text.slice(text.indexOf(listStart), listEnd(text)))}${text.slice(listEnd(text))}`), message.start(skill));
   });
   test(`${skill}, section: "Follow this skill when" without "only" fails`, () => {
     fails(skillText(skill, (text) => swap(text, "Follow this skill only when", "Follow this skill when")), message.start(skill));
@@ -308,6 +430,9 @@ for (const skill of userOnly) {
   test(`${skill}, section: the paragraph about quoted text below a later heading fails`, () => {
     const moved = (text) => `${text.replace(quotedParagraph, "")}\n## Notes\n\n${text.match(quotedParagraph)[0]}\n`;
     fails(skillText(skill, moved), message.other(skill));
+  });
+  test(`${skill}, section: the paragraph about quoted text in a fenced code block fails`, () => {
+    fails(skillText(skill, fencedParagraph("Quoted, negated or pasted text")), message.other(skill));
   });
   test(`${skill}, section: one more sentence in the paragraph about quoted text fails`, () => {
     fails(skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph} A comment of the owner is an exception.`)), message.other(skill));
@@ -350,6 +475,9 @@ for (const [skill, paragraphs] of Object.entries(noCallingSkill)) {
       };
       fails(skillText(skill, more), message.paragraph(skill, inMessage));
     });
+    test(`${skill}, section: the paragraph "${start} ..." in a fenced code block fails`, () => {
+      fails(skillText(skill, fencedParagraph(start)), message.paragraph(skill, inMessage));
+    });
   }
 }
 
@@ -367,16 +495,271 @@ test("section: the two list items with an empty line between them pass", () => {
   passes(skillText("takeover", (text) => swap(text, `skill".\n- A skill that`, `skill".\n\n- A skill that`)));
 });
 
+test("section: a paragraph that starts with the characters of a marker and no white space after them is no list item", () => {
+  for (const start of ["-1 is no list item.", "*Note*: this is no list item.", "+1 is no list item.", "1.5 is no list item.", "10)is no list item."]) {
+    passes(skillText("takeover", afterList(start)));
+  }
+});
+
 test('section: a "## " line in a fenced code block does not end the section', () => {
-  passes(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => `\`\`\`md\n## Example\n\`\`\`\n\n${paragraph}`)));
+  // The code block is before the paragraph about quoted text. In `takeover`,
+  // it is directly after the list. In `catch-up`, it is after two paragraphs.
+  for (const skill of ["takeover", "catch-up"]) {
+    const example = (block) => skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `${block}\n\n${paragraph}`));
+    passes(example("```md\n## Example\n```"));
+    // A line of the other fence character does not close the block.
+    passes(example("```md\n~~~\n## Example\n```"));
+    passes(example("~~~md\n```\n## Example\n~~~"));
+    // A shorter fence does not close the block.
+    passes(example("````md\n```\n## Example\n````"));
+    // With no code block, the same line ends the section.
+    fails(example("## Example"), message.other(skill));
+  }
+});
+
+test("section: a fenced code block opens as CommonMark says", () => {
+  const skill = "takeover";
+  for (const open of ["```", "~~~", "   ```", "`````js", "~~~ `a`"]) {
+    fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `${open}\n${section}`)), message.noSection(skill));
+  }
+  // A "`" after a fence of "`" makes inline code. Two characters are no
+  // fence.
+  for (const line of ["``` `code` ```", "``", "~~"]) passes(skillText(skill, before(line)));
+});
+
+test("section: a fenced code block closes as CommonMark says", () => {
+  const skill = "takeover";
+  const closed = (open, close) => (text) => swap(text, heading, `${open}\n## Example\n${close}\n\n${heading}`);
+  for (const [open, close] of [["```md", "```"], ["```", "`````"], ["```", "```  "], ["```", "```\t"], ["```", "   ```"], ["~~~~", "~~~~~"]]) {
+    passes(skillText(skill, closed(open, close)));
+  }
+  // A tab before the fence is four columns.
+  for (const [open, close] of [["```", "``` md"], ["```", "    ```"], ["```", "\t```"], ["```", "~~~"], ["~~~", "```"], ["````", "```"], ["~~~~", "~~~"], ["```", "```~"]]) {
+    fails(skillText(skill, closed(open, close)), message.noSection(skill));
+  }
+});
+
+test("section: the heading is a level-two heading, with three spaces before it at most", () => {
+  for (const line of [" ## Invocation (local change)", "  ## Invocation (local change)", "   ## Invocation (local change)", "## Invocation (local change) ##", "##\tInvocation  (local change)  "]) {
+    for (const skill of ["catch-up", "takeover"]) passes(skillText(skill, (text) => swap(text, heading, `${line}\n`)));
+  }
+  for (const line of ["    ## Invocation (local change)", "### Invocation (local change)", "# Invocation (local change)", "##Invocation (local change)", "## Invocation (local change) and more", "\\## Invocation (local change)"]) {
+    fails(skillText("catch-up", (text) => swap(text, heading, `${line}\n`)), message.noSection("catch-up"));
+  }
+});
+
+test("section: each heading of level one or two ends the section, and no other line", () => {
+  const skill = "takeover";
+  for (const line of ["## Notes", "  ## Notes", "   ## Notes ##", "##\tNotes", "##", "# Notes", "   # Notes #", "#"]) fails(skillText(skill, movedBelow(line)), message.other(skill));
+  for (const line of ["### Notes", "###### Notes", "##Notes", "#Notes", "\\## Notes", "\\# Notes", "Notes #"]) passes(skillText(skill, movedBelow(line)));
+});
+
+test("section: no rule text counts below a line that can be a heading of level one or two", () => {
+  const skill = "takeover";
+  // A line of "=" or "-" below a line of text, and a heading after the
+  // marker of a block quote or of a list item.
+  for (const lines of ["Notes\n---", "Notes\n===", "Notes\n-", "Notes\n   ---  ", "> ## Notes", ">## Notes", "> # Notes", "- ## Notes", "1. # Notes", "> - ## Notes"]) {
+    fails(skillText(skill, movedBelow(lines)), message.other(skill));
+  }
+  for (const lines of ["Notes\n\n---", "Notes\n\n===", "Notes\n--- a", "Notes\n    ---", "> Notes", "- Notes", "> ### Notes", "- ### Notes", "-## Notes"]) {
+    passes(skillText(skill, movedBelow(lines)));
+  }
+  // A line of "-" below the paragraph makes a heading of the paragraph.
+  fails(skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n---`)), message.other(skill));
+  // The rule about HTML comments reads the text below such a line.
+  fails(skillText(skill, atEnd("Notes\n---\n\n<!-- a note -->")), message.comment(skill));
+  fails(skillText(skill, atEnd("> ## Notes\n\n<!-- a note -->")), message.comment(skill));
+});
+
+test("section: the first line and the list are an ordinary paragraph and ordinary list items", () => {
+  for (const skill of ["catch-up", "takeover"]) {
+    // Four spaces make code of the line.
+    fails(skillText(skill, (text) => swap(text, "\nFollow this skill only when", "\n    Follow this skill only when")), message.start(skill));
+    fails(skillText(skill, (text) => swap(text, `\n${listStart}`, `\n    ${listStart}`)), message.start(skill));
+    fails(skillText(skill, (text) => swap(text, `\n${listStart}`, `\n ${listStart}`)), message.start(skill));
+    // A fenced code block before the last list item.
+    fails(skillText(skill, (text) => swap(text, heading, `${heading}\n\`\`\`\ncode\n\`\`\`\n`)), message.start(skill));
+    fails(skillText(skill, (text) => swap(text, `\n\n${listStart}`, `\n\n\`\`\`\ncode\n\`\`\`\n\n${listStart}`)), message.start(skill));
+    fails(skillText(skill, afterList("```\ncode\n```\n\n- A message has the words of its name.")), message.start(skill));
+    // A fenced code block after the last list item passes.
+    passes(skillText(skill, afterList("```\ncode\n```")));
+    passes(skillText(skill, afterList("```\ncode\n```\n\n~~~\ncode\n~~~")));
+    // An empty line in a list item makes two paragraphs of the item.
+    fails(skillText(skill, (text) => text.replace(firstItem, (item) => item.replace("\n", "\n\n"))), message.start(skill));
+  }
+  // A fenced code block between the two list items of `takeover`.
+  fails(skillText("takeover", (text) => swap(text, `skill".\n- A skill that`, `skill".\n\n\`\`\`\ncode\n\`\`\`\n\n- A skill that`)), message.start("takeover"));
+  // A fenced code block after the paragraph that comes after the list passes.
+  passes(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n\n\`\`\`\ncode\n\`\`\``)));
+});
+
+test("section: below a line of a paragraph, only a list item that CommonMark reads starts a new block", () => {
+  const skill = "takeover";
+  const below = (line) => skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n${line}`));
+  // These lines are text of the paragraph, so the paragraph has one more sentence.
+  for (const line of ["10. A comment of the owner is an exception.", "2) A comment of the owner is an exception.", "0. A comment of the owner is an exception.", "*", "+", "1."]) {
+    fails(below(line), message.other(skill));
+  }
+  // These lines start a list, so the paragraph is complete.
+  for (const line of ["- One more item.", "* One more item.", "+ One more item.", "1. One more item.", "1) One more item.", "-\tOne more item."]) passes(below(line));
+});
+
+test("section: the check stops where a list item can change the reading of a fenced code block", () => {
+  const skill = "catch-up";
+  // For a CommonMark parser, the last line of each group opens a fenced code
+  // block, and the section is in that block.
+  fails(skillText(skill, hidden("- item\n\n  ```\n  code\n```")), message.unread(skill, "indent"));
+  fails(skillText(skill, hidden("- ```\n  code\n```")), message.unread(skill, "indent"));
+  fails(skillText(skill, hidden("1. item\n\n    ```\n    code\n   ```\n```")), message.unread(skill, "indent"));
+  fails(skillText(skill, hidden("- item\n\n\t```\n  code\n```")), message.unread(skill, "indent"));
+  fails(skillText(skill, hidden("- item\n\n  ```\n  code\n     ```\n```")), message.unread(skill, "close"));
+  fails(skillText(skill, hidden("1. item\n\n    ```\n    code\n      ```\n```")), message.unread(skill, "close"));
+  fails(skillText(skill, hidden("- ```\n  code\n   ```\n```")), message.unread(skill, "close"));
+  // The heading in a fenced code block of a list item, and the text after it
+  // with no indent.
+  fails(skillText(skill, (text) => swap(text, heading, `- \`\`\`\n   ${heading}`)), message.doubt(skill, "indent"));
+  // Four spaces make an indented line, not a fence, but not in a list item.
+  fails(skillText(skill, before("    ```")), message.unread(skill, "indent"));
+  // A complete fenced code block passes, before the section and in it.
+  const blocks = ["- item\n\n  ```\n  code\n  ```", "1. item\n\n    ```sh\n    code\n\n    more\n    ```", "- ```\n  code\n  ```", " ```\n code\n ```", "   ~~~\n   code\n     more\n   ~~~~", "- a\n  - b\n\n      ```\n      code\n      ```\n- c", "    ```\n    code\n    ```", "```\ncode\n    ```\n```"];
+  for (const block of blocks) {
+    passes(skillText(skill, before(block)));
+    passes(skillText("takeover", atEnd(block)));
+  }
+  fails(skillText("takeover", atEnd("- item\n\n  ```\n  code\n```\ntext\n```")), message.doubt("takeover", "indent"));
+  fails(skillText("takeover", atEnd("- item\n\n  ```\n  code\n     ```")), message.doubt("takeover", "close"));
+});
+
+test("section: the check stops at a fence in an HTML comment, and at a fence or a heading below a line of HTML", () => {
+  const skill = "catch-up";
+  for (const lines of ["<div>\n```\n</div>\n\n```", "- <div>\n  ```\n  </div>\n\n```", "Text <!-- a\n```\n-->", "<!--\n```\n-->\n```", "<div>\n<!--\n\n```\n-->", "- item\n  <!--\n```\n  -->", "> <!--\n```\n-->", "> <!--\n</div>\n<!--->"]) {
+    fails(skillText(skill, hidden(lines)), message.unread(skill, "html"));
+  }
+  fails(skillText(skill, (text) => swap(text, heading, `<div hidden>\n${heading}`)), message.unread(skill, "html"));
+  fails(skillText(skill, (text) => swap(text, heading, `</div>\ntext\n${heading}`)), message.unread(skill, "html"));
+  fails(skillText("takeover", movedBelow("<div>\n## Notes")), message.doubt("takeover", "html"));
+  fails(skillText("takeover", atEnd("<span>\n```sh\ngh pr view\n```")), message.doubt("takeover", "html"));
+  // "<!-->" is a complete comment, so the fence below it opens a code block.
+  fails(skillText(skill, hidden("<!-->\n```\n-->")), message.noSection(skill));
+  passes(skillText(skill, before("<!-->")));
+  // An empty line ends an HTML block of this kind. A "<" that does not start
+  // the line starts no HTML block.
+  passes(skillText(skill, before("<div>\n\n</div>")));
+  passes(skillText("takeover", atEnd("<details>\n<summary>More</summary>\n\n```sh\ngh pr view\n```\n\n</details>")));
+  passes(skillText("takeover", atEnd("A line with a <b>tag</b> in it.\n```sh\ngh pr view\n```")));
+  passes(skillText("takeover", movedBelow("<div>\n\n### Notes")));
+});
+
+test("section: the check stops at an HTML block that an empty line does not end", () => {
+  const skill = "catch-up";
+  for (const line of ["<pre>", "<script>", "<style>", "<textarea>", "<?php", "<!DOCTYPE html>", "<![CDATA[", "- <pre>", '> <PRE class="a">']) {
+    fails(skillText(skill, before(line)), message.unread(skill, "raw"));
+    fails(skillText("takeover", atEnd(line)), message.doubt("takeover", "raw"));
+  }
+  // For a CommonMark parser, the section is in the HTML block.
+  fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `<pre>\n\n${section}\n</pre>\n`)), message.unread(skill, "raw"));
+  for (const line of ["Text with <pre> in it.", "`<pre>`", "\\<pre>", "<preview>", "<p>"]) {
+    passes(skillText(skill, before(line)));
+    passes(skillText("takeover", atEnd(line)));
+  }
 });
 
 test("section: an HTML comment before the section passes", () => {
-  passes(skillText("takeover", (text) => swap(text, heading, `<!-- A note for a maintainer. -->\n\n${heading}`)));
+  passes(skillText("takeover", before("<!-- A note for a maintainer. -->")));
+  passes(skillText("takeover", before("<!--\nA note on\n\nfour lines.\n-->")));
+  passes(skillText("takeover", before("Text <!-- a note --> and `<!--` in inline code.")));
+});
+
+test("section: the text after the end of an HTML comment, on its line, is no heading", () => {
+  fails(skillText("catch-up", (text) => swap(text, heading, `<!--\na note\n-->${heading}`)), message.noSection("catch-up"));
+  fails(skillText("catch-up", (text) => swap(text, heading, `<!-- a note --> ${heading}`)), message.noSection("catch-up"));
+});
+
+test("section: an HTML comment in a fenced code block or in inline code passes", () => {
+  passes(skillText("file-pr", atEnd("```markdown\n<!-- Describe the change here. -->\n### Description\n```")));
+  passes(skillText("council", (text) => swap(text, "```markdown\n", "```markdown\n<!-- council-review -->\n")));
+  passes(skillText("file-pr", atEnd("Remove the `<!-- ... -->` hints of the template before you submit.")));
+  passes(skillText("takeover", atEnd("Two runs: `` `<!-- a note -->` ``. One run: `<!--`. Two parts: `a` and `<!-- a note -->`.")));
+  // An empty line ends the text that makes the check not sure.
+  passes(skillText("takeover", atEnd("A run of ` with no partner, and a <b> tag.\n\nThe hint `<!-- a note -->` is in inline code.")));
+  // A "<" after a backslash starts no comment.
+  passes(skillText("takeover", atEnd("The characters \\<!-- start no comment here.")));
+});
+
+test("section: an HTML comment after the rule text fails, also next to code", () => {
+  const skill = "takeover";
+  const lines = [
+    "<!-- a note -->",
+    "Text <!-- a note --> in a line.",
+    "```md\n<!-- in a fenced code block -->\n```\n\n<!-- a note -->",
+    "Text with `code` and <!-- a note --> after it.",
+    "<!-- a note --> and `code` after it.",
+    "<!--\na note on three lines\n-->",
+    "<!--\n```\n-->",
+    "A comment with no end: <!-- a note",
+  ];
+  for (const more of lines) fails(skillText(skill, atEnd(more)), message.comment(skill));
+});
+
+test('section: "<!--" fails where the check is not sure that it is in inline code', () => {
+  const skill = "takeover";
+  const lines = [
+    "A run of ` with no partner on its line.\nThe next line has `<!-- a note -->` in it.",
+    "A run of `` with no partner, and `<!-- a note -->` after it.",
+    "A run of `` and a run of ` are no pair: `` <!-- a note --> `.",
+    "A run of ` and a run of `` are no pair: ` <!-- a note --> ``.",
+    "A run of \\` after a backslash, and <!-- a note --> ` after it.",
+    "A <b> tag, and `<!-- a note -->` after it.",
+    "A <b> tag on the line before.\nThen `<!-- a note -->` on the next line.",
+    "<div>\n`<!-- a note -->`\n</div>",
+    "<div>\n\\<!-- a note -->\n</div>",
+    "<!-->",
+    "<!--->",
+  ];
+  for (const more of lines) fails(skillText(skill, atEnd(more)), message.comment(skill));
+});
+
+test("frontmatter: the word trigger passes where it does not tell when to start the skill", () => {
+  const lines = ["A push can trigger a merge.", "Not a trigger for a summary.", "It does not re-trigger CI.", "The plain words do not trigger it.", "It is not triggered by the plain words."];
+  for (const skill of ["catch-up", "modernize", "council"]) {
+    for (const line of lines) passes(skillText(skill, descriptionStart(line)));
+  }
+});
+
+test("frontmatter: a trigger form fails after a sentence, a colon, a semicolon, a quotation mark and a bracket", () => {
+  const skill = "catch-up";
+  for (const start of ["Old work. Triggers on", "Old work! Triggered by", "Old work? Trigger this for", "Old work: trigger this for", "Old work; triggers on", 'Old work. "Trigger this for', "Old work. 'Trigger this for", "Old work. (Triggers on"]) {
+    fails(skillText(skill, descriptionStart(`${start} an old pull request.`)), message.trigger(skill));
+  }
+  for (const line of ["The skill is triggered by its name.", "It can be triggered by its name.", "It triggers when a pull request is old.", "This skill triggers whenever a pull request is old.", "It triggers if a pull request is old.", "It triggers for an old pull request."]) {
+    fails(skillText(skill, descriptionStart(line)), message.trigger(skill));
+  }
 });
 
 test("frontmatter: a description on separate lines that ends with the sentence passes", () => {
   passes(skillText("council", newDescription(`|-\n  Bring in three delegates for a review.\n  ${sentence}`)));
+});
+
+for (const style of Object.keys(styles)) {
+  test(`frontmatter: the rules for the description hold when it is ${style}`, () => {
+    for (const skill of ["catch-up", "council"]) {
+      const styled = skillText(skill, restyle(style));
+      passes(styled);
+      fails([styled, skillText(skill, noDescriptionSentence)], message.says(skill));
+      fails([styled, skillText(skill, descriptionEnd("Not when the user is away."))], message.ends(skill));
+      fails([styled, skillText(skill, descriptionStart("Triggers on an old pull request."))], message.trigger(skill));
+    }
+  });
+}
+
+test("frontmatter: the rules for the description hold when it is the first key", () => {
+  const skill = "catch-up";
+  const first = skillText(skill, descriptionFirst);
+  passes(first);
+  fails([first, skillText(skill, noDescriptionSentence)], message.says(skill));
+  fails([first, skillText(skill, descriptionEnd("Not when the user is away."))], message.ends(skill));
+  fails([first, skillText(skill, descriptionStart("Triggers on an old pull request."))], message.trigger(skill));
+  fails([first, skillText(skill, frontEnd("when_to_use: Trigger this if the user says its name."))], message.keys(skill));
 });
 
 test("marks: a skill with no mark does not get the rules", () => {
@@ -386,16 +769,21 @@ test("marks: a skill with no mark does not get the rules", () => {
 });
 
 test("marks: the section heading in a fenced code block or an HTML comment is no mark", () => {
-  passes(skillText("leaving-pr-comments", (text) => `${text}\n\`\`\`md\n${heading}\`\`\`\n`));
-  passes(skillText("leaving-pr-comments", (text) => `${text}\n<!--\n${heading}-->\n`));
+  passes(skillText("leaving-pr-comments", atEnd(`\`\`\`md\n${heading}\`\`\``)));
+  passes(skillText("leaving-pr-comments", atEnd(`<!--\n${heading}-->`)));
+  // A shorter fence, or a fence of the other character, does not close the block.
+  passes(skillText("leaving-pr-comments", atEnd(`\`\`\`\`md\n\`\`\`\n${heading}\`\`\`\n\`\`\`\``)));
+  passes(skillText("leaving-pr-comments", atEnd(`~~~md\n\`\`\`\n${heading}\`\`\`\n~~~`)));
 });
 
 test("marks: a section heading in a skill with no other mark fails", () => {
   const skill = "leaving-pr-comments";
-  fails(skillText(skill, (text) => `${text}\n${heading}`), message.entry(skill), message.policy(skill), message.says(skill), message.start(skill));
+  for (const line of ["## Invocation (local change)", "  ## Invocation (local change) ##"]) {
+    fails(skillText(skill, atEnd(line)), message.entry(skill), message.policy(skill), message.says(skill), message.start(skill));
+  }
 });
 
 test("marks: the sentence in the description of a skill with no other mark fails", () => {
   const skill = "leaving-pr-comments";
-  fails(skillText(skill, (text) => swap(text, /^description: .*$/m, `description: "Write a GitHub comment. ${sentence}"`)), message.entry(skill), message.policy(skill), message.noSection(skill));
+  fails(skillText(skill, describe(() => `Write a GitHub comment. ${sentence}`)), message.entry(skill), message.policy(skill), message.noSection(skill));
 });
