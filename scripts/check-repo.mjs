@@ -36,14 +36,17 @@
 //   - No HTML comment in the section. The section is the text from its
 //     heading to the next heading of level one or two. When no such heading
 //     comes, it is the text to the end of the file. Thus this rule also reads
-//     the upstream text that comes after the local rules.
+//     the upstream text that comes after the local rules. The message gives
+//     the line of the comment.
 //   - No line in the section that the check cannot read as Markdown.
 //   The check reads the heading, fenced code blocks and HTML comments as
-//   CommonMark does, one line after the other. Text in a fenced code block
-//   is no heading, no list and no paragraph of the section. Where a list
-//   item or an HTML block can make CommonMark read a line in a different
-//   way, the check stops and the skill fails. `markdownLines` and
-//   `invocationSection` give the rules and the limits of that reading.
+//   CommonMark does, one line after the other. A line ends at a line feed
+//   and at a carriage return. Only spaces and tabs make an empty line. Text
+//   in a fenced code block is no heading, no list and no paragraph of the
+//   section. Where a list item, an HTML block or a character can make
+//   CommonMark read a line in a different way, the check stops and the
+//   skill fails. `markdownLines` and `invocationSection` give the rules and
+//   the limits of that reading.
 //   The check compares text. It does not show what a harness does. It does
 //   not read the other paragraphs of the section, so a new paragraph there
 //   can still change a rule.
@@ -82,9 +85,17 @@ for (const [name, entry] of entries) {
   if ("version" in data || "version" in entry) errors.push(`${name}: remove version, so that each commit reaches users`);
 }
 
+// A line ends at "\n", at "\r\n" and at a "\r" alone, as in CommonMark and in
+// YAML. U+2028 and U+2029 end no line there, but "." in a JavaScript pattern
+// stops at them. Thus the patterns for a Markdown line have "[^]" and not ".".
+const lineEnd = /\r\n|\n|\r/;
+// An empty line for CommonMark has only spaces and tabs. A line with a
+// different white space character, for example U+00A0, is a line of text.
+const isBlank = (line) => /^[ \t]*$/.test(line);
+
 // Return the lines between the first two "---" lines, or null.
 function frontmatter(text) {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(lineEnd);
   if (lines[0] !== "---") return null;
   const end = lines.indexOf("---", 1);
   return end === -1 ? null : lines.slice(1, end).join("\n");
@@ -92,7 +103,7 @@ function frontmatter(text) {
 
 // The text after the frontmatter.
 function body(text) {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(lineEnd);
   const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
   return end === -1 ? text : lines.slice(end + 1).join("\n");
 }
@@ -216,15 +227,22 @@ const noCallingSkill = new Map([
 ]);
 
 // The lines of the text after the frontmatter, read as CommonMark reads
-// fenced code blocks and HTML comments. For each line: `code` is true for a
-// fence and for a line in a fenced code block, and `text` is the line with
-// each HTML comment replaced by `commentMark`. `doubt` is null, or the first
-// line that the check cannot read, with the reason.
+// fenced code blocks and HTML comments. Each line has these values:
+// - `number`: the number of the line in the file.
+// - `text`: the line, with each HTML comment replaced by `hidden`. Thus text
+//   in a comment is no heading and no rule text.
+// - `code`: true for a fence and for a line in a fenced code block.
+// - `inner`: true for a line after a fence that is a fence only in a list
+//   item, to the line that closes that fence.
+// - `comment`: true when an HTML comment starts on the line.
+// - `doubt`: true for the first line that the check cannot read, and for
+//   each line after it.
+// `doubt` of the result is null, or that first line with the reason.
 //
 // A fence opens with three or more "`" or "~" after three spaces at most. It
 // closes only on a line that has the same character, at least as many times,
-// and then only white space. A fence with no such line stays open to the end
-// of the text. "<!--" in a fenced code block is no comment.
+// and then only spaces and tabs. A fence with no such line stays open to the
+// end of the text. "<!--" in a fenced code block is no comment.
 //
 // "<!--" in inline code is also no comment. The check reads inline code only
 // on one line: a run of "`" and the next run of the same length. A "`" after
@@ -233,17 +251,18 @@ const noCallingSkill = new Map([
 // "<!--" as a comment, so that it fails and a person decides:
 // - after a run of "`" that has no partner on its line, to the next empty
 //   line,
-// - after a "<" that is not in inline code and starts no comment, to the next
-//   empty line.
+// - after a "<" or a "[" that is not in inline code and starts no comment,
+//   to the next empty line. An HTML tag and a link can have a "`" in them
+//   that starts no inline code, for example in the title of a link.
 // A comment with no "-->" goes to the end of the text.
 //
 // The check reads the lines one after the other. It does not read list
 // items, block quotes and HTML blocks as CommonMark does. A fence line can
 // thus open a fenced code block for the check and close one for CommonMark,
 // and a section that the check reads can then be in a code block. Where the
-// two readings can differ in that way, the check stops: `doubtMark` replaces
-// that line and each line after it, and a user-invoked-only skill fails if
-// its section is not complete before that line. The check stops at:
+// two readings can differ in that way, the check stops: each line from that
+// line on has `doubt`, and a user-invoked-only skill fails if its section is
+// not complete before that line. The check stops at:
 // - a line in a fenced code block with fewer spaces before it than the fence
 //   has, because a list item can end there,
 // - a line that can close a fenced code block only in a list item, because
@@ -252,7 +271,17 @@ const noCallingSkill = new Map([
 // - a fence, or a heading of level one or two, below a line that can start
 //   an HTML block, with no empty line between them,
 // - a line that starts an HTML block which an empty line does not end, for
-//   example "<pre>".
+//   example "<pre>". The commonmark.js parser also reads such a block when
+//   a different white space character comes after the name, for example
+//   U+00A0. The check stops there too,
+// - a fence on the line of a list marker that has a number other than 1, or
+//   more than nine digits. Below a line of a paragraph, such a marker is
+//   text for CommonMark, and so is the fence. With more than nine digits,
+//   it is text in each place,
+// - a line that starts with a fence of "`" and has a "`" and U+2028 or
+//   U+2029 after that fence. A "`" after a fence of "`" makes the line no
+//   fence. The commonmark.js parser does not see a "`" that comes after one
+//   of these two characters.
 // A fence with four or more spaces before it, or with a list marker before
 // it, is a fence only in a list item. The check does not read the lines
 // after it as code. It only stops at one of the lines above.
@@ -261,13 +290,14 @@ const noCallingSkill = new Map([
 // check. The check does not read an HTML block that an empty line ends: text
 // after that empty line is ordinary text for the check, also when the HTML
 // element is still open and hides that text in a browser.
-const commentMark = "\u0000";
-const doubtMark = "\u0001";
+const hidden = "\u0000";
 const doubts = {
   indent: "a line in a fenced code block has fewer spaces before it than the fence, and a list item can end there",
   close: "a fence line with more than three spaces before it can close a fenced code block in a list item",
   html: "a code fence is in an HTML comment, or a code fence or a heading is below a line of HTML with no empty line between them",
   raw: "the line starts an HTML block that an empty line does not end",
+  marker: "a code fence is on the line of a list marker with a number other than 1, and such a marker does not start a list item in each place",
+  ticks: 'a line starts with a fence of "`" and has a "`" and U+2028 or U+2029 after that fence, and parsers do not agree on such a line',
 };
 // The number of columns of a text, with a tab stop at each fourth column.
 function columnsOf(text) {
@@ -279,16 +309,16 @@ function columnsOf(text) {
 const indentOf = (line) => columnsOf(line.match(/^[ \t]*/)[0]);
 // A fence, with the white space and the list markers before it. A fence can
 // open a fenced code block on the line of a list marker: "- ```".
-const fenceStart = /^((?:[ \t]|[-*+][ \t]|\d+[.)][ \t])*)(`{3,}|~{3,})(.*)$/;
+const fenceStart = /^((?:[ \t]|[-*+][ \t]|\d+[.)][ \t])*)(`{3,}|~{3,})([^]*)$/;
 // Before the "<" of an HTML block: white space, and the markers of a block
 // quote and of a list item.
 const markers = String.raw`^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*`;
 const htmlStart = new RegExp(`${markers}<[A-Za-z/]`);
-const rawStart = new RegExp(String.raw`${markers}<(?:(?:script|pre|style|textarea)(?:[ \t>]|$)|\?|!(?!--))`, "i");
+const rawStart = new RegExp(String.raw`${markers}<(?:(?:script|pre|style|textarea)(?:\s|>|$)|\?|!(?!--))`, "i");
 const sectionEnd = /^ {0,3}#{1,2}(?:[ \t]|$)/;
 function markdownLines(text) {
-  const all = text.split(/\r?\n/);
-  const lines = body(text).split(/\r?\n/);
+  const all = text.split(lineEnd);
+  const lines = body(text).split(lineEnd);
   const out = [];
   let fence = null;
   let comment = false;
@@ -296,15 +326,14 @@ function markdownLines(text) {
   let html = false;
   let doubt = null;
   for (const [i, line] of lines.entries()) {
-    if (doubt !== null) {
-      out.push({ code: false, text: doubtMark });
-      continue;
-    }
+    const entry = { number: all.length - lines.length + i + 1, text: "", code: false, inner: false, comment: false, doubt: doubt !== null };
+    out.push(entry);
+    if (entry.doubt) continue;
     const stop = (reason) => {
-      doubt = { line: all.length - lines.length + i + 1, reason };
-      out.push({ code: false, text: doubtMark });
+      doubt = { line: entry.number, reason };
+      entry.doubt = true;
     };
-    const blank = line.trim() === "";
+    const blank = isBlank(line);
     const indent = indentOf(line);
     if (fence !== null) {
       const run = line.match(/^[ \t]*(`+|~+)[ \t]*$/)?.[1];
@@ -321,27 +350,37 @@ function markdownLines(text) {
         continue;
       }
       if (closes && indent <= most) fence = null;
+      entry.code = top;
+      entry.inner = !top;
       if (top) {
-        out.push({ code: true, text: line });
+        entry.text = line;
         continue;
       }
     } else {
       const open = line.match(fenceStart);
       // A "`" after a fence of "`" makes the line inline code, not a fence.
-      if (open !== null && !(open[2][0] === "`" && open[3].includes("`"))) {
+      const ticks = open !== null && open[2][0] === "`" && open[3].includes("`");
+      if (ticks && /[\u2028\u2029]/.test(open[3])) {
+        stop(doubts.ticks);
+        continue;
+      }
+      if (open !== null && !ticks) {
         if (comment || html) {
           stop(doubts.html);
           continue;
         }
+        if ([...open[1].matchAll(/\d+/g)].some(([digits]) => digits.length > 9 || Number(digits) !== 1)) {
+          stop(doubts.marker);
+          continue;
+        }
         fence = { mark: open[2][0], size: open[2].length, indent: columnsOf(open[1]), top: /^ {0,3}$/.test(open[1]) };
         if (fence.top) {
-          out.push({ code: true, text: line });
+          entry.code = true;
+          entry.text = line;
           continue;
         }
       } else {
-        // In a comment, an empty line does not end the doubt: the check
-        // cannot tell whether CommonMark also reads a comment there.
-        if (blank && !comment) {
+        if (blank) {
           unsure = false;
           html = false;
         }
@@ -361,14 +400,15 @@ function markdownLines(text) {
     while (at < line.length) {
       if (comment) {
         const end = line.indexOf("-->", at);
-        now += commentMark;
+        now += hidden;
         if (end === -1) break;
         comment = false;
         at = end + 3;
       } else if (line.startsWith("<!--", at)) {
         // "<!-->" and "<!--->" are complete comments.
         const end = line.indexOf("-->", at + 2);
-        now += commentMark;
+        now += hidden;
+        entry.comment = true;
         if (end === -1) {
           comment = true;
           break;
@@ -386,12 +426,12 @@ function markdownLines(text) {
         now += line.slice(at, at + span);
         at += span;
       } else {
-        if (line[at] === "<") unsure = true;
+        if (line[at] === "<" || line[at] === "[") unsure = true;
         now += line[at];
         at++;
       }
     }
-    out.push({ code: false, text: now });
+    entry.text = now;
   }
   return { lines: out, doubt };
 }
@@ -399,43 +439,60 @@ function markdownLines(text) {
 // The text of a level-two ATX heading, or null for each other line. Up to
 // three spaces can come before the "##". A run of "#" can close the heading.
 function headingTwo(line) {
-  const match = line.match(/^ {0,3}##(?:[ \t]+(.*))?$/);
+  const match = line.match(/^ {0,3}##(?:[ \t]+([^]*))?$/);
   if (match === null) return null;
   return (match[1] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim().replace(/[ \t]+/g, " ");
 }
 
-// The blocks of the "Invocation (local change)" section, each on one line.
-// The `kind` of a block is "item" for a list item, "indented" for a block
-// that starts with white space, "code" for a fenced code block, and
-// "paragraph" for each other block. Markdown reads an indented block as a
-// part of the list item before it, or as code. Null when the text has no such
+// The "Invocation (local change)" section. Null when the text has no such
 // heading. A heading line in a fenced code block or in an HTML comment is not
-// a heading. A fenced code block has no text for the check, and it ends the
-// block before it. The section ends before the next ATX heading of level one
-// or two.
+// a heading. The section ends before the next ATX heading of level one or
+// two. The result has these values:
+// - `blocks`: the blocks of the section, each on one line. The `kind` of a
+//   block is "item" for a list item, "indented" for a block that starts with
+//   white space, "code" for a fenced code block, and "paragraph" for each
+//   other block. Markdown reads an indented block as a part of the list item
+//   before it, or as code. A fenced code block has no text for the check,
+//   and it ends the block before it.
+// - `comment`: the number of the first line of the section that has an HTML
+//   comment, or null.
+// - `stopped`: true when the section goes to a line that the check cannot
+//   read.
 //
 // A list item starts a block also with no empty line before it. Below a line
 // of a paragraph, only a "-", "*", "+", "1." or "1)" with text after it
 // starts a list item. Each other marker there is text of the paragraph, as
 // in CommonMark.
 //
-// Two more lines can be a heading of level one or two, and the check does
+// Three more lines can be a heading of level one or two, and the check does
 // not find out if they are. A line of "=" or "-" directly below a line of
 // text can make a heading of that text (a setext heading). A heading can
-// also come after the marker of a block quote or of a list item. `late` is
-// true for each block after one of these lines. A late block is no rule
-// text, but the rule about HTML comments reads it. A line of "=" or "-" is
-// text of the block above it, so that block is also no rule text.
+// also come after the marker of a block quote or of a list item. A heading
+// line can be in a fenced code block that the check does not read as code
+// (`inner`): it is code only when the list item is there for CommonMark.
+// `late` is true for each block after one of these lines. A late block is no
+// rule text, but the rule about HTML comments reads it. A line of "=" or "-"
+// is text of the block above it, so that block is also no rule text.
 function invocationSection(lines) {
   const start = lines.findIndex(({ code, text: line }) => !code && headingTwo(line) === "Invocation (local change)");
   if (start === -1) return null;
   const blocks = [];
   let open = null;
   let late = false;
-  for (const { code, text: line } of lines.slice(start + 1)) {
-    if (!code && sectionEnd.test(line)) break;
+  let comment = null;
+  let stopped = false;
+  for (const { number, code, inner, comment: marked, doubt, text: line } of lines.slice(start + 1)) {
+    if (doubt) {
+      stopped = true;
+      break;
+    }
+    if (!code && sectionEnd.test(line)) {
+      if (!inner) break;
+      late = true;
+    }
+    if (marked) comment ??= number;
     if (code && blocks.at(-1)?.kind !== "code") blocks.push({ kind: "code", late, words: [] });
-    if (code || line.trim() === "") {
+    if (code || isBlank(line)) {
       open = null;
       continue;
     }
@@ -450,7 +507,7 @@ function invocationSection(lines) {
     }
     open.words.push(line.trim());
   }
-  return blocks.map(({ kind, late: after, words }) => ({ kind, late: after, text: words.join(" ").replace(/\s+/g, " ") }));
+  return { blocks: blocks.map(({ kind, late: after, words }) => ({ kind, late: after, text: words.join(" ").replace(/\s+/g, " ") })), comment, stopped };
 }
 
 // The rule text that the section of each user-invoked-only skill must have.
@@ -460,10 +517,10 @@ function invocationSection(lines) {
 // in a comment. That rule applies to the complete section, to the next
 // heading of level one or two, or to the end of the file. In `council`,
 // `file-pr` and `takeover`, the section ends with the file. An HTML comment
-// that upstream adds there, outside a fenced code block and outside inline
-// code, fails until a person decides. So does a line there that the check
-// cannot read (`doubt`).
-function invocationErrors(skill, blocks, doubt) {
+// that upstream adds there fails until a person decides, when it is not in
+// inline code and not in a fenced code block that the check reads as code.
+// So does a line there that the check cannot read (`doubt`).
+function invocationErrors(skill, { blocks, comment, stopped }, doubt) {
   const section = blocks.filter((block) => !block.late);
   const user = `- The user invoked it in their own message: the \`/${skill}\` command, a \`$${skill}\` or \`@${skill}\` mention, a picker entry, or words such as "use the ${skill} skill".`;
   const calling = "- A skill that the user invoked in that way tells you to follow this one, directly or through another skill that it told you to follow.";
@@ -492,8 +549,8 @@ function invocationErrors(skill, blocks, doubt) {
     found.push(`must start with "Follow this skill only when one of these is true:" and only these two list items: ${user} ${calling}`);
   }
   if (!paragraphs.includes(other)) found.push(`must have this paragraph: ${other}`);
-  if (blocks.some((block) => block.text.includes(commentMark))) found.push("must have no HTML comment");
-  if (blocks.some((block) => block.text.includes(doubtMark))) found.push(`must end before line ${doubt.line}, which the check cannot read: ${doubt.reason}`);
+  if (comment !== null) found.push(`must have no HTML comment (line ${comment})`);
+  if (stopped) found.push(`must end before line ${doubt.line}, which the check cannot read: ${doubt.reason}`);
   return found;
 }
 

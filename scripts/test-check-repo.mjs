@@ -17,7 +17,10 @@
 //
 // The check reads Markdown one line after the other. Some tests give it a
 // text that a CommonMark parser reads in a different way, for example a
-// fenced code block in a list item. The check must then stop and fail.
+// fenced code block in a list item. The check must then stop and fail. Some
+// tests have a character that JavaScript and CommonMark read in different
+// ways: a carriage return alone, U+2028, and a white space character that is
+// no space and no tab.
 //
 // The tests compare text. They do not show what a harness does with a skill.
 //
@@ -245,7 +248,12 @@ const reason = {
   close: "a fence line with more than three spaces before it can close a fenced code block in a list item",
   html: "a code fence is in an HTML comment, or a code fence or a heading is below a line of HTML",
   raw: "the line starts an HTML block that an empty line does not end",
+  marker: "a code fence is on the line of a list marker with a number other than 1",
+  ticks: 'a line starts with a fence of "`" and has a "`" and U\\+2028 or U\\+2029 after that fence',
 };
+// White space characters that are no space and no tab. A line that has only
+// one of them is a line of text for CommonMark.
+const otherSpaces = ["\u00a0", "\f", "\v", "\u2028", "\u3000", "\ufeff"];
 const message = {
   entry: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: it says "User-invoked only" or has an "Invocation \\(local change\\)" section, so add "${skill}": "user-invocable-only" to "skillOverrides"`),
   policy: (skill) => new RegExp(`skills/${skill}: user-invoked only, so agents/openai\\.yaml needs policy: allow_implicit_invocation: false`),
@@ -258,7 +266,8 @@ const message = {
   flag: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: remove disable-model-invocation until T3 Code starts such a skill`),
   paragraph: (skill, start) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: ${start.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}`),
   other: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: Quoted, negated or pasted text does not invoke it\\.`),
-  comment: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have no HTML comment`),
+  // `line` is the number of the line with the comment, or each number.
+  comment: (skill, line = "\\d+") => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have no HTML comment \\(line ${line}\\)$`, "m"),
   // The check stopped at a line in the section, or before the section.
   doubt: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must end before line \\d+, which the check cannot read: ${reason[why]}`),
   unread: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section\\. The check cannot read the text from line \\d+: ${reason[why]}`),
@@ -516,6 +525,8 @@ test('section: a "## " line in a fenced code block does not end the section', ()
     passes(example("~~~md\n```\n## Example\n~~~"));
     // A shorter fence does not close the block.
     passes(example("````md\n```\n## Example\n````"));
+    // Three spaces before the fence are the most that a fence can have.
+    passes(example("   ```md\n   ## Example\n   ```"));
     // With no code block, the same line ends the section.
     fails(example("## Example"), message.other(skill));
   }
@@ -529,6 +540,55 @@ test("section: a fenced code block opens as CommonMark says", () => {
   // A "`" after a fence of "`" makes inline code. Two characters are no
   // fence.
   for (const line of ["``` `code` ```", "``", "~~"]) passes(skillText(skill, before(line)));
+  // U+2028 and U+2029 end no line, so the fence line goes on after them.
+  for (const open of ["```md\u2028", "```\u2029x", "~~~\u2028 `a`"]) {
+    fails(skillText(skill, hidden(open)), message.noSection(skill));
+    fails(skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `${open}\n\n${paragraph}\n\n${open.slice(0, 3)}`)), message.other(skill));
+    // The block closes before the section.
+    passes(skillText(skill, before(`${open}\ncode\n${open.slice(0, 3)}`)));
+  }
+  // Parsers do not agree on a "`" after one of these characters.
+  for (const open of ["```md\u2028 `a`", "``` `a`\u2029", "   ```\u2029`"]) {
+    fails(skillText("catch-up", hidden(open)), message.unread("catch-up", "ticks"));
+    fails(skillText(skill, atEnd(open)), message.doubt(skill, "ticks"));
+  }
+});
+
+test("section: a carriage return alone ends a line", () => {
+  // For a CommonMark parser, each first line opens a fenced code block.
+  for (const skill of ["catch-up", "takeover"]) {
+    fails(skillText(skill, hidden("```\rtext")), message.noSection(skill));
+    fails(skillText(skill, hidden("text\r~~~")), message.noSection(skill));
+  }
+  // The fence closes before the "\r", so "## Notes" is a heading.
+  fails(skillText("takeover", movedBelow("````\ncode\n````\r## Notes\n````\n````\rtext")), message.other("takeover"));
+  // A file with only "\r" or only "\r\n" at the end of each line.
+  for (const end of ["\r", "\r\n"]) {
+    for (const skill of ["catch-up", "takeover"]) {
+      passes(skillText(skill, (text) => text.replaceAll("\n", end)));
+      fails(skillText(skill, (text) => swap(text, heading, "").replaceAll("\n", end)), message.noSection(skill));
+      fails(skillText(skill, (text) => descriptionStart("Triggers on an old pull request.")(text).replaceAll("\n", end)), message.trigger(skill));
+      fails(skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `## Notes\n\n${paragraph}`).replaceAll("\n", end)), message.other(skill));
+    }
+  }
+});
+
+test("section: only spaces and tabs make an empty line", () => {
+  for (const space of otherSpaces) {
+    // The line is text of the paragraph, so the paragraph has one more sentence.
+    fails(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n${space}\nA comment of the owner is an exception.`)), message.other("takeover"));
+    // The line is text, so it ends the list item and its fenced code block.
+    // For a CommonMark parser, "## Notes" is then a heading.
+    for (const skill of ["catch-up", "takeover"]) {
+      fails(skillText(skill, afterList(`  \`\`\`\n  code\n${space}\n  ## Notes\n  ~~~~~\n  \`\`\`\n  ~~~\n  ~~~~~`)), message.doubt(skill, "indent"));
+    }
+    // The line does not end an HTML block.
+    fails(skillText("catch-up", (text) => swap(text, heading, `<div>\n${space}\n${heading}`)), message.unread("catch-up", "html"));
+  }
+  for (const space of ["", " ", "\t", " \t "]) {
+    passes(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n${space}\nA comment of the owner is no exception.`)));
+    passes(skillText("catch-up", (text) => swap(text, heading, `<div>\n${space}\n${heading}`)));
+  }
 });
 
 test("section: a fenced code block closes as CommonMark says", () => {
@@ -573,6 +633,15 @@ test("section: no rule text counts below a line that can be a heading of level o
   // The rule about HTML comments reads the text below such a line.
   fails(skillText(skill, atEnd("Notes\n---\n\n<!-- a note -->")), message.comment(skill));
   fails(skillText(skill, atEnd("> ## Notes\n\n<!-- a note -->")), message.comment(skill));
+  // A heading line in a fenced code block on the line of a list marker. The
+  // check does not read that block as code.
+  for (const lines of ["- ```\n  ## Notes\n  ```", "1. ~~~\n   # Notes\n   ~~~", "- ```\n  ##\n  ```"]) {
+    fails(skillText(skill, movedBelow(lines)), message.other(skill));
+    fails(skillText(skill, atEnd(`${lines}\n\n<!-- a note -->`)), message.comment(skill));
+    fails(skillText(skill, atEnd(`${lines}\n\n<pre>`)), message.doubt(skill, "raw"));
+    passes(skillText(skill, atEnd(lines)));
+  }
+  passes(skillText(skill, movedBelow("- ```\n  ### Notes\n  ```")));
 });
 
 test("section: the first line and the list are an ordinary paragraph and ordinary list items", () => {
@@ -634,6 +703,25 @@ test("section: the check stops where a list item can change the reading of a fen
   fails(skillText("takeover", atEnd("- item\n\n  ```\n  code\n     ```")), message.doubt("takeover", "close"));
 });
 
+test("section: the check stops at a fence on the line of a list marker that has a number other than 1", () => {
+  const skill = "catch-up";
+  // Below a line of a paragraph, "2." starts no list item. For a CommonMark
+  // parser, the fence or the "<pre>" on the next line then opens a block,
+  // and the section is in it.
+  fails(skillText(skill, hidden("text\n2. ```\n   ```")), message.unread(skill, "marker"));
+  fails(skillText(skill, (text) => swap(text, heading, `text\n2. \`\`\`\n   <pre>\n\n   \`\`\`\n${heading}`)), message.unread(skill, "marker"));
+  fails(skillText(skill, hidden("- item\n  3) ~~~\n  ~~~")), message.unread(skill, "marker"));
+  // A number with more than nine digits starts no list item in each place.
+  fails(skillText(skill, before("1234567890. ```\n            ```")), message.unread(skill, "marker"));
+  for (const line of ["2. ```", "0. ```", "10) ~~~", "0000000001. ```", "- 2. ```", "1. 3. ```", "2. 1. ```"]) {
+    fails(skillText("takeover", atEnd(line)), message.doubt("takeover", "marker"));
+  }
+  for (const block of ["1. ```\n   code\n   ```", "1) ~~~\n   code\n   ~~~", "01. ```\n    code\n    ```", "- 1. ```\n     code\n     ```", "2. item\n\n   ```\n   code\n   ```", "2. `` `code` ``"]) {
+    passes(skillText(skill, before(block)));
+    passes(skillText("takeover", atEnd(block)));
+  }
+});
+
 test("section: the check stops at a fence in an HTML comment, and at a fence or a heading below a line of HTML", () => {
   const skill = "catch-up";
   for (const lines of ["<div>\n```\n</div>\n\n```", "- <div>\n  ```\n  </div>\n\n```", "Text <!-- a\n```\n-->", "<!--\n```\n-->\n```", "<div>\n<!--\n\n```\n-->", "- item\n  <!--\n```\n  -->", "> <!--\n```\n-->", "> <!--\n</div>\n<!--->"]) {
@@ -652,11 +740,17 @@ test("section: the check stops at a fence in an HTML comment, and at a fence or 
   passes(skillText("takeover", atEnd("<details>\n<summary>More</summary>\n\n```sh\ngh pr view\n```\n\n</details>")));
   passes(skillText("takeover", atEnd("A line with a <b>tag</b> in it.\n```sh\ngh pr view\n```")));
   passes(skillText("takeover", movedBelow("<div>\n\n### Notes")));
+  // An empty line also ends an HTML block when the check reads a comment
+  // there.
+  for (const lines of ["<!--\n<div>\n\n-->", "<div> <!--\n\n-->"]) {
+    passes(skillText(skill, (text) => swap(text, heading, `${lines}\n${heading}`)));
+  }
 });
 
 test("section: the check stops at an HTML block that an empty line does not end", () => {
   const skill = "catch-up";
-  for (const line of ["<pre>", "<script>", "<style>", "<textarea>", "<?php", "<!DOCTYPE html>", "<![CDATA[", "- <pre>", '> <PRE class="a">']) {
+  // The commonmark.js parser reads each white space character after the name.
+  for (const line of ["<pre>", "<script>", "<style>", "<textarea>", "<?php", "<!DOCTYPE html>", "<![CDATA[", "- <pre>", '> <PRE class="a">', "<pre\tclass>", ...otherSpaces.map((space) => `<pre${space}x>`), "<script\u00a0>", "<style\f>", "<textarea\u2028>"]) {
     fails(skillText(skill, before(line)), message.unread(skill, "raw"));
     fails(skillText("takeover", atEnd(line)), message.doubt("takeover", "raw"));
   }
@@ -682,12 +776,30 @@ test("section: the text after the end of an HTML comment, on its line, is no hea
 test("section: an HTML comment in a fenced code block or in inline code passes", () => {
   passes(skillText("file-pr", atEnd("```markdown\n<!-- Describe the change here. -->\n### Description\n```")));
   passes(skillText("council", (text) => swap(text, "```markdown\n", "```markdown\n<!-- council-review -->\n")));
+  passes(skillText("file-pr", atEnd("   ```markdown\n   <!-- Describe the change. -->\n   ```")));
   passes(skillText("file-pr", atEnd("Remove the `<!-- ... -->` hints of the template before you submit.")));
   passes(skillText("takeover", atEnd("Two runs: `` `<!-- a note -->` ``. One run: `<!--`. Two parts: `a` and `<!-- a note -->`.")));
   // An empty line ends the text that makes the check not sure.
   passes(skillText("takeover", atEnd("A run of ` with no partner, and a <b> tag.\n\nThe hint `<!-- a note -->` is in inline code.")));
   // A "<" after a backslash starts no comment.
   passes(skillText("takeover", atEnd("The characters \\<!-- start no comment here.")));
+  // A link with no "<!--" after it.
+  passes(skillText("takeover", atEnd("A [link](/url) and `code` after it.")));
+  // The characters U+0000 and U+0001 are no comment and no stop.
+  passes(skillText("takeover", atEnd("A\u0000B")));
+  passes(skillText("takeover", atEnd("A\u0001B")));
+  fails(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => paragraph.replace("Quoted,", "Quoted,\u0000"))), message.other("takeover"));
+});
+
+test("section: the message for an HTML comment gives the line of the first comment", () => {
+  for (const skill of ["catch-up", "takeover"]) {
+    const lines = readFileSync(skillFile(root, skill), "utf-8").split("\n");
+    const at = lines.findIndex((line) => line.startsWith("Quoted, negated or pasted text"));
+    // A comment on three lines before that paragraph, and one after it.
+    const change = (text) => text.replace(quotedParagraph, (paragraph) => `Text <!--\na note\n-->\n\n${paragraph}\n\n<!-- a note -->`);
+    fails(skillText(skill, change), message.comment(skill, at + 1));
+    fails(skillText(skill, (text) => change(text).replaceAll("\n", "\r")), message.comment(skill, at + 1));
+  }
 });
 
 test("section: an HTML comment after the rule text fails, also next to code", () => {
@@ -715,6 +827,12 @@ test('section: "<!--" fails where the check is not sure that it is in inline cod
     "A run of \\` after a backslash, and <!-- a note --> ` after it.",
     "A <b> tag, and `<!-- a note -->` after it.",
     "A <b> tag on the line before.\nThen `<!-- a note -->` on the next line.",
+    // A "`" in the title or in the destination of a link starts no inline code.
+    'A [link](/url "x ` y") and <!-- a note --> ` after it.',
+    'An ![image](/i.png "x ` y") and <!-- a note --> ` after it.',
+    "A [link](/u`rl) and <!-- a note --> ` after it.",
+    '[ref]: /url "x ` y"\n<!-- a note --> ` after it.',
+    "A [link on the line before.\nThen `<!-- a note -->` on the next line.",
     "<div>\n`<!-- a note -->`\n</div>",
     "<div>\n\\<!-- a note -->\n</div>",
     "<!-->",
@@ -782,7 +900,7 @@ test("marks: the section heading in a fenced code block or an HTML comment is no
 
 test("marks: a section heading in a skill with no other mark fails", () => {
   const skill = "leaving-pr-comments";
-  for (const line of ["## Invocation (local change)", "  ## Invocation (local change) ##"]) {
+  for (const line of ["## Invocation (local change)", "  ## Invocation (local change) ##", "## Invocation (local change)\u2028"]) {
     fails(skillText(skill, atEnd(line)), message.entry(skill), message.policy(skill), message.says(skill), message.start(skill));
   }
 });
