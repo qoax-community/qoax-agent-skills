@@ -30,7 +30,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -51,7 +51,8 @@ const noCallingSkill = {
 const plugin = "qoax-agent-skills";
 
 // Each test removes its copy when it ends. This hook removes the folder of
-// the copies, and a copy that a stopped test left.
+// the copies, and a copy that a failed test left. A run that a signal stops
+// (Ctrl-C) leaves one copy in the temporary folder.
 const scratch = mkdtempSync(join(tmpdir(), "test-check-repo-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let folders = 0;
@@ -63,6 +64,9 @@ function copy() {
   for (const path of [".claude-plugin", "plugins", "templates", join("upstream", "sources.json"), join("upstream", "patches"), join("scripts", "check-repo.mjs")]) {
     cpSync(join(root, path), join(dir, path), { recursive: true });
   }
+  // A copy keeps the mode of each file. In a read-only checkout, make the
+  // copy writable, so that a test can change it.
+  for (const entry of readdirSync(dir, { recursive: true })) chmodSync(join(dir, entry), 0o755);
   mkdirSync(join(dir, "upstream", "transforms"));
   for (const name of readdirSync(join(root, "upstream", "transforms")).filter((file) => file.endsWith(".mjs"))) {
     cpSync(join(root, "upstream", "transforms", name), join(dir, "upstream", "transforms", name));
@@ -107,7 +111,10 @@ function inFront(text, change) {
 // key, the value on one line, and the text after the complete scalar. The
 // scalar can have each YAML style that the check reads: a block scalar (">"
 // or "|", also with "-" or "+"), a plain value or a quoted value. Thus a
-// test does not depend on the style that a skill has.
+// test does not depend on the style that a skill has. A YAML comment can come
+// after a quoted value, after a plain value and after the header of a block
+// scalar. The check does not read it as a part of the value, and this helper
+// reads the value in the same way.
 function descriptionParts(front) {
   const lines = front.split("\n");
   const start = lines.findIndex((line) => /^description:(?: |$)/.test(line));
@@ -115,7 +122,8 @@ function descriptionParts(front) {
   let end = start + 1;
   while (end < lines.length && /^(?: |$)/.test(lines[end])) end++;
   while (lines[end - 1].trim() === "") end--;
-  const header = lines[start].slice("description:".length).trim();
+  const raw = lines[start].slice("description:".length).trim();
+  const header = /^["']/.test(raw) ? raw.replace(/^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*#.*$/, "$1") : raw.replace(/(^|\s+)#.*$/, "").trim();
   const more = lines.slice(start + 1, end).map((line) => line.trim()).filter((line) => line !== "");
   let value = header;
   if (/^[|>][-+]?$/.test(header)) {
@@ -146,6 +154,9 @@ const styles = {
   'a block that keeps the last line breaks (">+")': (value) => `>+\n${lineWrap(value)}\n`,
   "a value in double quotation marks": (value) => JSON.stringify(value),
   "a value in single quotation marks": (value) => `'${value.replaceAll("'", "''")}'`,
+  "a value in double quotation marks with a YAML comment after it": (value) => `${JSON.stringify(value)} # a note`,
+  "a value in single quotation marks with a YAML comment after it": (value) => `'${value.replaceAll("'", "''")}'  # a note`,
+  "a folded block with a YAML comment after its header": (value) => `>- # a note\n${lineWrap(value)}`,
 };
 const restyle = (style) => (text) => inFront(text, (front) => frontWith(front, styles[style](descriptionParts(front).value)));
 // The description as the first key of the frontmatter, before the name.
@@ -308,6 +319,12 @@ test("the helper for the description reads and replaces each YAML style", () => 
     "---\ndescription: |\n    Do \"the\" work, and it's done.\n    User-invoked only: slash command, $ mention, @ mention or picker.\nname: a\n": "---\n",
     [`---\nname: a\ndescription: ${JSON.stringify(value)}\n`]: "---\nname: a\n",
     [`---\ndescription: '${value.replace("'", "''")}'\nname: a\n`]: "---\n",
+    // A YAML comment after the value, or after the header of a block scalar.
+    [`---\nname: a\ndescription: ${JSON.stringify(value)} # a note\n`]: "---\nname: a\n",
+    [`---\nname: a\ndescription: ${JSON.stringify(value)}# a note\n`]: "---\nname: a\n",
+    [`---\ndescription: '${value.replace("'", "''")}'  # it's a note\nname: a\n`]: "---\n",
+    "---\nname: a\ndescription: >- # a note\n  Do \"the\" work,\n  and it's done.\n  User-invoked only: slash command, $ mention, @ mention or picker.\n": "---\nname: a\n",
+    "---\ndescription: | # a note\n  Do \"the\" work, and it's done.\n  User-invoked only: slash command, $ mention, @ mention or picker.\nname: a\n": "---\n",
   };
   for (const [front, before] of Object.entries(fronts)) {
     const parts = descriptionParts(front);
@@ -318,6 +335,10 @@ test("the helper for the description reads and replaces each YAML style", () => 
     assert.equal(describe((old) => `${old} More.`)(`${front}---\ntext\n`), `${before}description: >-\n  ${value} More.\n${parts.rest}---\ntext\n`, front);
   }
   assert.equal(descriptionParts("---\ndescription: Plain words.\nname: a\n").value, "Plain words.");
+  assert.equal(descriptionParts("---\ndescription: Plain words. # a note\nname: a\n").value, "Plain words.");
+  // A "#" with no white space before it, or in quotation marks, is no comment.
+  assert.equal(descriptionParts("---\ndescription: Plain words#1.\nname: a\n").value, "Plain words#1.");
+  assert.equal(descriptionParts('---\ndescription: "Words # more."\nname: a\n').value, "Words # more.");
 });
 
 for (const skill of userOnly) {
@@ -772,6 +793,8 @@ test("section: the first line and the list are an ordinary paragraph and ordinar
     }
     fails(skillText(skill, below("  ```\n  code\n  ```")), message.start(skill));
     fails(skillText(skill, below("   ```\n   code\n   ```")), message.start(skill));
+    // A fenced code block in a paragraph makes two paragraphs of it.
+    fails(skillText(skill, (text) => swap(text, "does not invoke it. Other text", "does not invoke it.\n```\ncode\n```\nOther text")), message.other(skill));
     // An empty line in a list item makes two paragraphs of the item.
     fails(skillText(skill, (text) => text.replace(firstItem, (item) => item.replace("\n", "\n\n"))), message.start(skill));
   }
@@ -902,6 +925,9 @@ test("section: the check stops at an HTML block that an empty line does not end"
   }
   // For a CommonMark parser, the section is in the HTML block.
   fails(skillText(skill, (text) => text.replace(sectionOf, (section) => `<pre>\n\n${section}\n</pre>\n`)), message.unread(skill, "raw"));
+  // The line is in an HTML comment for the check. For a CommonMark parser,
+  // the list item ends before it, and the line starts an HTML block.
+  fails(skillText(skill, before("- <!--\n<pre>\n-->")), message.unread(skill, "raw"));
   for (const line of ["Text with <pre> in it.", "`<pre>`", "\\<pre>", "<preview>", "<p>"]) {
     passes(skillText(skill, before(line)));
     passes(skillText("takeover", atEnd(line)));
