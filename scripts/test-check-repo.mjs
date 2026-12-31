@@ -296,8 +296,8 @@ const message = {
   // The check stopped at a line in the section, or before the section.
   doubt: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must end before line \\d+, which the check cannot read: ${reason[why]}`),
   unread: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section\\. The check cannot read the text from line \\d+: ${reason[why]}`),
-  // The check stopped at the line `stop`, and the later line `line` can be
-  // the heading of the section.
+  // The check stopped at the line `stop`. The line `line`, which is that
+  // line or a later line, can be the heading of the section.
   later: (skill, stop, line) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section\\. The check cannot read the text from line ${stop}: .*\\. Line ${line} can be the heading of that section$`, "m"),
 };
 
@@ -1123,7 +1123,8 @@ test("marks: a line that can be the section heading, at or below the line at whi
     const at = end + lines.split("\n").length;
     fails(skillText(skill, atEnd(lines)), message.entry(skill), message.policy(skill), message.says(skill), message.unread(skill, why), message.later(skill, at, at));
   }
-  // No later line can be the heading: the skill has no mark.
+  // Neither that line nor a later line can be the heading: the skill has no
+  // mark.
   for (const lines of ["<pre>Example</pre>", "<pre>\n# Invocation (local change)", "<pre>\n### Invocation (local change)", "<pre>\n## Invocation", "<pre>\n## Invocation (local change) and more", "<pre>\nSee ## Invocation (local change)"]) {
     passes(skillText(skill, atEnd(lines)));
   }
