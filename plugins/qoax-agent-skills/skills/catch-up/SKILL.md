@@ -298,25 +298,25 @@ How to rebase, with or without a PR. In the commands, `<base>` is the
 commit of the base branch that you fetched for this rebase. Before each
 rebase, write the SHA of `HEAD` in this thread (`<old-head>`).
 
-- Before each rebase, look for merge commits:
+- First, look for merge commits:
   `git rev-list --merges <base>..HEAD`. A rebase removes merge commits, and
   `git range-diff` does not show them. If the command lists a commit, do
   not rebase and do not push. Show each listed commit with the changes
   that it made itself (`git show --remerge-diff <sha>`), and ask if the
   user wants the rebase. After a yes, the result of the rebase must keep
   each of those changes. If you cannot show that it does, do not push. One
-  way: `git diff <old-head> HEAD` has only changes that come from the base
-  branch.
+  way: `git diff <old-head> HEAD` gives the same text as
+  `git diff $(git merge-base <old-head> <base>) <base>`.
 - Rebase with `git rebase --no-update-refs <base>`. When the
   `rebase.updateRefs` setting is on, a plain rebase also moves other local
   branches.
 
-For each push, do this procedure from its start to its end. Before you
-start it again after a rebase that you did not push, move `HEAD` back with
-`git reset --keep <old-head>`. It keeps uncommitted changes. If it fails,
-stop and report. A name in bold is the name of a part. In the commands,
-`<branch>` is the recorded head branch, and `<remote>` is the git remote
-that you push to.
+For each push, do this procedure from its start to its end. Before a new
+start after a rebase that you did not push, read `HEAD` in the folder of
+that rebase. If it is the rebased commit, move it back with
+`git -C <folder> reset --keep <old-head>`. It keeps uncommitted changes. If
+it fails, stop and report. In the commands, `<branch>` is the recorded head
+branch, and `<remote>` is the git remote that you push to.
 
 1. **Record.** Read these values of the PR from GitHub: its state, the head
    repository, the head branch, the head SHA, the base repository and the
@@ -371,7 +371,7 @@ that you push to.
    read the list of the open PRs with the same head branch again. If a
    value is different from the record, that list has a new PR, or you
    cannot read them, do not push. Stop and report. A new push needs this
-   procedure from its start. If nothing is different, do the check of
+   procedure from its start. In each other case, do the check of
    "No merge" for this PR and for each PR of that list.
 7. **Destination.** Find the default branch of the repository that you push
    to: `gh api repos/<owner>/<repo> --jq .default_branch`. Never push when
@@ -379,9 +379,9 @@ that you push to.
    do not push. Stop and report. Make sure that `<remote>` pushes to the
    head repository: `git remote get-url --push --all <remote>` must give
    only one URL, the URL of the head repository.
-8. **Push.** Run the push in the folder where you rebased. In the same
-   shell command, before the push, make sure that `git rev-parse HEAD`
-   gives the SHA that you wrote in part 5. If it does not, do not push.
+8. **Push.** Run the push in the folder where you rebased. In the same shell
+   command, before the push, make sure that `git rev-parse HEAD` gives the
+   SHA of the examined `HEAD` (part 5). If it does not, do not push.
    Push only with an explicit destination and a lease on the recorded SHA:
 
    ```sh
