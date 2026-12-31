@@ -1086,7 +1086,7 @@ test("marks: a section heading in a skill with no other mark fails", () => {
   }
 });
 
-test("marks: a line that can be the section heading, below the line at which the check stops, is a mark", () => {
+test("marks: a line that can be the section heading, at or below the line at which the check stops, is a mark", () => {
   const skill = "leaving-pr-comments";
   // `atEnd` puts an empty line and then the lines at the end of the file.
   const end = readFileSync(skillFile(root, skill), "utf-8").split("\n").length;
@@ -1100,6 +1100,11 @@ test("marks: a line that can be the section heading, below the line at which the
   ];
   for (const [lines, why, more] of cases) {
     fails(skillText(skill, atEnd(lines)), message.entry(skill), message.policy(skill), message.says(skill), message.unread(skill, why), message.later(skill, end + 1, end + 1 + more));
+  }
+  // The line at which the check stops can be that heading.
+  for (const [lines, why] of [["<b>Example</b> text\n## Invocation (local change)", "html"], ["<https://example.com> is the page.\n## Invocation (local change)", "html"], ["- a\n  ```\n## Invocation (local change)", "indent"]]) {
+    const at = end + lines.split("\n").length;
+    fails(skillText(skill, atEnd(lines)), message.entry(skill), message.policy(skill), message.says(skill), message.unread(skill, why), message.later(skill, at, at));
   }
   // No later line can be the heading: the skill has no mark.
   for (const lines of ["<pre>Example</pre>", "<pre>\n### Invocation (local change)", "<pre>\n## Invocation", "<pre>\n## Invocation (local change) and more", "<pre>\nSee ## Invocation (local change)"]) {

@@ -50,7 +50,8 @@
 //   as a paragraph of that item. Where a list item, an HTML block or a
 //   character can make CommonMark read a line in a different way, the check
 //   stops and the skill fails. A skill with no mark also fails when the
-//   check stops and a later line can be the heading of the section.
+//   check stops and that line or a later line can be the heading of the
+//   section.
 //   `markdownLines` and `invocationSection` give the rules and the limits of
 //   that reading.
 //   The check compares text. It does not show what a harness does. It does
@@ -629,12 +630,12 @@ function invocationSection(lines) {
   return { blocks: blocks.map(({ kind, late: after, deep = false, words }) => ({ kind, late: after, deep, text: words.join(" ").replace(/[ \t]+/g, " ") })), comment, nested, stopped };
 }
 
-// The number of the first line after this line of the file that can be the
-// heading of the section: at each depth, and after each marker. Null when no
-// such line comes.
+// The number of the first line of the file, from this line on, that can be
+// the heading of the section: at each depth, and after each marker. Null when
+// no such line comes. The line at which the check stops can be that heading.
 function laterHeading(text, from) {
   const lines = text.split(lineEnd);
-  for (let i = from; i < lines.length; i++) {
+  for (let i = from - 1; i < lines.length; i++) {
     const found = atxHeading(lines[i]);
     if (found !== null && found.level === 2 && found.title === sectionName) return i + 1;
   }
@@ -776,9 +777,10 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
     const says = /User-invoked only/.test(description);
     const { lines, doubt } = markdownLines(text);
     const section = invocationSection(lines);
-    // The check reads no line after the line at which it stops. A later line
-    // that can be the heading of the section is then a mark of the skill, so
-    // that a skill whose only mark is that heading does not pass.
+    // The check reads no text from the line at which it stops. That line or
+    // a later line that can be the heading of the section is then a mark of
+    // the skill, so that a skill whose only mark is that heading does not
+    // pass.
     const later = section === null && doubt !== null ? laterHeading(text, doubt.line) : null;
     if (userInvokedOnly.has(skill) || says || section !== null || later !== null) {
       if (!userInvokedOnly.has(skill)) {
