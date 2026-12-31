@@ -566,6 +566,9 @@ test("section: a carriage return alone ends a line", () => {
   for (const end of ["\r", "\r\n"]) {
     for (const skill of ["catch-up", "takeover"]) {
       passes(skillText(skill, (text) => text.replaceAll("\n", end)));
+      // The frontmatter ends at the same line for each line end. A fence in
+      // the description is then no fence of the text.
+      passes(skillText(skill, (text) => describe((value) => `~~~\n  ${value}`)(text).replaceAll("\n", end)));
       fails(skillText(skill, (text) => swap(text, heading, "").replaceAll("\n", end)), message.noSection(skill));
       fails(skillText(skill, (text) => descriptionStart("Triggers on an old pull request.")(text).replaceAll("\n", end)), message.trigger(skill));
       fails(skillText(skill, (text) => text.replace(quotedParagraph, (paragraph) => `## Notes\n\n${paragraph}`).replaceAll("\n", end)), message.other(skill));
@@ -664,6 +667,37 @@ test("section: the first line and the list are an ordinary paragraph and ordinar
   fails(skillText("takeover", (text) => swap(text, `skill".\n- A skill that`, `skill".\n\n\`\`\`\ncode\n\`\`\`\n\n- A skill that`)), message.start("takeover"));
   // A fenced code block after the paragraph that comes after the list passes.
   passes(skillText("takeover", (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n\n\`\`\`\ncode\n\`\`\``)));
+});
+
+test("section: the text of a list item counts only as a paragraph of that item", () => {
+  const item = (start) => (text) => swap(text, "\n- The user invoked", `\n${start}The user invoked`);
+  for (const skill of ["catch-up", "takeover"]) {
+    // One to four columns of white space after the marker. A tab goes to the
+    // next fourth column.
+    for (const start of ["-  ", "-    ", "-\t", "- \t", "-\t "]) passes(skillText(skill, item(start)));
+    // Five or more columns make an indented code block of the text.
+    for (const start of ["-     ", "-      ", "-\t\t", "-\t  ", "-   \t"]) fails(skillText(skill, item(start)), message.start(skill));
+    // The marker alone on its line. The text on the next line is a paragraph
+    // of the item when it is two to five columns deep.
+    for (const start of ["-\n  ", "-\n     ", "- \n   ", "-\t\n\t", "-\n \t", "-      \n  "]) passes(skillText(skill, item(start)));
+    // With fewer columns, the text is a paragraph after an empty list item.
+    // The lines below the first line of the text do not change that.
+    for (const start of ["-\n", "-\n ", "- \n"]) fails(skillText(skill, item(start)), message.start(skill));
+    // With more columns, the text is an indented code block.
+    for (const start of ["-\n      ", "-\n\t  ", "-\n\t\t", "-  \n       "]) fails(skillText(skill, item(start)), message.start(skill));
+    // An empty line after the marker ends the list item.
+    fails(skillText(skill, item("-\n\n  ")), message.start(skill));
+  }
+  // The same below the first line, with no empty line between them. A "-"
+  // alone there makes a heading of the first line.
+  passes(skillText("catch-up", (text) => swap(text, "only when this is true:\n\n- The user", "only when this is true:\n-    The user")));
+  for (const start of ["-     ", "-\t\t", "-\n  "]) {
+    fails(skillText("catch-up", (text) => swap(text, "only when this is true:\n\n- The user", `only when this is true:\n${start}The user`)), message.start("catch-up"));
+  }
+  // The second list item of `takeover`.
+  const second = (start) => (text) => swap(text, `skill".\n- A skill that`, `skill".\n${start}A skill that`);
+  for (const start of ["-    ", "\n-\n  ", "\n-\n     "]) passes(skillText("takeover", second(start)));
+  for (const start of ["-     ", "-\t\t", "\n-\n", "\n-\n ", "\n-\n      "]) fails(skillText("takeover", second(start)), message.start("takeover"));
 });
 
 test("section: below a line of a paragraph, only a list item that CommonMark reads starts a new block", () => {

@@ -43,10 +43,11 @@
 //   CommonMark does, one line after the other. A line ends at a line feed
 //   and at a carriage return. Only spaces and tabs make an empty line. Text
 //   in a fenced code block is no heading, no list and no paragraph of the
-//   section. Where a list item, an HTML block or a character can make
-//   CommonMark read a line in a different way, the check stops and the
-//   skill fails. `markdownLines` and `invocationSection` give the rules and
-//   the limits of that reading.
+//   section. The text of a list item counts only where CommonMark reads it
+//   as a paragraph of that item. Where a list item, an HTML block or a
+//   character can make CommonMark read a line in a different way, the check
+//   stops and the skill fails. `markdownLines` and `invocationSection` give
+//   the rules and the limits of that reading.
 //   The check compares text. It does not show what a harness does. It does
 //   not read the other paragraphs of the section, so a new paragraph there
 //   can still change a rule.
@@ -449,7 +450,8 @@ function headingTwo(line) {
 // a heading. The section ends before the next ATX heading of level one or
 // two. The result has these values:
 // - `blocks`: the blocks of the section, each on one line. The `kind` of a
-//   block is "item" for a list item, "indented" for a block that starts with
+//   block is "item" for a list item, "marker" for a list marker whose text
+//   is no paragraph of its item, "indented" for a block that starts with
 //   white space, "code" for a fenced code block, and "paragraph" for each
 //   other block. Markdown reads an indented block as a part of the list item
 //   before it, or as code. A fenced code block has no text for the check,
@@ -463,6 +465,15 @@ function headingTwo(line) {
 // of a paragraph, only a "-", "*", "+", "1." or "1)" with text after it
 // starts a list item. Each other marker there is text of the paragraph, as
 // in CommonMark.
+//
+// CommonMark reads the text of a list item as a paragraph of that item in
+// two cases. In the first, the text starts on the line of the marker, after
+// one to four columns of white space. After five or more columns, the text
+// is an indented code block. In the second, the marker is alone on its line,
+// and the text starts on the next line, at least as deep as one column after
+// the marker and three columns deeper at most. With fewer columns, that text
+// is not in the list item. With more, it is an indented code block. In each
+// other case, the block is a "marker" block, and it is no rule text.
 //
 // Three more lines can be a heading of level one or two, and the check does
 // not find out if they are. A line of "=" or "-" directly below a line of
@@ -502,8 +513,14 @@ function invocationSection(lines) {
     // after it.
     const item = (open?.kind === "paragraph" ? /^(?:[-*+]|1[.)])[ \t]+\S/ : /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/).test(line);
     if (open === null || item) {
-      open = { kind: item ? "item" : /^\s/.test(line) ? "indented" : "paragraph", late, words: [] };
+      const [, mark = "", gap, text] = line.match(/^([-*+]|\d+[.)])?([ \t]*)([^]*)$/);
+      const alone = item && text === "";
+      const wide = item && columnsOf(mark + gap) - mark.length > 4;
+      open = { kind: alone || wide ? "marker" : item ? "item" : /^\s/.test(line) ? "indented" : "paragraph", alone, width: mark.length, late, words: [] };
       blocks.push(open);
+    } else if (open.alone && open.words.length === 1) {
+      const depth = indentOf(line) - open.width - 1;
+      if (depth >= 0 && depth <= 3) open.kind = "item";
     }
     open.words.push(line.trim());
   }
@@ -529,7 +546,8 @@ function invocationErrors(skill, { blocks, comment, stopped }, doubt) {
   // The list is each block after the first line that is no paragraph.
   // Markdown reads an item after an empty line as an item of the same list.
   // Each block of the list must be a list item: an indented block there is
-  // one more paragraph of an item, or code. A fenced code block before the
+  // one more paragraph of an item, or code. A marker block there is an empty
+  // list item, or a list item with code. A fenced code block before the
   // last list item also fails. After that item, the check does not read it.
   let end = 1;
   while (end < section.length && section[end].kind !== "paragraph") end++;
