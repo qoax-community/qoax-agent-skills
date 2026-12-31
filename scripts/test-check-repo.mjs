@@ -113,8 +113,9 @@ function inFront(text, change) {
 // or "|", also with "-" or "+"), a plain value or a quoted value. Thus a
 // test does not depend on the style that a skill has. A YAML comment can come
 // after a quoted value, after a plain value and after the header of a block
-// scalar. The check does not read it as a part of the value, and this helper
-// reads the value in the same way.
+// scalar. It can also be an indented line below a quoted or a plain value.
+// The check does not read it as a part of the value, and this helper reads
+// the value in the same way.
 function descriptionParts(front) {
   const lines = front.split("\n");
   const start = lines.findIndex((line) => /^description:(?: |$)/.test(line));
@@ -124,9 +125,11 @@ function descriptionParts(front) {
   while (lines[end - 1].trim() === "") end--;
   const raw = lines[start].slice("description:".length).trim();
   const header = /^["']/.test(raw) ? raw.replace(/^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*#.*$/, "$1") : raw.replace(/(^|\s+)#.*$/, "").trim();
-  const more = lines.slice(start + 1, end).map((line) => line.trim()).filter((line) => line !== "");
+  const block = /^[|>][-+]?$/.test(header);
+  // In a block scalar, a line that starts with "#" is text of the value.
+  const more = lines.slice(start + 1, end).map((line) => line.trim()).filter((line) => line !== "" && (block || !line.startsWith("#")));
   let value = header;
-  if (/^[|>][-+]?$/.test(header)) {
+  if (block) {
     value = more.join(" ");
   } else {
     assert.equal(more.length, 0, "a plain or quoted description must be on one line");
@@ -157,6 +160,7 @@ const styles = {
   "a value in double quotation marks with a YAML comment after it": (value) => `${JSON.stringify(value)} # a note`,
   "a value in single quotation marks with a YAML comment after it": (value) => `'${value.replaceAll("'", "''")}'  # a note`,
   "a folded block with a YAML comment after its header": (value) => `>- # a note\n${lineWrap(value)}`,
+  "a value in double quotation marks with a YAML comment line below it": (value) => `${JSON.stringify(value)}\n  # a note`,
 };
 const restyle = (style) => (text) => inFront(text, (front) => frontWith(front, styles[style](descriptionParts(front).value)));
 // The description as the first key of the frontmatter, before the name.
@@ -339,6 +343,15 @@ test("the helper for the description reads and replaces each YAML style", () => 
   // A "#" with no white space before it, or in quotation marks, is no comment.
   assert.equal(descriptionParts("---\ndescription: Plain words#1.\nname: a\n").value, "Plain words#1.");
   assert.equal(descriptionParts('---\ndescription: "Words # more."\nname: a\n').value, "Words # more.");
+  // An indented comment line below a quoted or a plain value is no part of
+  // the value. In a block scalar, such a line is text of the value.
+  for (const scalar of ['"Words."', "'Words.'", "Words."]) {
+    const parts = descriptionParts(`---\ndescription: ${scalar}\n  # a note\n\n    # more\nname: a\n`);
+    assert.equal(parts.value, "Words.", scalar);
+    assert.equal(parts.rest, "name: a\n", scalar);
+  }
+  assert.equal(descriptionParts("---\ndescription: >-\n  Words.\n  # more\nname: a\n").value, "Words. # more");
+  assert.throws(() => descriptionParts("---\ndescription: Words.\n  more\nname: a\n"), /must be on one line/);
 });
 
 for (const skill of userOnly) {
@@ -718,8 +731,12 @@ test("section: a line that can be a heading of level one or two in a list item o
       // A fenced code block in a list item: its fence is below an empty line,
       // or on the line of a list marker that is three columns deep at most.
       "- a\n\n    ```\n    ## Notes\n    ```", "1. Run:\n\n    ```sh\n    # a comment\n    ```", "Text.\n- ```\n  ## Notes\n  ```", "- a\n   - ```\n     # Notes\n     ```",
+      // A line of "=" or "-" below a line of text in such a block is code.
+      "- a\n\n    ```\n    Notes\n    ---\n    ```", "Text.\n- ```\n  Notes\n  ===\n  ```",
       // At the level of the document, a heading ends the section.
       "## Notes", " # Notes", "Notes\n---",
+      // With one space before it, a heading is in no list item.
+      "- a\n # Notes", "- a\n\n- b\n ## Notes",
     ];
     for (const lines of pass) passes(skillText(skill, belowRules(lines)));
     // The message gives the line.
@@ -1107,7 +1124,7 @@ test("marks: a line that can be the section heading, at or below the line at whi
     fails(skillText(skill, atEnd(lines)), message.entry(skill), message.policy(skill), message.says(skill), message.unread(skill, why), message.later(skill, at, at));
   }
   // No later line can be the heading: the skill has no mark.
-  for (const lines of ["<pre>Example</pre>", "<pre>\n### Invocation (local change)", "<pre>\n## Invocation", "<pre>\n## Invocation (local change) and more", "<pre>\nSee ## Invocation (local change)"]) {
+  for (const lines of ["<pre>Example</pre>", "<pre>\n# Invocation (local change)", "<pre>\n### Invocation (local change)", "<pre>\n## Invocation", "<pre>\n## Invocation (local change) and more", "<pre>\nSee ## Invocation (local change)"]) {
     passes(skillText(skill, atEnd(lines)));
   }
   // The heading is in a fenced code block before the line at which the check stops.
