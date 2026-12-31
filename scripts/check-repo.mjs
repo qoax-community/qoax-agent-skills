@@ -39,6 +39,9 @@
 //     the upstream text that comes after the local rules. The message gives
 //     the line of the comment.
 //   - No line in the section that the check cannot read as Markdown.
+//   - A heading of the section that is at the level of the document, and no
+//     line in the section that can be a heading of level one or two in a list
+//     item or in a block quote. The message gives the line.
 //   The check reads the heading, fenced code blocks and HTML comments as
 //   CommonMark does, one line after the other. A line ends at a line feed
 //   and at a carriage return. Only spaces and tabs make an empty line. Text
@@ -46,8 +49,10 @@
 //   section. The text of a list item counts only where CommonMark reads it
 //   as a paragraph of that item. Where a list item, an HTML block or a
 //   character can make CommonMark read a line in a different way, the check
-//   stops and the skill fails. `markdownLines` and `invocationSection` give
-//   the rules and the limits of that reading.
+//   stops and the skill fails. A skill with no mark also fails when the
+//   check stops and a later line can be the heading of the section.
+//   `markdownLines` and `invocationSection` give the rules and the limits of
+//   that reading.
 //   The check compares text. It does not show what a harness does. It does
 //   not read the other paragraphs of the section, so a new paragraph there
 //   can still change a rule.
@@ -234,8 +239,12 @@ const noCallingSkill = new Map([
 //   in a comment is no heading and no rule text.
 // - `code`: true for a fence and for a line in a fenced code block.
 // - `inner`: true for a line after a fence that is a fence only in a list
-//   item, to the line that closes that fence.
+//   item, to the line that closes that fence. It is not true when that
+//   fence can be text of a paragraph: it has four or more columns of white
+//   space before it and is directly below a line that is not empty. The
+//   lines after such a fence can be text of a list item.
 // - `comment`: true when an HTML comment starts on the line.
+// - `list`: true when a list item can be open at the line. See below.
 // - `doubt`: true for the first line that the check cannot read, and for
 //   each line after it.
 // `doubt` of the result is null, or that first line with the reason.
@@ -287,10 +296,20 @@ const noCallingSkill = new Map([
 // it, is a fence only in a list item. The check does not read the lines
 // after it as code. It only stops at one of the lines above.
 //
-// Two limits. A line in a block quote is no fence and no heading for the
-// check. The check does not read an HTML block that an empty line ends: text
-// after that empty line is ordinary text for the check, also when the HTML
-// element is still open and hides that text in a browser.
+// The check does not find out where a list item ends. `list` is true from a
+// line that starts with a list marker. It is false again only at a line that
+// has one space before it at most, comes after an empty line and starts with
+// no list marker. Such a line is in no list item, because the text of a list
+// item is two or more columns deep. A line in a fenced code block does not
+// make `list` true. Thus `list` can be true where CommonMark has no open
+// list item, but it is not false where CommonMark has one. A list item in a
+// block quote needs no `list`: each line of it has the marker of the block
+// quote, or is text that continues a paragraph.
+//
+// Two limits. A line in a block quote is no fence for the check. The check
+// does not read an HTML block that an empty line ends: text after that empty
+// line is ordinary text for the check, also when the HTML element is still
+// open and hides that text in a browser.
 const hidden = "\u0000";
 const doubts = {
   indent: "a line in a fenced code block has fewer spaces before it than the fence, and a list item can end there",
@@ -317,6 +336,9 @@ const markers = String.raw`^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*`;
 const htmlStart = new RegExp(`${markers}<[A-Za-z/]`);
 const rawStart = new RegExp(String.raw`${markers}<(?:(?:script|pre|style|textarea)(?:\s|>|$)|\?|!(?!--))`, "i");
 const sectionEnd = /^ {0,3}#{1,2}(?:[ \t]|$)/;
+// A list marker at the start of a line, with white space or the end of the
+// line after it.
+const itemStart = /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/;
 function markdownLines(text) {
   const all = text.split(lineEnd);
   const lines = body(text).split(lineEnd);
@@ -327,7 +349,7 @@ function markdownLines(text) {
   let html = false;
   let doubt = null;
   for (const [i, line] of lines.entries()) {
-    const entry = { number: all.length - lines.length + i + 1, text: "", code: false, inner: false, comment: false, doubt: doubt !== null };
+    const entry = { number: all.length - lines.length + i + 1, text: "", code: false, inner: false, comment: false, list: false, doubt: doubt !== null };
     out.push(entry);
     if (entry.doubt) continue;
     const stop = (reason) => {
@@ -341,7 +363,7 @@ function markdownLines(text) {
       const closes = run !== undefined && run[0] === fence.mark && run.length >= fence.size;
       // The largest indent of a line that closes the block for sure.
       const most = fence.top ? 3 : fence.indent;
-      const { top } = fence;
+      const { top, text } = fence;
       if (!blank && indent < fence.indent) {
         stop(doubts.indent);
         continue;
@@ -352,7 +374,7 @@ function markdownLines(text) {
       }
       if (closes && indent <= most) fence = null;
       entry.code = top;
-      entry.inner = !top;
+      entry.inner = !top && !text;
       if (top) {
         entry.text = line;
         continue;
@@ -374,7 +396,7 @@ function markdownLines(text) {
           stop(doubts.marker);
           continue;
         }
-        fence = { mark: open[2][0], size: open[2].length, indent: columnsOf(open[1]), top: /^ {0,3}$/.test(open[1]) };
+        fence = { mark: open[2][0], size: open[2].length, indent: columnsOf(open[1]), top: /^ {0,3}$/.test(open[1]), text: indent > 3 && i > 0 && !isBlank(lines[i - 1]) };
         if (fence.top) {
           entry.code = true;
           entry.text = line;
@@ -434,21 +456,50 @@ function markdownLines(text) {
     }
     entry.text = now;
   }
+  let list = false;
+  let gap = true;
+  for (const [i, line] of lines.entries()) {
+    out[i].list = list;
+    if (!isBlank(line)) {
+      if (itemStart.test(line)) list ||= !out[i].code;
+      else if (gap && indentOf(line) <= 1) list = false;
+    }
+    gap = isBlank(line);
+  }
   return { lines: out, doubt };
 }
 
-// The text of a level-two ATX heading, or null for each other line. Up to
-// three spaces can come before the "##". A run of "#" can close the heading.
-function headingTwo(line) {
-  const match = line.match(/^ {0,3}##(?:[ \t]+([^]*))?$/);
+const sectionName = "Invocation (local change)";
+// An ATX heading of level one or two, or null for each other line. White
+// space, and the markers of a block quote and of a list item, can come before
+// the "#". The result has the columns of the white space at the start of the
+// line (`depth`), `marked` for a marker before the "#", the level and the
+// text. A run of "#" can close the heading. No two parts of the pattern can
+// match the same white space, so a long line does not make it slow.
+const headingLine = /^([ \t]*)((?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*)(#{1,2})(?:[ \t]+([^]*))?$/;
+function atxHeading(line) {
+  const match = line.match(headingLine);
   if (match === null) return null;
-  return (match[1] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim().replace(/[ \t]+/g, " ");
+  const title = (match[4] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim().replace(/[ \t]+/g, " ");
+  return { depth: columnsOf(match[1]), marked: match[2] !== "", level: match[3].length, title };
+}
+// What a line of `markdownLines` is as a heading of level one or two: null,
+// or the level, the text and `sure`. `sure` is true when the heading is at
+// the level of the document: it has no marker before it, and it has one
+// space before it at most or no list item can be open. With four or more
+// columns before it and no list item, the line is code or text, and the
+// result is null. In each other case, CommonMark can read the heading in a
+// list item or in a block quote, and `sure` is false.
+function headingOf({ text: line, list }) {
+  const found = atxHeading(line);
+  if (found === null || (!found.marked && !list && found.depth > 3)) return null;
+  return { level: found.level, title: found.title, sure: !found.marked && (found.depth <= 1 || !list) };
 }
 
 // The "Invocation (local change)" section. Null when the text has no such
 // heading. A heading line in a fenced code block or in an HTML comment is not
 // a heading. The section ends before the next ATX heading of level one or
-// two. The result has these values:
+// two that is at the level of the document. The result has these values:
 // - `blocks`: the blocks of the section, each on one line. The `kind` of a
 //   block is "item" for a list item, "marker" for a list marker whose text
 //   is no paragraph of its item, "indented" for a block that starts with
@@ -458,6 +509,9 @@ function headingTwo(line) {
 //   and it ends the block before it.
 // - `comment`: the number of the first line of the section that has an HTML
 //   comment, or null.
+// - `nested`: the number of the first line that can be a heading of level
+//   one or two in a list item or in a block quote, or null. That line can be
+//   the heading of the section.
 // - `stopped`: true when the section goes to a line that the check cannot
 //   read.
 //
@@ -475,30 +529,51 @@ function headingTwo(line) {
 // is not in the list item. With more, it is an indented code block. In each
 // other case, the block is a "marker" block, and it is no rule text.
 //
-// Three more lines can be a heading of level one or two, and the check does
+// Only a heading at the level of the document opens or ends the section.
+// The check does not find out if a heading line is in a list item or in a
+// block quote. Thus the skill fails (`nested`) at each of these lines:
+// - a heading line of level one or two after the marker of a block quote or
+//   of a list item,
+// - such a heading line with two or more columns of white space before it,
+//   where a list item can be open (`list`),
+// - a line of "=" or "-" directly below a line of text (a setext heading),
+//   after the marker of a block quote, or two or more columns deep where a
+//   list item can be open.
+// The heading of the section fails in the same way.
+//
+// Two more lines can be a heading of level one or two, and the check does
 // not find out if they are. A line of "=" or "-" directly below a line of
-// text can make a heading of that text (a setext heading). A heading can
-// also come after the marker of a block quote or of a list item. A heading
-// line can be in a fenced code block that the check does not read as code
-// (`inner`): it is code only when the list item is there for CommonMark.
-// `late` is true for each block after one of these lines. A late block is no
-// rule text, but the rule about HTML comments reads it. A line of "=" or "-"
-// is text of the block above it, so that block is also no rule text.
+// text, at the level of the document, can make a heading of that text. A
+// heading line can be in a fenced code block that the check does not read as
+// code (`inner`): it is code only when the list item is there for
+// CommonMark. `late` is true for each block after one of these lines, and
+// after a line with `nested`. A late block is no rule text, but the rule
+// about HTML comments reads it. A line of "=" or "-" is text of the block
+// above it, so that block is also no rule text. With four or more columns
+// before it and no list item, a line is code or text and no heading.
 function invocationSection(lines) {
-  const start = lines.findIndex(({ code, text: line }) => !code && headingTwo(line) === "Invocation (local change)");
+  const named = (entry) => {
+    const found = entry.code ? null : headingOf(entry);
+    return found !== null && found.level === 2 && found.title === sectionName;
+  };
+  const start = lines.findIndex(named);
   if (start === -1) return null;
   const blocks = [];
   let open = null;
   let late = false;
   let comment = null;
   let stopped = false;
-  for (const { number, code, inner, comment: marked, doubt, text: line } of lines.slice(start + 1)) {
+  let nested = headingOf(lines[start]).sure ? null : lines[start].number;
+  for (const entry of lines.slice(start + 1)) {
+    const { number, code, inner, comment: marked, list, doubt, text: line } = entry;
     if (doubt) {
       stopped = true;
       break;
     }
-    if (!code && sectionEnd.test(line)) {
-      if (!inner) break;
+    const found = code ? null : headingOf(entry);
+    if (found !== null) {
+      if (found.sure && !inner) break;
+      if (!inner) nested ??= number;
       late = true;
     }
     if (marked) comment ??= number;
@@ -507,8 +582,14 @@ function invocationSection(lines) {
       open = null;
       continue;
     }
-    if (open !== null && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) late = true;
-    if (/^ {0,3}(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)+#{1,2}(?:[ \t]|$)/.test(line)) late = true;
+    if (open !== null && /^[ \t>]*(?:=+|-+)[ \t]*$/.test(line)) {
+      const quoted = line.includes(">");
+      const depth = indentOf(line);
+      if (!inner && (quoted || (list && depth >= 2))) {
+        nested ??= number;
+        late = true;
+      } else if (!quoted && depth <= 3) late = true;
+    }
     // Markdown reads each of these markers as a list item, also with a tab
     // after it.
     const item = (open?.kind === "paragraph" ? /^(?:[-*+]|1[.)])[ \t]+\S/ : /^(?:[-*+]|\d+[.)])(?:[ \t]|$)/).test(line);
@@ -524,7 +605,19 @@ function invocationSection(lines) {
     }
     open.words.push(line.trim());
   }
-  return { blocks: blocks.map(({ kind, late: after, words }) => ({ kind, late: after, text: words.join(" ").replace(/\s+/g, " ") })), comment, stopped };
+  return { blocks: blocks.map(({ kind, late: after, words }) => ({ kind, late: after, text: words.join(" ").replace(/\s+/g, " ") })), comment, nested, stopped };
+}
+
+// The number of the first line after this line of the file that can be the
+// heading of the section: at each depth, and after each marker. Null when no
+// such line comes.
+function laterHeading(text, from) {
+  const lines = text.split(lineEnd);
+  for (let i = from; i < lines.length; i++) {
+    const found = atxHeading(lines[i]);
+    if (found !== null && found.level === 2 && found.title === sectionName) return i + 1;
+  }
+  return null;
 }
 
 // The rule text that the section of each user-invoked-only skill must have.
@@ -536,8 +629,9 @@ function invocationSection(lines) {
 // `file-pr` and `takeover`, the section ends with the file. An HTML comment
 // that upstream adds there fails until a person decides, when it is not in
 // inline code and not in a fenced code block that the check reads as code.
-// So does a line there that the check cannot read (`doubt`).
-function invocationErrors(skill, { blocks, comment, stopped }, doubt) {
+// So does a line there that the check cannot read (`doubt`), and a line that
+// can be a heading in a list item or in a block quote (`nested`).
+function invocationErrors(skill, { blocks, comment, nested, stopped }, doubt) {
   const section = blocks.filter((block) => !block.late);
   const user = `- The user invoked it in their own message: the \`/${skill}\` command, a \`$${skill}\` or \`@${skill}\` mention, a picker entry, or words such as "use the ${skill} skill".`;
   const calling = "- A skill that the user invoked in that way tells you to follow this one, directly or through another skill that it told you to follow.";
@@ -568,6 +662,7 @@ function invocationErrors(skill, { blocks, comment, stopped }, doubt) {
   }
   if (!paragraphs.includes(other)) found.push(`must have this paragraph: ${other}`);
   if (comment !== null) found.push(`must have no HTML comment (line ${comment})`);
+  if (nested !== null) found.push(`must have no line that can be a heading in a list item or in a block quote (line ${nested})`);
   if (stopped) found.push(`must end before line ${doubt.line}, which the check cannot read: ${doubt.reason}`);
   return found;
 }
@@ -658,7 +753,11 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
     const says = /User-invoked only/.test(description);
     const { lines, doubt } = markdownLines(text);
     const section = invocationSection(lines);
-    if (userInvokedOnly.has(skill) || says || section !== null) {
+    // The check reads no line after the line at which it stops. A later line
+    // that can be the heading of the section is then a mark of the skill, so
+    // that a skill whose only mark is that heading does not pass.
+    const later = section === null && doubt !== null ? laterHeading(text, doubt.line) : null;
+    if (userInvokedOnly.has(skill) || says || section !== null || later !== null) {
       if (!userInvokedOnly.has(skill)) {
         errors.push(`${rel(md)}: it says "User-invoked only" or has an "Invocation (local change)" section, so add "${skill}": "user-invocable-only" to "skillOverrides" in templates/claude-settings.json`);
       }
@@ -677,7 +776,8 @@ for (const plugin of readdirSync(pluginsDir).sort()) {
       }
       if (section === null) {
         const why = doubt === null ? "" : `. The check cannot read the text from line ${doubt.line}: ${doubt.reason}`;
-        errors.push(`${rel(md)}: user-invoked only, so it needs an "## Invocation (local change)" section${why}`);
+        const where = later === null ? "" : `. Line ${later} can be the heading of that section`;
+        errors.push(`${rel(md)}: user-invoked only, so it needs an "## Invocation (local change)" section${why}${where}`);
       } else for (const error of invocationErrors(skill, section, doubt)) errors.push(`${rel(md)}: user-invoked only, so the "Invocation (local change)" section ${error}`);
     } else if (!implicit && !flagged) {
       errors.push(`${rel(dir)}: Codex hides it, but Claude can still start it. Add it to templates/claude-settings.json or set disable-model-invocation: true`);

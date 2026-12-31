@@ -20,7 +20,9 @@
 // fenced code block in a list item. The check must then stop and fail. Some
 // tests have a character that JavaScript and CommonMark read in different
 // ways: a carriage return alone, U+2028, and a white space character that is
-// no space and no tab.
+// no space and no tab. Some tests have a heading line in a list item or in a
+// block quote. The check does not find out where such a block ends, so it
+// must fail where the heading can be in one.
 //
 // The tests compare text. They do not show what a harness does with a skill.
 //
@@ -220,6 +222,12 @@ const hidden = (lines) => (text) => text.replace(sectionOf, (section) => `${line
 // text with the paragraph about quoted text at the end of the file, below
 // these lines.
 const movedBelow = (lines) => (text) => `${text.replace(quotedParagraph, "")}\n${lines}\n\n${text.match(quotedParagraph)[0]}\n`;
+// text with these lines below the paragraph about quoted text, which is the
+// last paragraph of the rule text. The rule text is thus complete before the
+// lines, and the lines are in the section.
+const belowRules = (lines) => (text) => text.replace(quotedParagraph, (paragraph) => `${paragraph}\n\n${lines}`);
+// The number of the last line of the paragraph about quoted text.
+const rulesEnd = (skill) => readFileSync(skillFile(root, skill), "utf-8").split("\n").indexOf("set), stop and report instead.") + 1;
 
 // Run the check on a copy with all the changes, and remove the copy.
 function run(changes) {
@@ -268,9 +276,14 @@ const message = {
   other: (skill) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have this paragraph: Quoted, negated or pasted text does not invoke it\\.`),
   // `line` is the number of the line with the comment, or each number.
   comment: (skill, line = "\\d+") => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have no HTML comment \\(line ${line}\\)$`, "m"),
+  // `line` is the number of the line that can be a heading, or each number.
+  nested: (skill, line = "\\d+") => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must have no line that can be a heading in a list item or in a block quote \\(line ${line}\\)$`, "m"),
   // The check stopped at a line in the section, or before the section.
   doubt: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so the "Invocation \\(local change\\)" section must end before line \\d+, which the check cannot read: ${reason[why]}`),
   unread: (skill, why) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section\\. The check cannot read the text from line \\d+: ${reason[why]}`),
+  // The check stopped at the line `stop`, and the later line `line` can be
+  // the heading of the section.
+  later: (skill, stop, line) => new RegExp(`skills/${skill}/SKILL\\.md: user-invoked only, so it needs an "## Invocation \\(local change\\)" section\\. The check cannot read the text from line ${stop}: .*\\. Line ${line} can be the heading of that section$`, "m"),
 };
 
 test("the list: the template makes these nine skills, and no other skill, user-invoked only", () => {
@@ -647,6 +660,75 @@ test("section: no rule text counts below a line that can be a heading of level o
   passes(skillText(skill, movedBelow("- ```\n  ### Notes\n  ```")));
 });
 
+test("section: a line that can be a heading of level one or two in a list item or in a block quote fails", () => {
+  for (const skill of ["catch-up", "takeover"]) {
+    const fail = [
+      // A heading line after the marker of a block quote or of a list item.
+      "> ## Notes", ">## Notes", "   > # Notes", "- ## Notes", "1. # Notes", "> - ## Notes", "-   a\n    > ## Notes", "    - ## Notes",
+      // A heading line in the lines of a list item: two or more columns deep.
+      "- a\n  ## Notes", "- a\n   # Notes", "-\n  ## Notes", "-   a\n    ## Notes", "- a\n    ## Notes", "1.  a\n\n    # Notes", "10. a\n\n    ## Other rules", "- a\n  - b\n    ## Notes", "-\ta\n\t## Notes", "- a\n\n        # Notes",
+      // A line of "=" or "-" below a line of text in a list item.
+      "- Notes\n  ===", "10. Notes\n    ===", "-   Notes\n    ---", "-   Notes\n    -", "- a\n\n  Notes\n   ---", "-\tNotes\n\t===",
+      // A line of "=" or "-" below a line of text in a block quote.
+      "> Notes\n> ---", ">Notes\n>===", "> Notes\n> -", "> > Notes\n> > ===", "Text\n> Notes\n> ---", "- > Other\n  > ---", "> - Notes\n>   ===",
+      // The list item does not end at these lines: a line with no empty line
+      // before it, a line that is two columns deep, and a list marker.
+      "- a\nText.\n  ## Notes", "- a\n\n  Text.\n  ## Notes", "- a\n\n- b\n  ## Notes", "- a\n\nText.\n- b\n  ## Notes",
+      // A fence that is four or more columns deep, directly below a line of
+      // text, can be text of that paragraph. A line after it can then be a
+      // heading in the list item. In the last case, CommonMark reads code,
+      // and the check does not find that out.
+      "  -  Other rules\n    ```\n\t --\n    ````", "-    a\n    ```\n     ## Notes\n    ```", "-    a\n    - ```\n      ## Notes", "1. Run:\n    ```\n    # a comment\n    ```",
+    ];
+    for (const lines of fail) fails(skillText(skill, belowRules(lines)), message.nested(skill));
+    const pass = [
+      // With no list item, four columns make code or text of the line.
+      "Notes\n    ---", "Notes\n    ## Notes", "Notes\n\n    ## Notes", "    # Notes", "\t## Notes",
+      // A heading of level three, and a line of "-" that makes no heading.
+      "-   a\n    ### Notes", "> ### Notes", "- ### Notes", "-## Notes", "> Notes\n\n> ---", "> Notes\n> --- a", "- a\n\n    ---",
+      // After an empty line, a line with one space before it at most ends
+      // each list item. The heading is then at the level of the document.
+      "- a\n\nText.\n  ## Notes", "- a\n\n Text.\n   # Notes", "- a\n\n> Text.\n\n  ## Notes", "- a\n\nNotes\n  ===",
+      // A list marker in a fenced code block starts no list item.
+      "```\n- a\n```\n  ## Notes", "~~~yaml\nsteps:\n\n  - run: a\n~~~\n\n   ## Notes",
+      // A fenced code block in a list item: its fence is below an empty line,
+      // or on the line of a list marker that is three columns deep at most.
+      "- a\n\n    ```\n    ## Notes\n    ```", "1. Run:\n\n    ```sh\n    # a comment\n    ```", "Text.\n- ```\n  ## Notes\n  ```", "- a\n   - ```\n     # Notes\n     ```",
+      // At the level of the document, a heading ends the section.
+      "## Notes", " # Notes", "Notes\n---",
+    ];
+    for (const lines of pass) passes(skillText(skill, belowRules(lines)));
+    // The message gives the line.
+    fails(skillText(skill, belowRules("- a\n    ## Notes")), message.nested(skill, rulesEnd(skill) + 3));
+    fails(skillText(skill, belowRules("> Notes\n> ===\n\n- ## More")), message.nested(skill, rulesEnd(skill) + 3));
+    // The section does not end at such a line: the rule about HTML comments
+    // reads the text below it, and no rule text counts there.
+    fails(skillText(skill, belowRules("- Example\n  ## Notes\n\n<!-- a note -->")), message.nested(skill), message.comment(skill));
+  }
+  // In `takeover`, the section ends with the file.
+  fails(skillText("takeover", movedBelow("- a\n    ## Notes")), message.nested("takeover"), message.other("takeover"));
+  fails(skillText("takeover", movedBelow("> Notes\n> ===")), message.nested("takeover"), message.other("takeover"));
+});
+
+test("section: the heading of the section in a list item or in a block quote fails", () => {
+  for (const skill of ["catch-up", "takeover"]) {
+    const at = readFileSync(skillFile(root, skill), "utf-8").split("\n").indexOf("## Invocation (local change)") + 1;
+    for (const [lines, more] of [["- Example\n  ", 1], ["-\n  ", 1], ["2. text\n\n   ", 2], ["- Example\n\n    ", 2], ["-\tExample\n\t", 1], ["- Example\nText.\n  ", 2], ["> ", 0], [">", 0], ["- ", 0], ["1. ", 0], ["> - ", 0]]) {
+      fails(skillText(skill, (text) => swap(text, heading, `${lines}${heading}`)), message.nested(skill, at + more));
+    }
+    // The rule text directly below such a heading does not change the result.
+    fails(skillText(skill, (text) => swap(text, `${heading}\nFollow`, `- Example\n  ${heading}Follow`)), message.nested(skill, at + 1));
+    // After an empty line, a line with no space before it ends the list item.
+    for (const lines of ["- Example\n\nText.\n\n  ", "- Example\n\nText.\n   ", "```\n- Example\n```\n  "]) {
+      passes(skillText(skill, (text) => swap(text, heading, `${lines}${heading}`)));
+    }
+  }
+  // An earlier line that can be the heading in a block is the heading for the check.
+  fails(skillText("catch-up", before("> ## Invocation (local change)")), message.nested("catch-up"));
+  // With four columns before it and no list item, the line is code.
+  fails(skillText("catch-up", (text) => swap(text, heading, `Text.\n\n    ${heading}`)), message.noSection("catch-up"));
+});
+
 test("section: the first line and the list are an ordinary paragraph and ordinary list items", () => {
   for (const skill of ["catch-up", "takeover"]) {
     // Four spaces make code of the line.
@@ -937,6 +1019,32 @@ test("marks: a section heading in a skill with no other mark fails", () => {
   for (const line of ["## Invocation (local change)", "  ## Invocation (local change) ##", "## Invocation (local change)\u2028"]) {
     fails(skillText(skill, atEnd(line)), message.entry(skill), message.policy(skill), message.says(skill), message.start(skill));
   }
+});
+
+test("marks: a line that can be the section heading, below the line at which the check stops, is a mark", () => {
+  const skill = "leaving-pr-comments";
+  // `atEnd` puts an empty line and then the lines at the end of the file.
+  const end = readFileSync(skillFile(root, skill), "utf-8").split("\n").length;
+  const cases = [
+    ["<pre>Example</pre>\n\n## Invocation (local change)", "raw", 2],
+    ["<pre>\n## Invocation (local change)\n</pre>", "raw", 1],
+    ["<?x\n\n- item\n    ## Invocation (local change) ##", "raw", 3],
+    ["<pre>\n> - ## Invocation (local change)", "raw", 1],
+    ["<pre>\n```md\n## Invocation (local change)\n```", "raw", 2],
+    ["2. ```\n   ```\n\n## Invocation (local change)", "marker", 3],
+  ];
+  for (const [lines, why, more] of cases) {
+    fails(skillText(skill, atEnd(lines)), message.entry(skill), message.policy(skill), message.says(skill), message.unread(skill, why), message.later(skill, end + 1, end + 1 + more));
+  }
+  // No later line can be the heading: the skill has no mark.
+  for (const lines of ["<pre>Example</pre>", "<pre>\n### Invocation (local change)", "<pre>\n## Invocation", "<pre>\n## Invocation (local change) and more", "<pre>\nSee ## Invocation (local change)"]) {
+    passes(skillText(skill, atEnd(lines)));
+  }
+  // The heading is in a fenced code block before the line at which the check stops.
+  passes(skillText(skill, atEnd("```md\n## Invocation (local change)\n```\n\n<pre>")));
+  // A user-invoked-only skill: the message gives the two lines.
+  const at = readFileSync(skillFile(root, "catch-up"), "utf-8").split("\n").indexOf("## Invocation (local change)") + 1;
+  fails(skillText("catch-up", before("<pre>")), message.later("catch-up", at, at + 2));
 });
 
 test("marks: the sentence in the description of a skill with no other mark fails", () => {
