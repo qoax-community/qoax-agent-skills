@@ -453,11 +453,12 @@ the model sees the name and the description of each skill, and no setting
 stops a start by the model. Only the text tells the agent not to follow the
 skill. In an interactive session, Gemini CLI asks the person to confirm
 before it loads a skill that the model selected. In YOLO mode, it does not
-ask. It also does not ask again after the person answers "Allow for this
-session" or "Allow for all future sessions". That prompt is the only stop
-of the harness there. This repository accepts the text as the only stop for
-the nine skills. In T3 Code, the provider of the thread decides which row
-applies.
+ask. After the person answers "Allow for this session" or "Allow for all
+future sessions", it does not ask again, also not for a different skill. In
+a session that is not interactive, it refuses the load, but not in YOLO
+mode. That prompt and that refusal are the only stops of the harness there.
+This repository accepts the text as the only stop for the nine skills. In
+T3 Code, the provider of the thread decides which row applies.
 
 The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
 Code, a `$` mention in an Antigravity thread does not start a skill with
