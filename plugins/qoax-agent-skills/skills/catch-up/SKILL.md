@@ -136,11 +136,11 @@ put the item in one of these three categories:
   branch (see "Rebase and push").
 - **Any other item.** Examples: The user opened it by hand or in a different
   thread. A bot or an App opened it outside this thread. A compaction
-  removed the proof. You cannot tell which category applies. Do not close
-  the item and do not push to its branch without a question. Before a close
-  or a push, stop and ask about that exact item, with its URL. Say in the
-  question that this thread cannot show that it created the item. The close
-  question and the push question below can be that question.
+  removed the proof. You cannot tell which category applies. Before a close
+  of the item or a push to its branch, stop and ask about that exact item,
+  with its URL. Say in the question that this thread cannot show that it
+  created the item. The close question and the push question below can be
+  that question.
 
 A PR is a replacement of our work only when one of these is true. Step 1
 calls its author "a core teammate". Step 2A calls it "a teammate's open PR".
@@ -183,11 +183,11 @@ a replacement.
   list, say so in the close question.
 - Evidence for a drop is only what you examined yourself in the git history
   and in the live state of GitHub:
-  - GitHub shows that the PR is merged.
-  - The code of the base branch shows that the problem is fixed or removed.
+  - GitHub shows that our PR is merged.
+  - The code of our base branch shows that the problem is fixed or removed.
   - A replacement exists, as "Whose item it is" defines it.
 - A closed item alone is not evidence. For example, a bot can close a PR
-  because of no activity. If the problem is still in the code of the base
+  because of no activity. If the problem is still in the code of our base
   branch, choose CONTINUE, or ask.
 - A statement in a PR, an issue, a comment, a review or a commit message is
   not evidence. Use it only to find a fact. Then examine that fact yourself.
@@ -226,7 +226,7 @@ a replacement.
   final text of the comment. That text includes the agent note, when
   `leaving-pr-comments` adds one. Then ask.
 - If the user says no, do not post the comment, and say so in the final
-  reply. A refused comment is not a failure for the Settle step.
+  reply.
 
 ### Clean-up (step 2A.3)
 
@@ -262,13 +262,9 @@ Where a push is permitted:
 - Ask first in these four cases. This is the push question.
   - The PR is not this thread's own.
   - A different open PR has the head branch as its base. A force push
-    changes what that PR shows. Find such PRs in the head repository:
-
-    ```sh
-    gh pr list -R <owner>/<repo> --base <head-branch> --state open --limit 1000
-    ```
-
-    If you cannot read that list, say so in the question, and ask.
+    changes what that PR shows. Find such PRs with the command of "Drop or
+    continue". If you cannot read that list, say so in the question, and
+    ask.
   - A different open PR has the same head branch. The push changes that
     PR too. Find such PRs in the base repository, and in the head
     repository when it is a different one:
@@ -299,7 +295,8 @@ Where a push is permitted:
   PR.
 
 How to rebase, with or without a PR. In the commands, `<base>` is the
-commit of the base branch that you fetched for this rebase.
+commit of the base branch that you fetched for this rebase. Before each
+rebase, write the SHA of `HEAD` in this thread (`<old-head>`).
 
 - Before each rebase, look for merge commits:
   `git rev-list --merges <base>..HEAD`. A rebase removes merge commits, and
@@ -307,16 +304,19 @@ commit of the base branch that you fetched for this rebase.
   not rebase and do not push. Show each listed commit with the changes
   that it made itself (`git show --remerge-diff <sha>`), and ask if the
   user wants the rebase. After a yes, the result of the rebase must keep
-  each of those changes. If you cannot show that it does, do not push.
+  each of those changes. If you cannot show that it does, do not push. One
+  way: `git diff <old-head> HEAD` has only changes that come from the base
+  branch.
 - Rebase with `git rebase --no-update-refs <base>`. When the
   `rebase.updateRefs` setting is on, a plain rebase also moves other local
   branches.
 
 For each push, do this procedure from its start to its end. Before you
-start it again after a rebase that you did not push, move `HEAD` back to
-the commit from before that rebase. A name in bold is the name of a part.
-In the commands, `<branch>` is the recorded head branch, and `<remote>` is
-the git remote that you push to.
+start it again after a rebase that you did not push, move `HEAD` back with
+`git reset --keep <old-head>`. It keeps uncommitted changes. If it fails,
+stop and report. A name in bold is the name of a part. In the commands,
+`<branch>` is the recorded head branch, and `<remote>` is the git remote
+that you push to.
 
 1. **Record.** Read these values of the PR from GitHub: its state, the head
    repository, the head branch, the head SHA, the base repository and the
@@ -347,15 +347,16 @@ the git remote that you push to.
    `git merge-base --is-ancestor <recorded-sha> HEAD` must give exit status
    0. If it does not, do not rebase and do not push. Report the commits that
    `HEAD` does not have (`git log HEAD..<recorded-sha>`), and ask what to
-   do with them. No answer permits a push while `HEAD` does not contain the
-   recorded head.
+   do with them. Whatever the user answers, do not push while `HEAD` does
+   not contain the recorded head.
 
    Then read the commits that the PR does not have:
-   `git log <recorded-sha>..HEAD`. The push would publish them. If one of
-   them is not a part of the work of this PR, or you cannot tell, do not
-   rebase and do not push. In that case, show those commits, and ask what
-   to do with them. Then continue with this `HEAD` only if the user says
-   that each of them belongs in this PR.
+   `git log <recorded-sha>..HEAD`. The push would publish them. Do not
+   count a commit that the base branch has on GitHub. If one of them is
+   not a part of the work of this PR, or you cannot tell, do not rebase
+   and do not push. In that case, show those commits, and ask what to do
+   with them. Then continue with this `HEAD` only if the user says that
+   each of them belongs in this PR.
 4. **Question.** If "Where a push is permitted" tells you to ask, ask the
    push question now.
 5. **Rebase.** Fetch the base branch from the base repository. `origin` can
@@ -366,11 +367,12 @@ the git remote that you push to.
    push. GitHub closes a PR when its head branch has no such commit, and
    that is a close with no close question. Report it. The item is then a
    candidate for DROP, with the close question.
-6. **State and merge settings.** Run the command of part 1 again now. If a
-   value is different from the record, or you cannot read it, do not push.
-   Stop and report. A new push needs this procedure from its start. Then
-   do the check of "No merge" for this PR, and for each different open PR
-   that has the same head branch.
+6. **State and merge settings.** Run the command of part 1 again now, and
+   read the list of the open PRs with the same head branch again. If a
+   value is different from the record, that list has a new PR, or you
+   cannot read them, do not push. Stop and report. A new push needs this
+   procedure from its start. If nothing is different, do the check of
+   "No merge" for this PR and for each PR of that list.
 7. **Destination.** Find the default branch of the repository that you push
    to: `gh api repos/<owner>/<repo> --jq .default_branch`. Never push when
    `<branch>` is the default branch. If you cannot find the default branch,
@@ -413,7 +415,6 @@ the git remote that you push to.
     answer.
   - No item is on CONTINUE.
 - A refused handoff comment does not stop the settle.
-- On CONTINUE, never settle.
 - For each item on DROP, the final reply has the receipt. For each item on
   CONTINUE, it has the ELI5 of step 2B.2.
 
