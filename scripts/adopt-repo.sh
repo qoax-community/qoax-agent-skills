@@ -300,7 +300,7 @@ done
 if git check-ignore -q --no-index AGENTS.md; then
   note "AGENTS.md is ignored by .gitignore, so the script does not write it."
 elif grep -qiE 'skills-lock\.json|\.agents/skills|^#+ .*skills' AGENTS.md 2>/dev/null; then
-  note "AGENTS.md tells about the skills already. Add the pull request skills to it by hand."
+  note "AGENTS.md tells about the skills already. Add the pull request skills to it by hand, and the sentence about plain words. The README of qoax-agent-skills gives both steps in \"Update a repository\"."
   [ -z "$own" ] || note "AGENTS.md may not name the skills of the repository ($own). Check it by hand."
 else
   if [ -s AGENTS.md ]; then
