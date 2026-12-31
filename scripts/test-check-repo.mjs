@@ -538,11 +538,14 @@ test('section: a "## " line in a fenced code block does not end the section', ()
     passes(example("~~~md\n```\n## Example\n~~~"));
     // A shorter fence does not close the block.
     passes(example("````md\n```\n## Example\n````"));
-    // Three spaces before the fence are the most that a fence can have.
-    passes(example("   ```md\n   ## Example\n   ```"));
+    // One space before the fence.
+    passes(example(" ```md\n ## Example\n ```"));
     // With no code block, the same line ends the section.
     fails(example("## Example"), message.other(skill));
   }
+  // Three spaces before the fence are the most that a fence can have. In
+  // `takeover`, such a block is a part of the last list item, which fails.
+  passes(skillText("catch-up", (text) => text.replace(quotedParagraph, (paragraph) => `   \`\`\`md\n   ## Example\n   \`\`\`\n\n${paragraph}`)));
 });
 
 test("section: a fenced code block opens as CommonMark says", () => {
@@ -729,6 +732,23 @@ test("section: the heading of the section in a list item or in a block quote fai
   fails(skillText("catch-up", (text) => swap(text, heading, `Text.\n\n    ${heading}`)), message.noSection("catch-up"));
 });
 
+test("section: only spaces and tabs are white space in the rule text", () => {
+  for (const skill of ["catch-up", "takeover"]) {
+    for (const space of otherSpaces) {
+      fails(skillText(skill, (text) => swap(text, "Follow this skill only when", `Follow this skill only${space}when`)), message.start(skill));
+      fails(skillText(skill, (text) => swap(text, "Follow this skill only when", `Follow this skill only\n${space}\nwhen`)), message.start(skill));
+      fails(skillText(skill, (text) => swap(text, "a picker entry, or", `a picker entry,${space}or`)), message.start(skill));
+      fails(skillText(skill, (text) => swap(text, "Quoted, negated or pasted", `Quoted,${space}negated or pasted`)), message.other(skill));
+      fails(skillText(skill, (text) => swap(text, "Quoted, negated or pasted", `Quoted,${space}\nnegated or pasted`)), message.other(skill));
+      fails(skillText(skill, (text) => swap(text, "Quoted, negated or pasted", `Quoted,\n${space}negated or pasted`)), message.other(skill));
+    }
+    for (const space of ["  ", "\t", " \t ", " \n", "\t\n  "]) {
+      passes(skillText(skill, (text) => swap(text, "Follow this skill only when", `Follow this skill only${space}when`)));
+      passes(skillText(skill, (text) => swap(text, "Quoted, negated or pasted", `Quoted,${space}negated or pasted`)));
+    }
+  }
+});
+
 test("section: the first line and the list are an ordinary paragraph and ordinary list items", () => {
   for (const skill of ["catch-up", "takeover"]) {
     // Four spaces make code of the line.
@@ -742,6 +762,16 @@ test("section: the first line and the list are an ordinary paragraph and ordinar
     // A fenced code block after the last list item passes.
     passes(skillText(skill, afterList("```\ncode\n```")));
     passes(skillText(skill, afterList("```\ncode\n```\n\n~~~\ncode\n~~~")));
+    passes(skillText(skill, afterList(" ```\n code\n ```")));
+    // With two or three spaces before its fence, CommonMark reads that block
+    // as a part of the last list item. The check does not find out if a
+    // block before it ended the list, so the last case also fails.
+    const below = (block) => (text) => `${text.slice(0, listEnd(text))}\n${block}${text.slice(listEnd(text))}`;
+    for (const block of ["  ```\n  code\n  ```", "   ~~~\n   code\n   ~~~", "  ```\ncode\n```", "```\ncode\n```\n\n  ```\n  code\n  ```"]) {
+      fails(skillText(skill, afterList(block)), message.start(skill));
+    }
+    fails(skillText(skill, below("  ```\n  code\n  ```")), message.start(skill));
+    fails(skillText(skill, below("   ```\n   code\n   ```")), message.start(skill));
     // An empty line in a list item makes two paragraphs of the item.
     fails(skillText(skill, (text) => text.replace(firstItem, (item) => item.replace("\n", "\n\n"))), message.start(skill));
   }
@@ -958,7 +988,7 @@ test('section: "<!--" fails where the check is not sure that it is in inline cod
 });
 
 test("frontmatter: the word trigger passes where it does not tell when to start the skill", () => {
-  const lines = ["A push can trigger a merge.", "Not a trigger for a summary.", "It does not re-trigger CI.", "The plain words do not trigger it.", "It is not triggered by the plain words."];
+  const lines = ["A push can trigger a merge.", "Not a trigger for a summary.", "It does not re-trigger CI.", "The plain words do not trigger it.", "It is not triggered by the plain words.", "It is only a reply; a merge is triggered by a person.", 'Read "the docs." A push can trigger a merge.', "It quickly starts a trigger for the build."];
   for (const skill of ["catch-up", "modernize", "council"]) {
     for (const line of lines) passes(skillText(skill, descriptionStart(line)));
   }
@@ -970,6 +1000,15 @@ test("frontmatter: a trigger form fails after a sentence, a colon, a semicolon, 
     fails(skillText(skill, descriptionStart(`${start} an old pull request.`)), message.trigger(skill));
   }
   for (const line of ["The skill is triggered by its name.", "It can be triggered by its name.", "It triggers when a pull request is old.", "This skill triggers whenever a pull request is old.", "It triggers if a pull request is old.", "It triggers for an old pull request."]) {
+    fails(skillText(skill, descriptionStart(line)), message.trigger(skill));
+  }
+  // A quotation mark or a bracket closes the sentence before the trigger
+  // word, or the character U+2026 ends that sentence.
+  for (const start of ['Finish "the work." Triggers on', "Finish the work (see the docs.) Triggers on", "Finish the work [see the docs.] Triggers on", "Finish 'the work!' Triggered by", "Finish old work\u2026 Triggers on", 'Finish "old work?") Trigger this for', "Finish old work. [Triggers on"]) {
+    fails(skillText(skill, descriptionStart(`${start} an old pull request.`)), message.trigger(skill));
+  }
+  // A word that ends with "ly" before or after the trigger word.
+  for (const line of ["This skill triggers automatically when a pull request is old.", "This skill is automatically triggered by its name.", "It can be easily triggered by its name.", "It triggers only for an old pull request."]) {
     fails(skillText(skill, descriptionStart(line)), message.trigger(skill));
   }
 });

@@ -201,9 +201,11 @@ const userOnlySentence = "User-invoked only: slash command, $ mention, @ mention
 // description is on one line when the check uses this pattern. The pattern
 // has four forms:
 // - "Trigger", "Triggers", "Triggered" or "Triggering" as the first word of a
-//   sentence, or after a colon or a semicolon.
+//   sentence, or after a colon or a semicolon. A quotation mark or a bracket
+//   can close the sentence before it, and one can come directly before it.
 // - "it" or "skill" with "triggers" or "is triggered" and a condition word,
-//   for example "This skill triggers on".
+//   for example "This skill triggers on". A word that ends with "ly" can
+//   come before or after the trigger word: "triggers automatically when".
 // - "use when", also with "this", "it", "skill" or "whenever".
 // - "if the user says" and its other forms.
 // The word "trigger" in a different place passes, for example "A push can
@@ -211,8 +213,8 @@ const userOnlySentence = "User-invoked only: slash command, $ mention, @ mention
 // also fail in a negative sentence.
 const triggerWords = new RegExp(
   [
-    String.raw`(?<=(?:^|[.!?:;] )["'(]?)trigger(?:s|ed|ing)?\b`,
-    String.raw`\b(?:it|skill) (?:is |can be )?trigger(?:s|ed)? (?:on|by|for|if|when|whenever)\b`,
+    String.raw`(?<=(?:^|[.!?:;\u2026]["')\]]* )["'(\[]?)trigger(?:s|ed|ing)?\b`,
+    String.raw`\b(?:it|skill) (?:is |can be )?(?:\w+ly )?trigger(?:s|ed)? (?:\w+ly )?(?:on|by|for|if|when|whenever)\b`,
     String.raw`\buse (?:this |it )?(?:skill )?when(?:ever)?\b`,
     String.raw`\b(?:if|when(?:ever)?) the user (?:says|asks|writes|requests|mentions)\b`,
   ].join("|"),
@@ -244,6 +246,9 @@ const noCallingSkill = new Map([
 //   space before it and is directly below a line that is not empty. The
 //   lines after such a fence can be text of a list item.
 // - `comment`: true when an HTML comment starts on the line.
+// - `deep`: true for a fence that opens a fenced code block and has two or
+//   three spaces before it. Below a list item, CommonMark reads that block
+//   as a part of the item.
 // - `list`: true when a list item can be open at the line. See below.
 // - `doubt`: true for the first line that the check cannot read, and for
 //   each line after it.
@@ -349,7 +354,7 @@ function markdownLines(text) {
   let html = false;
   let doubt = null;
   for (const [i, line] of lines.entries()) {
-    const entry = { number: all.length - lines.length + i + 1, text: "", code: false, inner: false, comment: false, list: false, doubt: doubt !== null };
+    const entry = { number: all.length - lines.length + i + 1, text: "", code: false, inner: false, comment: false, deep: false, list: false, doubt: doubt !== null };
     out.push(entry);
     if (entry.doubt) continue;
     const stop = (reason) => {
@@ -399,6 +404,7 @@ function markdownLines(text) {
         fence = { mark: open[2][0], size: open[2].length, indent: columnsOf(open[1]), top: /^ {0,3}$/.test(open[1]), text: indent > 3 && i > 0 && !isBlank(lines[i - 1]) };
         if (fence.top) {
           entry.code = true;
+          entry.deep = fence.indent >= 2;
           entry.text = line;
           continue;
         }
@@ -495,6 +501,15 @@ function headingOf({ text: line, list }) {
   if (found === null || (!found.marked && !list && found.depth > 3)) return null;
   return { level: found.level, title: found.title, sure: !found.marked && (found.depth <= 1 || !list) };
 }
+// The white space at the two ends of a line: spaces and tabs only. A
+// different white space character is text, as in CommonMark.
+function strip(line) {
+  let from = 0;
+  let to = line.length;
+  while (from < to && (line[from] === " " || line[from] === "\t")) from++;
+  while (to > from && (line[to - 1] === " " || line[to - 1] === "\t")) to--;
+  return line.slice(from, to);
+}
 
 // The "Invocation (local change)" section. Null when the text has no such
 // heading. A heading line in a fenced code block or in an HTML comment is not
@@ -506,7 +521,8 @@ function headingOf({ text: line, list }) {
 //   white space, "code" for a fenced code block, and "paragraph" for each
 //   other block. Markdown reads an indented block as a part of the list item
 //   before it, or as code. A fenced code block has no text for the check,
-//   and it ends the block before it.
+//   and it ends the block before it. `deep` is true for a fenced code block
+//   whose fence is two or three spaces deep.
 // - `comment`: the number of the first line of the section that has an HTML
 //   comment, or null.
 // - `nested`: the number of the first line that can be a heading of level
@@ -565,7 +581,7 @@ function invocationSection(lines) {
   let stopped = false;
   let nested = headingOf(lines[start]).sure ? null : lines[start].number;
   for (const entry of lines.slice(start + 1)) {
-    const { number, code, inner, comment: marked, list, doubt, text: line } = entry;
+    const { number, code, inner, comment: marked, deep, list, doubt, text: line } = entry;
     if (doubt) {
       stopped = true;
       break;
@@ -577,7 +593,10 @@ function invocationSection(lines) {
       late = true;
     }
     if (marked) comment ??= number;
-    if (code && blocks.at(-1)?.kind !== "code") blocks.push({ kind: "code", late, words: [] });
+    if (code) {
+      if (blocks.at(-1)?.kind !== "code") blocks.push({ kind: "code", late, deep: false, words: [] });
+      if (deep) blocks.at(-1).deep = true;
+    }
     if (code || isBlank(line)) {
       open = null;
       continue;
@@ -603,9 +622,11 @@ function invocationSection(lines) {
       const depth = indentOf(line) - open.width - 1;
       if (depth >= 0 && depth <= 3) open.kind = "item";
     }
-    open.words.push(line.trim());
+    open.words.push(strip(line));
   }
-  return { blocks: blocks.map(({ kind, late: after, words }) => ({ kind, late: after, text: words.join(" ").replace(/\s+/g, " ") })), comment, nested, stopped };
+  // Only spaces and tabs between two words are one space. A different white
+  // space character there is text, so the rule text is then not the same.
+  return { blocks: blocks.map(({ kind, late: after, deep = false, words }) => ({ kind, late: after, deep, text: words.join(" ").replace(/[ \t]+/g, " ") })), comment, nested, stopped };
 }
 
 // The number of the first line after this line of the file that can be the
@@ -642,11 +663,13 @@ function invocationErrors(skill, { blocks, comment, nested, stopped }, doubt) {
   // Each block of the list must be a list item: an indented block there is
   // one more paragraph of an item, or code. A marker block there is an empty
   // list item, or a list item with code. A fenced code block before the
-  // last list item also fails. After that item, the check does not read it.
+  // last list item also fails. After that item, the check does not read it,
+  // but it fails when its fence is two or three spaces deep: CommonMark then
+  // reads the block as a part of the last list item.
   let end = 1;
   while (end < section.length && section[end].kind !== "paragraph") end++;
   let last = end;
-  while (last > 1 && section[last - 1].kind === "code") last--;
+  while (last > 1 && section[last - 1].kind === "code" && !section[last - 1].deep) last--;
   const first = section[0]?.kind === "paragraph" ? section[0].text : undefined;
   const list = section.slice(1, last).map((block) => (block.kind === "item" ? block.text : `(${block.kind})`)).join("\n");
   const paragraphs = section.slice(end).filter((block) => block.kind === "paragraph").map((block) => block.text);
