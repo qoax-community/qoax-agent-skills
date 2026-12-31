@@ -1,5 +1,5 @@
 diff --git a/SKILL.md b/SKILL.md
-index f45647c..65854a7 100644
+index f45647c..73f48b7 100644
 --- a/SKILL.md
 +++ b/SKILL.md
 @@ -1,10 +1,54 @@
@@ -147,7 +147,7 @@ index f45647c..65854a7 100644
 +  created the item. The close question and the push question below can be
 +  that question.
 +
-+A PR is a replacement of our work only when one of these is true. Step 1
++A different PR replaces our work only when one of these is true. Step 1
 +calls its author "a core teammate". Step 2A calls it "a teammate's open PR".
 +Here, "our base branch" is the base branch of our PR in its base
 +repository. For an issue, it is the default branch of its repository.
@@ -211,10 +211,10 @@ index f45647c..65854a7 100644
 +- Ask for a separate yes or no for each item. Close only an item that got a
 +  yes.
 +- After a yes, and before the close, read these again: the state of the
-+  item, its dependent PRs and the evidence. If what the close question
-+  said about that item is not true or not complete now, do not close the
-+  item. Ask again. An example is a replacement that someone closed without
-+  a merge.
++  item, its use by other people, its dependent PRs and the evidence. If
++  what the close question said about that item is not true or not complete
++  now, do not close the item. Ask again. An example is a replacement that
++  someone closed without a merge.
 +- Do not propose the close of another person's item.
 +- A refused close leaves that item open and the thread unsettled. A close
 +  with no answer does the same. This is not a failure.
@@ -246,10 +246,10 @@ index f45647c..65854a7 100644
 +  - For a database, use its full location, its identity and its current use.
 +- If you cannot confirm that, or other work uses the resource, leave it and
 +  report it. A resource that you left and reported is not a failure.
-+- When an item is on CONTINUE, or a close got no yes, the clean-up has these
++- When work is on CONTINUE, or a close got no yes, the clean-up has these
 +  limits:
 +  - Stop or remove only a resource that belongs to an item on DROP.
-+  - Do not stop or remove a resource that an item on CONTINUE uses.
++  - Do not stop or remove a resource that work on CONTINUE uses.
 +  - For a resource of an item whose close got no yes, "Close" gives the
 +    rule.
 +  - If you cannot tell which item a resource belongs to, leave it and
@@ -417,7 +417,7 @@ index f45647c..65854a7 100644
 +  - The clean-up worked.
 +  - The user refused no proposed close, and each proposed close got an
 +    answer.
-+  - No item is on CONTINUE.
++  - Nothing is on CONTINUE.
 +- A refused handoff comment does not stop the settle.
 +- For each item on DROP, the final reply has the receipt. For each item on
 +  CONTINUE, it has the ELI5 of step 2B.2.
