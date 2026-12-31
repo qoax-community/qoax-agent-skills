@@ -202,7 +202,8 @@ Local changes to third-party skills:
   - It asks before the push in four cases. The pull request is not the
     thread's own. A different open pull request has that head branch as
     its base. A different open pull request has the same head branch. The
-    local branch has commits that the pull request does not have. The last
+    local branch has commits that the pull request does not have. A commit
+    that the base branch has on GitHub does not count there. The last
     three cases apply also to the thread's own pull request. The question
     shows the URL of the pull request, its author, the head repository,
     the head branch, the recorded head SHA, those commits and those pull
@@ -220,16 +221,25 @@ Local changes to third-party skills:
     change that base. For a stack, it asks before the rebase. When the
     branch has a merge commit, it also stops and asks before the rebase. A
     rebase removes merge commits, and `git range-diff` does not show them.
-    It rebases with `git rebase --no-update-refs`, so that no other local
-    branch moves. When the rebased branch has no commit that the base does
-    not have, it does not push. After such a push, GitHub can close the
-    pull request with no question.
+    After a yes, it pushes only when it can show that the result keeps each
+    change that a merge commit made itself. One way is `git diff` from the
+    old `HEAD` to the new one: it must have only changes that come from the
+    base branch. It rebases with `git rebase --no-update-refs`, so that no
+    other local branch moves. When the rebased branch has no commit that
+    the base does not have, it does not push. After such a push, GitHub can
+    close the pull request with no question.
   - Just before the push, it reads the recorded values of the pull request
-    again: its state, its head and its base. When a value is different, it
-    does not push, and a new push needs the procedure from its start. It
-    runs the push in the folder of the rebase. In the same shell command,
-    it first makes sure that `HEAD` is the commit that it examined after
-    the rebase.
+    again: its state, its head and its base. It also reads the list of the
+    open pull requests with the same head branch again. When a value is
+    different, or that list has a new pull request, it does not push. A new
+    push then needs the procedure from its start. It runs the push in the
+    folder of the rebase. In the same shell command, it first makes sure
+    that `HEAD` is the commit that it examined after the rebase.
+  - Before each rebase, it writes the SHA of `HEAD` in the thread. Before
+    it starts the procedure again after a rebase that it did not push, it
+    moves `HEAD` back to that commit with `git reset --keep`. That command
+    does not remove uncommitted changes. When it fails, the skill stops and
+    reports.
   - Its `gh pr list` commands have `--limit 1000`, because that command
     gives 30 pull requests by default. When a list has 1000 pull requests,
     the question says that the list can be incomplete.
