@@ -207,8 +207,8 @@ Local changes to third-party skills:
     three cases apply also to the thread's own pull request. The question
     shows the URL of the pull request, its author, the head repository,
     the head branch, the recorded head SHA, those commits and those pull
-    requests. When the skill cannot read the list of the pull requests
-    with the same head branch, it does not push.
+    requests. When the skill cannot read one of those two lists of pull
+    requests, it does not push.
   - Before the rebase, it reads the head SHA of the pull request from
     GitHub. The local branch is the branch on which the work of the pull
     request was done. Its name or its tracking setting alone does not show

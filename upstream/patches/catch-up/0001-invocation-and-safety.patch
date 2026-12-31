@@ -1,5 +1,5 @@
 diff --git a/SKILL.md b/SKILL.md
-index f45647c..73f48b7 100644
+index f45647c..b06732b 100644
 --- a/SKILL.md
 +++ b/SKILL.md
 @@ -1,10 +1,54 @@
@@ -58,7 +58,7 @@ index f45647c..73f48b7 100644
  Get the user back into flow on an old thread with minimal cognitive load, or
  clear it out if the work is no longer needed.
  
-@@ -13,6 +57,366 @@ the teammate handoff comment, rebasing with `--force-with-lease`, cleaning up
+@@ -13,6 +57,365 @@ the teammate handoff comment, rebasing with `--force-with-lease`, cleaning up
  task-started resources, and settling on Drop. Never merge or close a teammate's
  PR. Use `leaving-pr-comments` for every GitHub comment.
  
@@ -268,8 +268,7 @@ index f45647c..73f48b7 100644
 +  - The PR is not this thread's own.
 +  - A different open PR has the head branch as its base. A force push
 +    changes what that PR shows. Find such PRs with the command of "Drop or
-+    continue". If you cannot read that list, say so in the question, and
-+    ask.
++    continue". If you cannot read that list, do not push.
 +  - A different open PR has the same head branch. The push changes that
 +    PR too. Find such PRs in the base repository, and in the head
 +    repository when it is a different one:
@@ -312,9 +311,9 @@ index f45647c..73f48b7 100644
 +  change of `<old-head>`. If you cannot show that it does, do not push.
 +  One way: `git merge-tree --write-tree <old-head> <base>` gives the tree
 +  of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
-+- Rebase with `git rebase --no-update-refs <base>`. Just before it, with a
-+  PR, stop if the branch or the SHA of `HEAD` is not what part 3 wrote.
-+  The option protects other local branches.
++- Rebase with `git rebase --no-update-refs <base>`. The option protects
++  other local branches. Just before the rebase, with a PR, stop if the
++  branch or the SHA of `HEAD` is not what part 3 wrote.
 +
 +For each push, do this procedure from its start to its end. Before a new
 +start after a rebase that you did not push, examine its folder. It must

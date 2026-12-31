@@ -263,8 +263,7 @@ Where a push is permitted:
   - The PR is not this thread's own.
   - A different open PR has the head branch as its base. A force push
     changes what that PR shows. Find such PRs with the command of "Drop or
-    continue". If you cannot read that list, say so in the question, and
-    ask.
+    continue". If you cannot read that list, do not push.
   - A different open PR has the same head branch. The push changes that
     PR too. Find such PRs in the base repository, and in the head
     repository when it is a different one:
@@ -307,9 +306,9 @@ and the SHA of `HEAD` (`<old-head>`).
   change of `<old-head>`. If you cannot show that it does, do not push.
   One way: `git merge-tree --write-tree <old-head> <base>` gives the tree
   of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
-- Rebase with `git rebase --no-update-refs <base>`. Just before it, with a
-  PR, stop if the branch or the SHA of `HEAD` is not what part 3 wrote.
-  The option protects other local branches.
+- Rebase with `git rebase --no-update-refs <base>`. The option protects
+  other local branches. Just before the rebase, with a PR, stop if the
+  branch or the SHA of `HEAD` is not what part 3 wrote.
 
 For each push, do this procedure from its start to its end. Before a new
 start after a rebase that you did not push, examine its folder. It must
