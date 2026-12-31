@@ -222,12 +222,14 @@ Local changes to third-party skills:
     branch has a merge commit, it also stops and asks before the rebase. A
     rebase removes merge commits, and `git range-diff` does not show them.
     After a yes, it pushes only when it can show that the result keeps each
-    change that a merge commit made itself. One way is `git diff` from the
-    old `HEAD` to the new one: it must have only changes that come from the
-    base branch. It rebases with `git rebase --no-update-refs`, so that no
-    other local branch moves. When the rebased branch has no commit that
-    the base does not have, it does not push. After such a push, GitHub can
-    close the pull request with no question.
+    change that a merge commit made itself. One way is a comparison of two
+    diffs: `git diff` from the old `HEAD` to the new one, and `git diff`
+    from the merge base of the old `HEAD` and the base branch to that
+    branch. The two must give the same text. It rebases with
+    `git rebase --no-update-refs`, so that no other local branch moves.
+    When the rebased branch has no commit that the base does not have, it
+    does not push. After such a push, GitHub can close the pull request
+    with no question.
   - Just before the push, it reads the recorded values of the pull request
     again: its state, its head and its base. It also reads the list of the
     open pull requests with the same head branch again. When a value is
@@ -237,9 +239,10 @@ Local changes to third-party skills:
     that `HEAD` is the commit that it examined after the rebase.
   - Before each rebase, it writes the SHA of `HEAD` in the thread. Before
     it starts the procedure again after a rebase that it did not push, it
-    moves `HEAD` back to that commit with `git reset --keep`. That command
-    does not remove uncommitted changes. When it fails, the skill stops and
-    reports.
+    reads `HEAD` in the folder of that rebase. When that `HEAD` is the
+    rebased commit, it moves it back to the written commit with
+    `git -C <folder> reset --keep`. That command does not remove
+    uncommitted changes. When it fails, the skill stops and reports.
   - Its `gh pr list` commands have `--limit 1000`, because that command
     gives 30 pull requests by default. When a list has 1000 pull requests,
     the question says that the list can be incomplete.
