@@ -678,6 +678,10 @@ test("section: no rule text counts below a line that can be a heading of level o
   for (const lines of ["Notes\n---", "Notes\n===", "Notes\n-", "Notes\n   ---  ", "> ## Notes", ">## Notes", "> # Notes", "- ## Notes", "1. # Notes", "> - ## Notes"]) {
     fails(skillText(skill, movedBelow(lines)), message.other(skill));
   }
+  // A list item can be open for the check, and the line is at the margin: a
+  // thematic break ended the list, so the line of "=" makes a heading of the
+  // document.
+  fails(skillText(skill, movedBelow("- a\n***\nNotes\n===")), message.other(skill));
   for (const lines of ["Notes\n\n---", "Notes\n\n===", "Notes\n--- a", "Notes\n    ---", "> Notes", "- Notes", "> ### Notes", "- ### Notes", "-## Notes"]) {
     passes(skillText(skill, movedBelow(lines)));
   }
@@ -686,9 +690,10 @@ test("section: no rule text counts below a line that can be a heading of level o
   // The rule about HTML comments reads the text below such a line.
   fails(skillText(skill, atEnd("Notes\n---\n\n<!-- a note -->")), message.comment(skill));
   fails(skillText(skill, atEnd("> ## Notes\n\n<!-- a note -->")), message.comment(skill));
-  // A heading line in a fenced code block on the line of a list marker. The
-  // check does not read that block as code.
-  for (const lines of ["- ```\n  ## Notes\n  ```", "1. ~~~\n   # Notes\n   ~~~", "- ```\n  ##\n  ```"]) {
+  // A heading line, or a line of "=" below a line of text, in a fenced code
+  // block on the line of a list marker. The check does not read that block
+  // as code.
+  for (const lines of ["- ```\n  ## Notes\n  ```", "1. ~~~\n   # Notes\n   ~~~", "- ```\n  ##\n  ```", "- ```\n  Notes\n  ===\n  ```"]) {
     fails(skillText(skill, movedBelow(lines)), message.other(skill));
     fails(skillText(skill, atEnd(`${lines}\n\n<!-- a note -->`)), message.comment(skill));
     fails(skillText(skill, atEnd(`${lines}\n\n<pre>`)), message.doubt(skill, "raw"));
@@ -735,6 +740,9 @@ test("section: a line that can be a heading of level one or two in a list item o
       "- a\n\n    ```\n    Notes\n    ---\n    ```", "Text.\n- ```\n  Notes\n  ===\n  ```",
       // At the level of the document, a heading ends the section.
       "## Notes", " # Notes", "Notes\n---",
+      // A "*" or a "-" with no white space after it is no list marker. A line
+      // of "=" that is one space deep is in no list item.
+      "**Note**\n  ## Notes", "-x\n  ## Notes", "- a\nNotes\n ===",
       // With one space before it, a heading is in no list item.
       "- a\n # Notes", "- a\n\n- b\n ## Notes",
     ];
