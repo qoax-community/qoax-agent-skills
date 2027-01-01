@@ -288,8 +288,8 @@ Where a push is permitted:
 How to rebase, with or without a PR. `<base>` is the commit of the base
 branch that you fetched for this rebase.
 
-- First, write in this thread the folder, the branch (or detached state)
-  and the SHA of `HEAD` (`<old-head>`).
+- First, with no PR, write in this thread the folder, the branch (or
+  detached state) and the SHA of `HEAD` (`<old-head>`).
 - Then look for merge commits:
   `git rev-list --merges <base>..HEAD`. A rebase removes them, and
   `git range-diff` does not show that. If the command lists a commit, do
@@ -312,11 +312,11 @@ For each push, do this procedure from its start to its end. Before a new
 start after a rebase that is not pushed and not reset, examine its
 folder. It must have the same branch (or detached state), `HEAD` at the
 rebased commit, and a clean index and worktree. The command for ignored
-files, with `<old-head>` in place of `<base>`, must give the same result
-there. If not, stop and report. Then run
+files, with `<old-head>` in place of `<base>`, must print nothing and
+give exit status 1 there. If not, stop and report. Then run
 `git -C <folder> reset --keep <old-head>`. If it fails, stop and report.
-In the commands, `<branch>` is the recorded head branch, and `<remote>`
-is the git remote that you push to.
+`<branch>` is the recorded head branch, and `<remote>` is the git remote
+that you push to.
 
 1. **Record.** Read these values of the PR from GitHub: its state, the head
    repository, the head branch, the head SHA, the base repository and the
