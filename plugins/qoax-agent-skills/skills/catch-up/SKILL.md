@@ -298,8 +298,8 @@ branch that you fetched for this rebase.
   (`git show --no-relative --remerge-diff <sha>`), and ask if the user
   wants the rebase. After a yes, the result of the rebase must keep each
   change of `<old-head>`. If you cannot show that it does, do not push.
-  One way: `git merge-tree --write-tree <old-head> <base>` gives the tree
-  of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
+  One way: `git merge-tree --write-tree <old-head> <base>` must give the
+  tree of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
 - A rebase can replace an ignored file. Stop unless this command prints
   nothing and gives exit status 1:
   `git ls-tree -r --name-only <base> :/ | git check-ignore --stdin`
@@ -309,14 +309,14 @@ branch that you fetched for this rebase.
   branches.
 
 For each push, do this procedure from its start to its end. Before a new
-start after a rebase that you did not push, examine its folder. It must
-have the same branch (or detached state), `HEAD` at the rebased commit,
-and a clean index and worktree. The command for ignored files, with
-`<old-head>` in place of `<base>`, must give the same result there. Then
-run
-`git -C <folder> reset --keep <old-head>`. If a check or the reset fails,
-stop and report. In the commands, `<branch>` is the recorded head branch,
-and `<remote>` is the git remote that you push to.
+start after a rebase that is not pushed and not reset, examine its
+folder. It must have the same branch (or detached state), `HEAD` at the
+rebased commit, and a clean index and worktree. The command for ignored
+files, with `<old-head>` in place of `<base>`, must give the same result
+there. If not, stop and report. Then run
+`git -C <folder> reset --keep <old-head>`. If it fails, stop and report.
+In the commands, `<branch>` is the recorded head branch, and `<remote>`
+is the git remote that you push to.
 
 1. **Record.** Read these values of the PR from GitHub: its state, the head
    repository, the head branch, the head SHA, the base repository and the
@@ -338,8 +338,7 @@ and `<remote>` is the git remote that you push to.
    `HEAD` the tip of the local branch on which the work of this PR was
    done. Its name or its tracking setting alone does not show this. If
    more than one branch can be the correct one, or none is certain, ask.
-   If no such branch exists, make one at the recorded head. Write the
-   values of "How to rebase" now.
+   If no such branch exists, make one at the recorded head.
 
    `HEAD` must contain the recorded head:
    `git merge-base --is-ancestor <recorded-sha> HEAD` must give exit status
@@ -348,12 +347,12 @@ and `<remote>` is the git remote that you push to.
    do with them. Whatever the user answers, do not push while `HEAD` does
    not contain the recorded head.
 
-   Then read the commits that the PR does not have:
-   `git log <recorded-sha>..HEAD`. The push would publish them. Do not
-   count a commit that the base branch has on GitHub. If one of them is
-   not a part of the work of this PR, or you cannot tell, do not rebase
-   and do not push. In that case, show those commits, and ask what to do
-   with them. Then continue with this `HEAD` only if the user says that
+   Then write the values of "How to rebase", and read the commits that
+   the PR does not have: `git log <recorded-sha>..HEAD`. The push would
+   publish them. Do not count a commit that the base branch has on
+   GitHub. If one of them is not a part of the work of this PR, or you
+   cannot tell, do not rebase and do not push. Show them, and ask what to
+   do with them. Continue with this `HEAD` only if the user says that
    each of them belongs in this PR.
 4. **Question.** If "Where a push is permitted" tells you to ask, ask the
    push question now.
