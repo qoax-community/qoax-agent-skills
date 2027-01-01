@@ -298,10 +298,11 @@ branch that you fetched for this rebase.
   `<old-head>`. If you cannot show that it does, do not push.
   One way: `git merge-tree --write-tree <old-head> <base>` must give the
   tree of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
-- A rebase can replace ignored files. In the rebase folder, list all
-  untracked files: `git ls-files -oz --full-name :/`. Stop if one equals,
-  contains or lies under a file path that `<base>` has or that a commit
-  to replay writes, or if you are not sure. Ignore case.
+- List all untracked files in the rebase folder:
+  `git ls-files -oz --full-name :/`. Stop if one equals, contains or
+  lies under a file path in `<base>` or one the rebase can write,
+  including via directory renames. Normalise Unicode to NFC and ignore
+  case. Stop if unsure.
 - Just before each rebase, stop if the folder, branch (or detached
   state) or SHA of `HEAD` is not what you wrote (part 3 for a PR).
   Then use `git rebase --no-update-refs <base>` to protect other local
@@ -338,20 +339,21 @@ that you push to.
    exists, make one at the recorded head. Write the folder for the
    rebase, its branch (or detached state) and `HEAD`.
 
-   `HEAD` must contain the recorded head:
-   `git merge-base --is-ancestor <recorded-sha> HEAD` must give exit status
-   0. If it does not, do not rebase and do not push. Report the commits that
-   `HEAD` lacks (`git log HEAD..<recorded-sha>`), and ask what to
-   do with them. Before you act on the answer, stop if a written value
-   changed. Never push while `HEAD` lacks the recorded head.
+   Before you act on either answer below, stop if a value changed
+   since you last wrote it. Before any worktree change in part 3,
+   require a clean index and worktree. Check untracked files as above
+   against all paths the change can write.
 
-   Then write `HEAD` as `<old-head>`, and read the commits that the PR
-   lacks: `git log <recorded-sha>..HEAD`. The push would publish
-   them. Do not count a commit that the base branch has on
-   GitHub. If one of them is not part of the work of this PR, or you
-   cannot tell, do not rebase and do not push. Show them, and ask what to
-   do with them. Continue with this `HEAD` only if the user says that
-   each of them belongs in this PR.
+   `git merge-base --is-ancestor <recorded-sha> HEAD` must exit 0.
+   If not, do not rebase or push. Show `git log HEAD..<recorded-sha>`
+   and ask what to do with those commits. Never push while `HEAD` lacks
+   the recorded head.
+
+   Then write `HEAD` as `<old-head>`. Read `git log <recorded-sha>..HEAD`
+   for commits the push would publish. Exclude commits on the base
+   branch on GitHub. If one does not belong in this PR or you cannot
+   tell, do not rebase or push. Show them and ask what to do. Continue
+   with this `HEAD` only if the user confirms that all belong in this PR.
 4. **Question.** If "Where a push is permitted" tells you to ask, ask the
    push question now.
 5. **Rebase.** Fetch the base branch from the base repository. `origin` can
