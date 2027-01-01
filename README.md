@@ -240,32 +240,33 @@ Local changes to third-party skills:
     skill cannot show that, it does not push.
   - Before each rebase, it writes the folder, the branch (or the detached
     state) and the SHA of `HEAD` in the thread. For a pull request, it
-    writes them when it examines the local branch. Just before each
-    rebase, it stops when the folder, the branch (or the detached state)
+    writes them when it selects the local branch, before its first
+    question about the commits. It stops when one of them changed during
+    that question. Just before each rebase, it stops when the folder, the branch (or the detached state)
     or that SHA is different. This applies with or without a pull request.
     It rebases with `git rebase --no-update-refs`, so that no other local
     branch moves. When the rebased branch has no commit that the base does
     not have, it does not push. After such a push, GitHub can close the
     pull request with no question.
-  - A rebase can replace an ignored file. Before the rebase, the skill runs
-    `git ls-tree -r --name-only <base> :/ | git check-ignore --stdin`. The
-    command prints each path of the base commit that an ignore rule
-    matches and that the index does not have. The skill continues only
-    when the command prints nothing and gives exit status 1.
+  - A rebase can replace ignored files. Before the rebase, the skill lists
+    all untracked files, with the ignored ones, with
+    `git ls-files -oz --full-name :/`. It compares them with the file
+    paths of the base and with the paths that each commit to replay
+    writes. It stops for the same path, for a file in place of a folder,
+    for a folder in place of a file, and when it is not sure.
   - Just before the push, it reads the recorded values of the pull request
     again: its state, its head and its base. It also reads the two lists
     of pull requests again. It does not push when a value is different, a
-    list changed, or it cannot compare them. A new push then needs the
-    procedure from its start. It runs the push in the folder of the
+    list or the base of a listed pull request changed, or it cannot
+    compare them. A new push then needs the procedure from its start. It runs the push in the folder of the
     rebase. In the same shell command, it first makes sure that `HEAD` is
     the commit that it examined after the rebase.
   - Before it starts the procedure again after a rebase that is not pushed
     and not reset, it examines the folder of that rebase. The skill stops
     if the branch, the detached state or the commit changed, or the index
-    or the worktree is not clean. It also stops unless the command for
-    ignored files, with the written commit in place of the base, prints
-    nothing and gives exit status 1. Then it moves `HEAD` back to the
-    written commit with `git -C <folder> reset --keep`. When that command
+    or the worktree is not clean. It also stops when an untracked
+    file is on a path of the written commit. Then it moves `HEAD` back to
+    the written commit with `git -C <folder> reset --keep`. When that command
     fails, the skill also stops and reports.
   - The rebase text needs Git 2.38 or later, for
     `git rebase --no-update-refs` and `git merge-tree --write-tree`.
