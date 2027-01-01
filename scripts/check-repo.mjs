@@ -482,12 +482,19 @@ const sectionName = "Invocation (local change)";
 // the "#". The result has the columns of the white space at the start of the
 // line (`depth`), `marked` for a marker before the "#", the level and the
 // text. A run of "#" can close the heading. No two parts of the pattern can
-// match the same white space, so a long line does not make it slow.
+// match the same white space, and the closing run is read with a loop, so a
+// long line does not make it slow.
 const headingLine = /^([ \t]*)((?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*)(#{1,2})(?:[ \t]+([^]*))?$/;
 function atxHeading(line) {
   const match = line.match(headingLine);
   if (match === null) return null;
-  const title = (match[4] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim().replace(/[ \t]+/g, " ");
+  const text = match[4] ?? "";
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  let run = end;
+  while (run > 0 && text[run - 1] === "#") run--;
+  if (run < end && (run === 0 || text[run - 1] === " " || text[run - 1] === "\t")) end = run;
+  const title = text.slice(0, end).trim().replace(/[ \t]+/g, " ");
   return { depth: columnsOf(match[1]), marked: match[2] !== "", level: match[3].length, title };
 }
 // What a line of `markdownLines` is as a heading of level one or two: null,

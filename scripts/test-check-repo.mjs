@@ -657,11 +657,47 @@ test("section: a fenced code block closes as CommonMark says", () => {
 });
 
 test("section: the heading is a level-two heading, with three spaces before it at most", () => {
-  for (const line of [" ## Invocation (local change)", "  ## Invocation (local change)", "   ## Invocation (local change)", "## Invocation (local change) ##", "##\tInvocation  (local change)  "]) {
+  for (const line of [" ## Invocation (local change)", "  ## Invocation (local change)", "   ## Invocation (local change)", "## Invocation (local change) ##", "##\tInvocation  (local change)  ", "## Invocation (local change) ## ", "## Invocation (local change)\t#\t"]) {
     for (const skill of ["catch-up", "takeover"]) passes(skillText(skill, (text) => swap(text, heading, `${line}\n`)));
   }
-  for (const line of ["    ## Invocation (local change)", "### Invocation (local change)", "# Invocation (local change)", "##Invocation (local change)", "## Invocation (local change) and more", "\\## Invocation (local change)"]) {
+  // A run of "#" closes the heading only after a space or a tab.
+  for (const line of ["    ## Invocation (local change)", "### Invocation (local change)", "# Invocation (local change)", "##Invocation (local change)", "## Invocation (local change) and more", "\\## Invocation (local change)", "## Invocation (local change)##"]) {
     fails(skillText("catch-up", (text) => swap(text, heading, `${line}\n`)), message.noSection("catch-up"));
+  }
+});
+
+test("section: a long run of spaces in a heading does not make the check slow", () => {
+  const spaces = " ".repeat(80000);
+  // The time of the check alone, in milliseconds.
+  const time = (change) => {
+    const dir = copy();
+    try {
+      change?.(dir);
+      const start = performance.now();
+      const { status, out } = check(dir);
+      assert.equal(status, 0, out);
+      return performance.now() - start;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const plain = time();
+  // The first line is a heading of the document, so the section ends there.
+  // The two others are the heading of the section: the run is one space in
+  // its name, or white space at its end.
+  const changes = [
+    ["## Limits (local change)\n", `## a${spaces}b\n\n## Limits (local change)\n`],
+    [heading, `## Invocation${spaces}(local change)\n`],
+    [heading, `## Invocation (local change)${spaces}\n`],
+  ];
+  for (const [from, to] of changes) {
+    const change = skillText("catch-up", (text) => swap(text, from, to));
+    // With a pattern that reads the closing run, the time grows with the
+    // square of the run. A loaded machine can make one run slow, so the
+    // fastest of three runs counts.
+    let extra = Infinity;
+    for (let tries = 0; tries < 3 && extra >= 1000; tries++) extra = Math.min(extra, time(change) - plain);
+    assert.ok(extra < 1000, `the check needs ${Math.round(extra)} ms more for a heading with ${spaces.length} spaces`);
   }
 });
 
