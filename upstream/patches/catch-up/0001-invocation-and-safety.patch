@@ -1,5 +1,5 @@
 diff --git a/SKILL.md b/SKILL.md
-index f45647c..de6e391 100644
+index f45647c..811a9cf 100644
 --- a/SKILL.md
 +++ b/SKILL.md
 @@ -1,10 +1,54 @@
@@ -58,7 +58,7 @@ index f45647c..de6e391 100644
  Get the user back into flow on an old thread with minimal cognitive load, or
  clear it out if the work is no longer needed.
  
-@@ -13,6 +57,364 @@ the teammate handoff comment, rebasing with `--force-with-lease`, cleaning up
+@@ -13,6 +57,362 @@ the teammate handoff comment, rebasing with `--force-with-lease`, cleaning up
  task-started resources, and settling on Drop. Never merge or close a teammate's
  PR. Use `leaving-pr-comments` for every GitHub comment.
  
@@ -270,18 +270,16 @@ index f45647c..de6e391 100644
 +    changes what that PR shows. Find such PRs with the command of "Drop or
 +    continue". If you cannot read that list, do not push.
 +  - A different open PR has the same head branch. The push changes that
-+    PR too. Read each PR of that branch, in each state: page through
-+    `Ref.associatedPullRequests` (GraphQL) for the recorded head
-+    repository and ref. Do not push if you cannot read the complete
-+    list, if this PR is not in it, or if it has a closed or merged PR.
-+  - `HEAD` has commits that the PR does not have (part 3 of the
-+    procedure).
-+- In each other case, the push question is not necessary.
++    PR too. Page through `Ref.associatedPullRequests` (GraphQL) of the
++    recorded head repository and ref. Read `url`, `state` and
++    `baseRefName` of each PR, in each state. Do not push if the list is
++    incomplete, lacks this PR or has a closed or merged PR.
++  - `HEAD` has commits that the PR lacks (part 3 of the procedure).
++- Otherwise, the push question is not necessary.
 +- Show in the push question the URL of the PR, its author, the head
 +  repository, the head branch and the recorded head SHA. If the PR is
-+  another person's, say so. List the commits of `HEAD` that the PR does
-+  not have. Name each different open PR that has the head branch as its
-+  base, or that has the same head branch. Say that the push is a rebase
++  another person's, say so. List the commits of `HEAD` that the PR lacks.
++  Name each different open PR that has the head branch as its base, or that has the same head branch. Say that the push is a rebase
 +  with a force push, which replaces the history of that branch. If a value
 +  changed since the question, ask again.
 +- Never rewrite a remote branch that was the head of a closed or merged
@@ -301,24 +299,24 @@ index f45647c..de6e391 100644
 +  not rebase and do not push. If one has more than two parents, stop and
 +  report. Show each listed commit with the changes that it made itself
 +  (`git show --no-relative --remerge-diff <sha>`), and ask if the user
-+  wants the rebase. After a yes, the result of the rebase must keep each
-+  change of `<old-head>`. If you cannot show that it does, do not push.
++  wants the rebase. After a yes, the result must keep each change of
++  `<old-head>`. If you cannot show that it does, do not push.
 +  One way: `git merge-tree --write-tree <old-head> <base>` must give the
 +  tree of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
-+- A rebase can replace an ignored file. Stop unless this command prints
-+  nothing and gives exit status 1:
-+  `git ls-tree -r --name-only <base> :/ | git check-ignore --stdin`
-+- Just before each rebase, stop if the folder, the branch (or detached
-+  state) or the SHA of `HEAD` is not what you wrote (part 3 for a PR).
++- A rebase can replace ignored files. In the rebase folder, list all
++  untracked files: `git ls-files -oz --full-name :/`. Stop if one equals,
++  contains or lies under a file path that `<base>` has or that a commit
++  to replay writes, or if you are not sure. Ignore case.
++- Just before each rebase, stop if the folder, branch (or detached
++  state) or SHA of `HEAD` is not what you wrote (part 3 for a PR).
 +  Then use `git rebase --no-update-refs <base>` to protect other local
 +  branches.
 +
-+For each push, do this procedure from its start to its end. Before a new
-+start after a rebase that is not pushed and not reset, examine its
-+folder. It must have the same branch (or detached state), `HEAD` at the
-+rebased commit, and a clean index and worktree. The command for ignored
-+files, with `<old-head>` in place of `<base>`, must print nothing and
-+give exit status 1 there. If not, stop and report. Then run
++For each push, do all nine parts in order. Before a new start after a
++rebase that is not pushed and not reset, examine its folder. It must have
++the same branch (or detached state), `HEAD` at the rebased commit, and a
++clean index and worktree. Compare its untracked files with `<old-head>`
++as above. If a check fails, stop and report. Then run
 +`git -C <folder> reset --keep <old-head>`. If it fails, stop and report.
 +`<branch>` is the recorded head branch. `<remote>` is the git remote
 +that you push to.
@@ -327,8 +325,7 @@ index f45647c..de6e391 100644
 +   repository, the head branch, the head SHA, the base repository and the
 +   base branch. Write them in this thread. In step 2B.1, "the pre-rebase
 +   head SHA" is this recorded SHA, and "the base" is this base branch. The
-+   base repository is the repository in `url`. This command gives the
-+   values:
++   base repository is the one in `url`. This command gives the values:
 +
 +   ```sh
 +   gh pr view <url> \
@@ -341,21 +338,22 @@ index f45647c..de6e391 100644
 +   base branch was merged or deleted.
 +3. **Head.** Fetch the recorded head from the head repository. Use as
 +   `HEAD` the tip of the local branch on which the work of this PR was
-+   done. Its name or its tracking setting alone does not show this. If
-+   more than one branch can be the correct one, or none is certain, ask.
-+   If no such branch exists, make one at the recorded head.
++   done. Its name or tracking setting alone does not show this. If more
++   than one branch can be correct, or none is certain, ask. If none
++   exists, make one at the recorded head. Write the folder for the
++   rebase, its branch (or detached state) and `HEAD`.
 +
 +   `HEAD` must contain the recorded head:
 +   `git merge-base --is-ancestor <recorded-sha> HEAD` must give exit status
 +   0. If it does not, do not rebase and do not push. Report the commits that
-+   `HEAD` does not have (`git log HEAD..<recorded-sha>`), and ask what to
-+   do with them. Whatever the user answers, do not push while `HEAD` does
-+   not contain the recorded head.
++   `HEAD` lacks (`git log HEAD..<recorded-sha>`), and ask what to
++   do with them. Before you act on the answer, stop if a written value
++   changed. Never push while `HEAD` lacks the recorded head.
 +
-+   Then write the values of "How to rebase", and read the commits that
-+   the PR does not have: `git log <recorded-sha>..HEAD`. The push would
-+   publish them. Do not count a commit that the base branch has on
-+   GitHub. If one of them is not a part of the work of this PR, or you
++   Then write `HEAD` as `<old-head>`, and read the commits that the PR
++   lacks: `git log <recorded-sha>..HEAD`. The push would publish
++   them. Do not count a commit that the base branch has on
++   GitHub. If one of them is not part of the work of this PR, or you
 +   cannot tell, do not rebase and do not push. Show them, and ask what to
 +   do with them. Continue with this `HEAD` only if the user says that
 +   each of them belongs in this PR.
@@ -364,22 +362,22 @@ index f45647c..de6e391 100644
 +5. **Rebase.** Fetch the base branch from the base repository. `origin` can
 +   be a different repository. Rebase as "How to rebase" says, and examine
 +   the result as step 2B.1 says. Write the SHA of the examined `HEAD` in
-+   this thread. Then count the commits of `HEAD` that the base does not
-+   have: `git rev-list --count <base>..HEAD`. If the count is 0, do not
++   this thread. Then count the commits of `HEAD` that the base lacks:
++   `git rev-list --count <base>..HEAD`. If the count is 0, do not
 +   push. GitHub closes a PR when its head branch has no such commit, and
 +   that is a close with no close question. Report it. The item is then a
 +   candidate for DROP, with the close question.
 +6. **State and merge settings.** Run the command of part 1 again, and
 +   read the lists of "Where a push is permitted" again. If a value is
-+   different from the record, a list changed, or you cannot compare them,
-+   do not push. Stop and report. A new push needs this procedure from its
-+   start. Otherwise, do the check of "No merge" for this PR and each PR
-+   with the same head branch.
++   different from the record, a list or a listed base changed, or you
++   cannot compare them, do not push. Stop and report. A new push
++   starts at part 1. Otherwise, do the check of "No merge" for this PR
++   and each PR with the same head branch.
 +7. **Destination.** Find the default branch of the repository that you push
 +   to: `gh api repos/<owner>/<repo> --jq .default_branch`. Never push when
-+   `<branch>` is the default branch. If you cannot find the default branch,
-+   do not push. Stop and report. Make sure that `<remote>` pushes to the
-+   head repository: `git remote get-url --push --all <remote>` must give
++   `<branch>` is the default branch. If you cannot find it, do not
++   push. Stop and report. Make sure that `<remote>` pushes to the head
++   repository: `git remote get-url --push --all <remote>` must give
 +   only one URL, the URL of the head repository.
 +8. **Push.** Run the push in the folder where you rebased. In the same shell
 +   command, before the push, make sure that `git rev-parse HEAD` gives the
