@@ -198,7 +198,8 @@ Local changes to third-party skills:
     makes sure that the resource is still the one that the task started.
   - It pushes only to the head branch of an open pull request. With no open
     pull request, it rebases only the local branch of the task and does not
-    push.
+    push. It never rewrites a remote branch that was the head of a closed or
+    merged pull request.
   - It asks before the push in four cases. The pull request is not the
     thread's own. A different open pull request has that head branch as
     its base. A different open pull request has the same head branch. The
@@ -207,8 +208,16 @@ Local changes to third-party skills:
     three cases apply also to the thread's own pull request. The question
     shows the URL of the pull request, its author, the head repository,
     the head branch, the recorded head SHA, those commits and those pull
-    requests. When the skill cannot read one of those two lists of pull
-    requests, it does not push.
+    requests.
+  - It reads two lists of pull requests for those cases. The first list has
+    the open pull requests that have the head branch as their base. The
+    second list has each pull request of the head branch, in each state.
+    It comes from the GraphQL field `Ref.associatedPullRequests` of the
+    head repository and ref, page after page. That field also gives a pull
+    request whose base is in a third repository. The skill does not push
+    in three cases. It cannot read one of the two lists completely. The
+    second list does not have the pull request itself. The second list has
+    a closed or merged pull request.
   - Before the rebase, it reads the head SHA of the pull request from
     GitHub. The local branch is the branch on which the work of the pull
     request was done. Its name or its tracking setting alone does not show
@@ -231,34 +240,40 @@ Local changes to third-party skills:
     skill cannot show that, it does not push.
   - Before each rebase, it writes the folder, the branch (or the detached
     state) and the SHA of `HEAD` in the thread. For a pull request, it
-    writes them when it examines the local branch. Just before the rebase,
-    it stops when the branch or that SHA is different. It rebases with
-    `git rebase --no-update-refs`, so that no other local branch moves.
-    When the rebased branch has no commit that the base does not have, it
-    does not push. After such a push, GitHub can close the pull request
-    with no question.
+    writes them when it examines the local branch. Just before each
+    rebase, it stops when the folder, the branch (or the detached state)
+    or that SHA is different. This applies with or without a pull request.
+    It rebases with `git rebase --no-update-refs`, so that no other local
+    branch moves. When the rebased branch has no commit that the base does
+    not have, it does not push. After such a push, GitHub can close the
+    pull request with no question.
+  - A rebase can replace an ignored file. Before the rebase, the skill runs
+    `git ls-tree -r --name-only <base> :/ | git check-ignore --stdin`. The
+    command prints each path of the base commit that an ignore rule
+    matches and that the index does not have. The skill continues only
+    when the command prints nothing and gives exit status 1.
   - Just before the push, it reads the recorded values of the pull request
-    again: its state, its head and its base. It also reads two lists again:
-    the open pull requests that have the head branch as their base, and
-    the open pull requests with the same head branch. It does not push
-    when a value is different, a list has a new pull request, a listed
-    pull request changed its base, or it cannot compare them. A new push
-    then needs the procedure from its start. It runs the push in the
-    folder of the rebase. In the same shell command, it first makes sure
-    that `HEAD` is the commit that it examined after the rebase.
-  - Before it starts the procedure again after a rebase that it did not
-    push, it examines the folder of that rebase. The skill stops if the
-    branch, the detached state or the commit changed, or the index or the
-    worktree is not clean. Then it moves `HEAD` back to the written commit
-    with `git -C <folder> reset --keep`. When that command fails, the skill
-    also stops and reports.
+    again: its state, its head and its base. It also reads the two lists
+    of pull requests again. It does not push when a value is different, a
+    list changed, or it cannot compare them. A new push then needs the
+    procedure from its start. It runs the push in the folder of the
+    rebase. In the same shell command, it first makes sure that `HEAD` is
+    the commit that it examined after the rebase.
+  - Before it starts the procedure again after a rebase that is not pushed
+    and not reset, it examines the folder of that rebase. The skill stops
+    if the branch, the detached state or the commit changed, or the index
+    or the worktree is not clean. It also stops unless the command for
+    ignored files, with the written commit in place of the base, prints
+    nothing and gives exit status 1. Then it moves `HEAD` back to the
+    written commit with `git -C <folder> reset --keep`. When that command
+    fails, the skill also stops and reports.
   - The rebase text needs Git 2.38 or later, for
     `git rebase --no-update-refs` and `git merge-tree --write-tree`.
     `git show --remerge-diff` needs Git 2.36. With an older Git, these
-    commands fail and the agent stops.
-  - Its `gh pr list` commands have `--limit 1000`, because that command
-    gives 30 pull requests by default. When a list has 1000 pull requests,
-    the question says that the list can be incomplete.
+    commands fail. The skill text has no rule for that case.
+  - Its `gh pr list` command has `--limit 1000`, because that command
+    gives 30 pull requests by default. When its list has 1000 pull
+    requests, the question says that the list can be incomplete.
   - In T3 Code, it settles the thread only when each approved close and the
     clean-up worked, each proposed close got a yes, and nothing continues.
     Work with no pull request and no issue, for example a local branch, also
@@ -486,8 +501,9 @@ ask. After the person answers "Allow for this session" or "Allow for all
 future sessions", it does not ask again, also not for a different skill. In
 a session that is not interactive, it refuses the load, but not in YOLO
 mode. That prompt and that refusal are the only stops of the harness there.
-This repository accepts the text as the only stop for the nine skills. In
-T3 Code, the provider of the thread decides which row applies.
+Apart from those two, only the text stops a start by the model for the nine
+skills in these harnesses. In T3 Code, the provider of the thread decides
+which row applies.
 
 The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
 Code, a `$` mention in an Antigravity thread does not start a skill with
@@ -546,8 +562,9 @@ Know these points before you add them:
   the branch, the SHA and the commits that the push adds. It also asks in
   three more cases. A different open pull request has that branch as its
   base. A different open pull request has the same head branch. The local
-  branch has commits that the pull request does not have. Before it rebases
-  a branch that has a merge commit, it stops and asks. In T3 Code, it
+  branch has commits that the pull request does not have. It does not push
+  when a closed or merged pull request has the same head branch. Before it
+  rebases a branch that has a merge commit, it stops and asks. In T3 Code, it
   settles the thread after a drop, but not after a failure, not after a
   close that got no yes and not while work continues.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
