@@ -242,8 +242,11 @@ Local changes to third-party skills:
     state) and the SHA of `HEAD` in the thread. For a pull request, it
     writes them when it selects the local branch, before its first
     question about the commits. It stops when one of them changed during
-    that question. Just before each rebase, it stops when the folder, the branch (or the detached state)
-    or that SHA is different. This applies with or without a pull request.
+    one of the two questions about the commits. Before it changes the
+    worktree after such an answer, the index and the worktree must be
+    clean, and no untracked file can be on a path that the change writes.
+    Just before each rebase, it stops when the folder, the branch (or the
+    detached state) or that SHA is different. This applies with or without a pull request.
     It rebases with `git rebase --no-update-refs`, so that no other local
     branch moves. When the rebased branch has no commit that the base does
     not have, it does not push. After such a push, GitHub can close the
@@ -251,16 +254,19 @@ Local changes to third-party skills:
   - A rebase can replace ignored files. Before the rebase, the skill lists
     all untracked files, with the ignored ones, with
     `git ls-files -oz --full-name :/`. It compares them with the file
-    paths of the base and with the paths that each commit to replay
-    writes. It stops for the same path, for a file in place of a folder,
-    for a folder in place of a file, and when it is not sure.
+    paths of the base and with the paths that the rebase can write, also
+    when Git follows a directory rename. Letter case and the Unicode form
+    of a name do not count. It stops for the same path, for a file in
+    place of a folder, for a folder in place of a file, and when it is not
+    sure.
   - Just before the push, it reads the recorded values of the pull request
     again: its state, its head and its base. It also reads the two lists
     of pull requests again. It does not push when a value is different, a
     list or the base of a listed pull request changed, or it cannot
-    compare them. A new push then needs the procedure from its start. It runs the push in the folder of the
-    rebase. In the same shell command, it first makes sure that `HEAD` is
-    the commit that it examined after the rebase.
+    compare them. A new push then needs the procedure from its start. It
+    runs the push in the folder of the rebase. In the same shell command,
+    it first makes sure that `HEAD` is the commit that it examined after
+    the rebase.
   - Before it starts the procedure again after a rebase that is not pushed
     and not reset, it examines the folder of that rebase. The skill stops
     if the branch, the detached state or the commit changed, or the index
