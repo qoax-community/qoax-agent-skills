@@ -215,9 +215,9 @@ Local changes to third-party skills:
     It comes from the GraphQL field `Ref.associatedPullRequests` of the
     head repository and ref, page after page. That field also gives a pull
     request whose base is in a third repository. The skill does not push
-    in three cases. It cannot read one of the two lists completely. The
-    second list does not have the pull request itself. The second list has
-    a closed or merged pull request.
+    in three cases. It cannot read the first list, or it cannot read the
+    second list completely. The second list does not have the pull request
+    itself. The second list has a closed or merged pull request.
   - Before the rebase, it reads the head SHA of the pull request from
     GitHub. The local branch is the branch on which the work of the pull
     request was done. Its name or its tracking setting alone does not show
