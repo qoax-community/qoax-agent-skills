@@ -204,6 +204,8 @@ const userOnlySentence = "User-invoked only: slash command, $ mention, @ mention
 // - "Trigger", "Triggers", "Triggered" or "Triggering" as the first word of a
 //   sentence, or after a colon or a semicolon. A quotation mark or a bracket
 //   can close the sentence before it, and one can come directly before it.
+//   U+201D and U+2019, the typographic closing quotation marks, can also
+//   close that sentence.
 // - "it" or "skill" with "triggers" or "is triggered" and a condition word,
 //   for example "This skill triggers on". A word that ends with "ly" can
 //   come before or after the trigger word: "triggers automatically when".
@@ -214,7 +216,7 @@ const userOnlySentence = "User-invoked only: slash command, $ mention, @ mention
 // also fail in a negative sentence.
 const triggerWords = new RegExp(
   [
-    String.raw`(?<=(?:^|[.!?:;\u2026]["')\]]* )["'(\[]?)trigger(?:s|ed|ing)?\b`,
+    String.raw`(?<=(?:^|[.!?:;\u2026]["')\]\u201d\u2019]* )["'(\[]?)trigger(?:s|ed|ing)?\b`,
     String.raw`\b(?:it|skill) (?:is |can be )?(?:\w+ly )?trigger(?:s|ed)? (?:\w+ly )?(?:on|by|for|if|when|whenever)\b`,
     String.raw`\buse (?:this |it )?(?:skill )?when(?:ever)?\b`,
     String.raw`\b(?:if|when(?:ever)?) the user (?:says|asks|writes|requests|mentions)\b`,

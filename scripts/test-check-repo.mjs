@@ -1075,7 +1075,7 @@ test('section: "<!--" fails where the check is not sure that it is in inline cod
 });
 
 test("frontmatter: the word trigger passes where it does not tell when to start the skill", () => {
-  const lines = ["A push can trigger a merge.", "Not a trigger for a summary.", "It does not re-trigger CI.", "The plain words do not trigger it.", "It is not triggered by the plain words.", "It is only a reply; a merge is triggered by a person.", 'Read "the docs." A push can trigger a merge.', "It quickly starts a trigger for the build."];
+  const lines = ["A push can trigger a merge.", "Not a trigger for a summary.", "It does not re-trigger CI.", "The plain words do not trigger it.", "It is not triggered by the plain words.", "It is only a reply; a merge is triggered by a person.", 'Read "the docs." A push can trigger a merge.', "Read \u201cthe docs.\u201d A push can trigger a merge.", "It quickly starts a trigger for the build."];
   for (const skill of ["catch-up", "modernize", "council"]) {
     for (const line of lines) passes(skillText(skill, descriptionStart(line)));
   }
@@ -1092,6 +1092,11 @@ test("frontmatter: a trigger form fails after a sentence, a colon, a semicolon, 
   // A quotation mark or a bracket closes the sentence before the trigger
   // word, or the character U+2026 ends that sentence.
   for (const start of ['Finish "the work." Triggers on', "Finish the work (see the docs.) Triggers on", "Finish the work [see the docs.] Triggers on", "Finish 'the work!' Triggered by", "Finish old work\u2026 Triggers on", 'Finish "old work?") Trigger this for', "Finish old work. [Triggers on"]) {
+    fails(skillText(skill, descriptionStart(`${start} an old pull request.`)), message.trigger(skill));
+  }
+  // U+201D or U+2019, a typographic closing quotation mark, closes the
+  // sentence before the trigger word.
+  for (const start of ["Finish \u201cthe work.\u201d Triggers on", "Finish \u2018the work!\u2019 Triggered by", "Finish \u201cthe \u2018old\u2019 work?\u2019\u201d Trigger this for"]) {
     fails(skillText(skill, descriptionStart(`${start} an old pull request.`)), message.trigger(skill));
   }
   // A word that ends with "ly" before or after the trigger word.
