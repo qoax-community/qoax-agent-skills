@@ -66,7 +66,7 @@ that its limits change. Before you do a step, read its limits again.
 In these limits, an item is a PR or an issue.
 
 `gh pr list` gives 30 PRs at most when it has no limit. Keep the
-`--limit 1000` of the commands below. If a list has 1000 PRs, say in the
+`--limit 1000` of the command below. If a list has 1000 PRs, say in the
 question that uses it that the list can be incomplete.
 
 ### The request and a question (all steps)
@@ -265,17 +265,10 @@ Where a push is permitted:
     changes what that PR shows. Find such PRs with the command of "Drop or
     continue". If you cannot read that list, do not push.
   - A different open PR has the same head branch. The push changes that
-    PR too. Find such PRs in the base repository, and in the head
-    repository when it is a different one:
-
-    ```sh
-    gh pr list -R <owner>/<repo> --head <head-branch> --state open \
-      --limit 1000 --json url,baseRefName,headRepositoryOwner,headRepository
-    ```
-
-    The filter reads only the name of the branch. Use only the PRs whose
-    head repository is the recorded head repository. If you cannot read
-    that list, do not push.
+    PR too. Read each PR of that branch, in each state: page through
+    `Ref.associatedPullRequests` (GraphQL) for the recorded head
+    repository and ref. Do not push if you cannot read the complete
+    list, if this PR is not in it, or if it has a closed or merged PR.
   - `HEAD` has commits that the PR does not have (part 3 of the
     procedure).
 - In each other case, the push question is not necessary.
@@ -286,17 +279,18 @@ Where a push is permitted:
   base, or that has the same head branch. Say that the push is a rebase
   with a force push, which replaces the history of that branch. If a value
   changed since the question, ask again.
-- If no open PR exists, do not push. This applies when the task never had a
-  PR, and when its PR is closed or merged. You can rebase the local task
-  branch that this thread made, and no other branch. Report that it is not
-  pushed. If the branch or its base is not certain, give a status only.
+- Never rewrite a remote branch that was the head of a closed or merged
+  PR.
+- With no open PR, do not push. Rebase only a local task branch that this
+  thread made. If it or its base is not certain, give only a status.
+  Report that you did not push.
 
-How to rebase, with or without a PR. In the commands, `<base>` is the
-commit of the base branch that you fetched for this rebase. Before each
-rebase, write in this thread the folder, the branch (or detached state)
-and the SHA of `HEAD` (`<old-head>`).
+How to rebase, with or without a PR. `<base>` is the commit of the base
+branch that you fetched for this rebase.
 
-- First, look for merge commits:
+- First, write in this thread the folder, the branch (or detached state)
+  and the SHA of `HEAD` (`<old-head>`).
+- Then look for merge commits:
   `git rev-list --merges <base>..HEAD`. A rebase removes them, and
   `git range-diff` does not show that. If the command lists a commit, do
   not rebase and do not push. If one has more than two parents, stop and
@@ -306,14 +300,20 @@ and the SHA of `HEAD` (`<old-head>`).
   change of `<old-head>`. If you cannot show that it does, do not push.
   One way: `git merge-tree --write-tree <old-head> <base>` gives the tree
   of `HEAD` (`git rev-parse 'HEAD^{tree}'`).
-- Rebase with `git rebase --no-update-refs <base>`. The option protects
-  other local branches. Just before the rebase, with a PR, stop if the
-  branch or the SHA of `HEAD` is not what part 3 wrote.
+- A rebase can replace an ignored file. Stop unless this command prints
+  nothing and gives exit status 1:
+  `git ls-tree -r --name-only <base> :/ | git check-ignore --stdin`
+- Just before each rebase, stop if the folder, the branch (or detached
+  state) or the SHA of `HEAD` is not what you wrote (part 3 for a PR).
+  Then use `git rebase --no-update-refs <base>` to protect other local
+  branches.
 
 For each push, do this procedure from its start to its end. Before a new
 start after a rebase that you did not push, examine its folder. It must
 have the same branch (or detached state), `HEAD` at the rebased commit,
-and a clean index and worktree. Then run
+and a clean index and worktree. The command for ignored files, with
+`<old-head>` in place of `<base>`, must give the same result there. Then
+run
 `git -C <folder> reset --keep <old-head>`. If a check or the reset fails,
 stop and report. In the commands, `<branch>` is the recorded head branch,
 and `<remote>` is the git remote that you push to.
@@ -367,10 +367,10 @@ and `<remote>` is the git remote that you push to.
    candidate for DROP, with the close question.
 6. **State and merge settings.** Run the command of part 1 again, and
    read the lists of "Where a push is permitted" again. If a value is
-   different from the record, a list has a new PR, a listed PR changed
-   its base, or you cannot compare them, do not push. Stop and report. A
-   new push needs this procedure from its start. Otherwise, do the check
-   of "No merge" for this PR and each PR with the same head branch.
+   different from the record, a list changed, or you cannot compare them,
+   do not push. Stop and report. A new push needs this procedure from its
+   start. Otherwise, do the check of "No merge" for this PR and each PR
+   with the same head branch.
 7. **Destination.** Find the default branch of the repository that you push
    to: `gh api repos/<owner>/<repo> --jq .default_branch`. Never push when
    `<branch>` is the default branch. If you cannot find the default branch,
