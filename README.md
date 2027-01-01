@@ -17,6 +17,7 @@ this repository.
 | `modern-web-guidance` | `modern-web-guidance` | `GoogleChrome/modern-web-guidance`, `skills/modern-web-guidance` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `chrome-extensions` | `chrome-extensions` | `GoogleChrome/modern-web-guidance`, `skills/chrome-extensions` | `583b65a` | Apache-2.0 and CC BY 4.0, Google Chrome |
 | `babysit-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/babysit-pr` | `1b7c50e` | MIT, Theo Browne |
+| `catch-up` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/catch-up` | `1b7c50e` | MIT, Theo Browne |
 | `council` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/council` | `1b7c50e` | MIT, Theo Browne |
 | `file-pr` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/file-pr` | `1b7c50e` | MIT, Theo Browne |
 | `full-send` | `qoax-agent-skills` | `t3dotgg/tstack`, `skills/full-send` | `1b7c50e` | MIT, Theo Browne |
@@ -138,12 +139,158 @@ Local changes to third-party skills:
   approving review and drops approvals older than the latest push. It never
   approves a pull request itself. It does not merge past an automated review
   that asks for a human review. It keeps an ask-first rule for computer use
-  and browser automation. `full-send`, `babysit-pr` and `modernize` do not
-  push to the default branch.
+  and browser automation. `full-send`, `babysit-pr`, `catch-up` and
+  `modernize` do not push to the default branch.
 - `babysit-pr`: when the user only asked to watch the pull request, it asks
   before it pushes or posts. `scripts/pr-wait` also runs on Windows. With
   `--until green`, it ends on a pull request that has no CI checks, and it
   exits 1 when workflows wait for a maintainer's approval.
+- `catch-up`: upstream starts it on the words "catch up" or "catch me up".
+  Here, only a message of the user that names the skill starts it. No other
+  skill can start it. The words "catch up", "catch me up" or "catch-up" in
+  an ordinary sentence do not start it and give no permission. When a limit
+  and an upstream step disagree, the limit applies. These limits are local,
+  or they make an upstream rule stricter:
+  - It does not merge. Before a push, it reads the state, the auto-merge
+    and the merge queue of the pull request again. It does not push when
+    the pull request is not open. It also does not push when the auto-merge
+    or the merge queue is active, or when it cannot read them. It does the
+    same check for each different open pull request that has the same head
+    branch.
+  - As in upstream, the thread's own pull requests and issues are the ones
+    that the thread created. Here, the proof is the command or tool call
+    that created the item, in the messages of the thread. A summary, the
+    author on GitHub or a name from the user is not that proof.
+  - It asks before each close. Upstream closes with no question. One
+    question lists each item with its URL, the reason and whether other
+    people use the item. The skill closes only an item that got a yes. No
+    answer is a no. After a yes and before the close, it reads the state of
+    the item, its use by other people, its dependent pull requests and the
+    evidence again. When the question is not true or not complete at that
+    time, it does not close the item. It asks again.
+  - As in upstream, it does not close or merge what another person opened.
+    Here, it also asks before it pushes to the branch of such a pull
+    request.
+  - In each other case, and when it cannot tell, it asks about that exact
+    item before it closes it or pushes to its branch.
+  - It decides for each pull request and each issue separately. Evidence
+    for a drop is only what it examined in the git history and on GitHub.
+    A statement in a comment or in a pull request is not evidence. A closed
+    pull request or issue alone is not evidence, because a bot can close an
+    item. "Not significant enough" alone is not a reason to close.
+  - A dependent pull request is an open pull request that has the head
+    branch of an item as its base. One that the thread worked on gets its
+    own decision. The skill does not decide and does not act for one that
+    the thread did not work on. The close question names each of them.
+  - A different pull request replaces the work only in two cases. In the
+    first case, it is merged, and its change is in the base branch of the
+    work now. In the second case, it is open, its base is that base branch
+    in the same repository, and its author has write access. In each case,
+    its diff must do the work. For an issue, the base branch of the work is
+    the default branch of its repository.
+  - Before it posts the handoff comment on an open pull request that
+    replaces the work, it shows the URL and the complete text of the
+    comment. Then it asks.
+  - It does not delete a git branch in any step, local or remote. It
+    removes a git worktree only when this run of the skill made it. It
+    keeps that worktree when it rebased there and did not push, or the push
+    failed. Before it stops a process or removes a temporary database, it
+    makes sure that the resource is still the one that the task started.
+  - It pushes only to the head branch of an open pull request. With no open
+    pull request, it rebases only the local branch of the task and does not
+    push. It never rewrites a remote branch that was the head of a closed or
+    merged pull request.
+  - It asks before the push in four cases. The pull request is not the
+    thread's own. A different open pull request has that head branch as
+    its base. A different open pull request has the same head branch. The
+    local branch has commits that the pull request does not have. A commit
+    that the base branch has on GitHub does not count there. The last
+    three cases apply also to the thread's own pull request. The question
+    shows the URL of the pull request, its author, the head repository,
+    the head branch, the recorded head SHA, those commits and those pull
+    requests.
+  - It reads two lists of pull requests for those cases. The first list has
+    the open pull requests that have the head branch as their base. The
+    second list has each pull request of the head branch, in each state.
+    It comes from the GraphQL field `Ref.associatedPullRequests` of the
+    head repository and ref, page after page. That field also gives a pull
+    request whose base is in a third repository. The skill does not push
+    in three cases. It cannot read the first list, or it cannot read the
+    second list completely. The second list does not have the pull request
+    itself. The second list has a closed or merged pull request.
+  - Before the rebase, it reads the head SHA of the pull request from
+    GitHub. The local branch is the branch on which the work of the pull
+    request was done. Its name or its tracking setting alone does not show
+    that, so the skill asks when the branch is not certain. The local
+    branch must contain the recorded commit. The push has a lease on that
+    SHA: `--force-with-lease=refs/heads/<branch>:<sha>`. It does not push
+    with `--force`, with `-f`, with a `+` before the refspec or with a
+    lease that has no value.
+  - It rebases only onto the base branch of the pull request and does not
+    change that base. For a stack, it asks before the rebase. When the
+    branch has a merge commit, it also stops and asks before the rebase. A
+    rebase removes merge commits, and `git range-diff` does not show that.
+    The question shows each merge commit with
+    `git show --no-relative --remerge-diff`. With `--no-relative`, the
+    `diff.relative` setting of Git hides no file. When a merge commit has
+    more than two parents, the skill stops and reports. After a yes, it
+    pushes only when it can show that the result keeps each change of the
+    old `HEAD`. One way is `git merge-tree --write-tree` with the old
+    `HEAD` and the base: it must give the tree of the new `HEAD`. When the
+    skill cannot show that, it does not push.
+  - Before each rebase, it writes the folder, the branch (or the detached
+    state) and the SHA of `HEAD` in the thread. For a pull request, it
+    writes them when it selects the local branch, before its first
+    question about the commits. It stops when one of them changed during
+    one of the two questions about the commits. Before it changes the
+    worktree after such an answer, the index and the worktree must be
+    clean, and no untracked file can be on a path that the change writes.
+    Just before each rebase, it stops when the folder, the branch (or the
+    detached state) or that SHA is different. This applies with or without a pull request.
+    It rebases with `git rebase --no-update-refs`, so that no other local
+    branch moves. When the rebased branch has no commit that the base does
+    not have, it does not push. After such a push, GitHub can close the
+    pull request with no question.
+  - A rebase can replace ignored files. Before the rebase, the skill lists
+    all untracked files, with the ignored ones, with
+    `git ls-files -oz --full-name :/`. It compares them with the file
+    paths of the base and with the paths that the rebase can write, also
+    when Git follows a directory rename. Letter case and the Unicode form
+    of a name do not count. It stops for the same path, for a file in
+    place of a folder, for a folder in place of a file, and when it is not
+    sure.
+  - Just before the push, it reads the recorded values of the pull request
+    again: its state, its head and its base. It also reads the two lists
+    of pull requests again. It does not push when a value is different, a
+    list or the base of a listed pull request changed, or it cannot
+    compare them. A new push then needs the procedure from its start. It
+    runs the push in the folder of the rebase. In the same shell command,
+    it first makes sure that `HEAD` is the commit that it examined after
+    the rebase.
+  - Before it starts the procedure again after a rebase that is not pushed
+    and not reset, it examines the folder of that rebase. The skill stops
+    if the branch, the detached state or the commit changed, or the index
+    or the worktree is not clean. It also stops when an untracked
+    file is on a path of the written commit. Then it moves `HEAD` back to
+    the written commit with `git -C <folder> reset --keep`. When that command
+    fails, the skill also stops and reports.
+  - The rebase text needs Git 2.38 or later, for
+    `git rebase --no-update-refs` and `git merge-tree --write-tree`.
+    `git show --remerge-diff` needs Git 2.36. With an older Git, these
+    commands fail. The skill text has no rule for that case.
+  - Its `gh pr list` command has `--limit 1000`, because that command
+    gives 30 pull requests by default. When its list has 1000 pull
+    requests, the question says that the list can be incomplete.
+  - In T3 Code, it settles the thread only when each approved close and the
+    clean-up worked, each proposed close got a yes, and nothing continues.
+    Work with no pull request and no issue, for example a local branch, also
+    counts. The clean-up does not stop or remove a resource that such work
+    uses.
+  - The reason that it gives for a close is a GitHub comment, so
+    `leaving-pr-comments` applies to it. When the file of that skill is not
+    in the folder next to `catch-up`, it posts no comment.
+  - It stops when the `CI` or `GITHUB_ACTIONS` variable is in the
+    environment, with any value.
 - Qoax rules: in a pull request whose base repository is owned by
   `qoax-community`, and in comments there, these changes apply. In other
   repositories, the upstream text applies. Each such change starts with
@@ -169,7 +316,7 @@ sh ../qoax-agent-skills/scripts/adopt-repo.sh --web      # also modern-web-guida
 sh ../qoax-agent-skills/scripts/adopt-repo.sh --extension  # also chrome-extensions
 ```
 
-The script adds the five base skills and the nine pull request skills, the
+The script adds the five base skills and the ten pull request skills, the
 `.gitattributes` line, the workflow pinned to the latest release,
 `templates/claude-settings.json` and a section "Agent skills" in
 `AGENTS.md`. It adds `!` lines for the new skills to a `.gitignore` that
@@ -313,49 +460,72 @@ Then do these steps, in addition to the steps above:
 
 ### Pull request skills
 
-Nine skills from `t3dotgg/tstack` are for pull request work. Some skills use
-others, so add all nine together:
+Ten skills from `t3dotgg/tstack` are for pull request work. Some skills use
+others, so add all ten together:
 
 ```sh
 DISABLE_TELEMETRY=1 npx skills@1.7.3 add qoax-community/qoax-agent-skills \
-  --skill babysit-pr council file-pr full-send full-stop leaving-pr-comments \
-  modernize sol-loop takeover -a claude-code codex gemini-cli -y
+  --skill babysit-pr catch-up council file-pr full-send full-stop \
+  leaving-pr-comments modernize sol-loop takeover \
+  -a claude-code codex gemini-cli -y
 ```
 
 Then merge `templates/claude-settings.json` into the repository's
-`.claude/settings.json` and commit it. Its `skillOverrides` make eight of the
+`.claude/settings.json` and commit it. Its `skillOverrides` make nine of the
 skills user-invoked only in Claude Code. `skillOverrides` does not reach
 plugin skills, so the template also turns off the `qoax-agent-skills@qoax`
 plugin in the repository. The repository has its own copies of the skills.
 
-Eight skills are user-invoked only: `babysit-pr`, `council`, `file-pr`,
-`full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`. The agent
-does not start one because the words "full stop" or "council" are in a
-message. A person starts one by name:
+Nine skills are user-invoked only: `babysit-pr`, `catch-up`, `council`,
+`file-pr`, `full-send`, `full-stop`, `modernize`, `sol-loop` and `takeover`.
+The agent does not start one because the words "full stop", "catch up" or
+"council" are in a message. A person starts one by name:
 
 - Claude Code: `/file-pr`, or the T3 Code picker.
 - Codex: `$file-pr`, or the skill picker.
 - Other harnesses: the slash command, mention or picker that the harness
   has. There, words such as "use the file-pr skill" also work.
 
-Claude Code and Codex hide these skills from the model, so a request in
-plain words does not start them there. Each harness stops the skills in a
-different way:
+Each harness stops the skills in a different way. Only the first two rows
+of this table hide the skills from the model, so that a request in plain
+words does not start them:
 
 | Harness | What makes the skill user-invoked only |
 | --- | --- |
-| Claude Code | `skillOverrides` in the committed `.claude/settings.json` |
+| Claude Code, with the copies in the repository and the merged template | `skillOverrides` in the committed `.claude/settings.json` |
 | Codex | `allow_implicit_invocation: false` in `agents/openai.yaml` |
-| Other harnesses, for example Cursor, Copilot and OpenCode | only the "Invocation (local change)" section in `SKILL.md` |
+| Claude Code, with the plugin `qoax-agent-skills@qoax` | only the text of the skill |
+| Gemini CLI, and Antigravity (also in T3 Code) | only the text of the skill |
+| Other harnesses, for example Cursor, Copilot and OpenCode | only the text of the skill |
+
+The text of the skill is its description, which ends with "User-invoked
+only", and its "Invocation (local change)" section. In the last three rows,
+the model sees the name and the description of each skill, and no setting
+stops a start by the model. Only the text tells the agent not to follow the
+skill. In an interactive session, Gemini CLI asks the person to confirm
+before it loads a skill that the model selected. In YOLO mode, it does not
+ask. After the person answers "Allow for this session" or "Allow for all
+future sessions", it does not ask again, also not for a different skill. In
+a session that is not interactive, it refuses the load, but not in YOLO
+mode. That prompt and that refusal are the only stops of the harness there.
+Apart from those two, only the text stops a start by the model for the nine
+skills in these harnesses. In T3 Code, the provider of the thread decides
+which row applies.
 
 The skills do not set `disable-model-invocation: true` in `SKILL.md`. In T3
-Code, Antigravity cannot run a skill with that setting yet
-([pingdotgg/t3code#39355](https://github.com/pingdotgg/t3code/pull/39355)).
-`check-repo.mjs` keeps the three places the same. When one of these skills
-uses another, it reads the other `SKILL.md` as a file from the folder next to
-it, because a skill tool can refuse a user-invoked-only skill. A plain "open
-a PR" request then does not start `file-pr`. The `github-templates` skill
-still applies the organisation's template.
+Code, a `$` mention in an Antigravity thread does not start a skill with
+that setting yet.
+[pingdotgg/t3code#51699](https://github.com/pingdotgg/t3code/pull/51699) is
+the open pull request for it. For each of the nine skills, `check-repo.mjs`
+holds the `skillOverrides` entry, the Codex policy, the last sentence of the
+description and the rule text of the section. It compares text. It does not
+show what a harness does.
+
+When one of these skills uses another, it reads the other `SKILL.md` as a
+file from the folder next to it, because a skill tool can refuse a
+user-invoked-only skill. A plain "open a PR" request then does not start
+`file-pr`. The `github-templates` skill still applies the organisation's
+template.
 
 Know these points before you add them:
 
@@ -379,15 +549,41 @@ Know these points before you add them:
   a project file says to ask about first, but not computer use or browser
   automation unless the person allows them in their message. `full-stop` does
   the same work, but it never merges.
+- `catch-up` is for an old thread. It decides for each pull request and
+  each issue of the thread whether the work is obsolete. It asks before
+  each close: one question lists each item with its URL and the reason, and
+  the skill closes only an item that got a yes. After a drop, it stops the
+  processes that the task started. It also removes other resources that the
+  task started, for example a temporary database. It does not stop or remove
+  a resource that work that continues still uses. For a resource of an
+  item whose close got no yes, it asks first. It does not delete a git
+  branch. When a different open pull request replaces the work, it shows
+  you one comment for that pull request and asks before it posts it. When
+  the work is still necessary, it rebases the branch and gives a short
+  status. It pushes only to the head branch of an open pull request, and
+  only when the implementation still fits. That push is a force push with a
+  lease on the head SHA that GitHub gave before the rebase. With your
+  approval, it can rebase and force-push the branch of a pull request that
+  this thread did not create, also one that another person opened. Before
+  it asks, it shows you the pull request, its author, the head repository,
+  the branch, the SHA and the commits that the push adds. It also asks in
+  three more cases. A different open pull request has that branch as its
+  base. A different open pull request has the same head branch. The local
+  branch has commits that the pull request does not have. It does not push
+  when a closed or merged pull request has the same head branch. Before it
+  rebases a branch that has a merge commit, it stops and asks. In T3 Code, it
+  settles the thread after a drop, but not after a failure, not after a
+  close that got no yes and not while work continues.
 - `leaving-pr-comments` is not user-invoked only. It starts on each GitHub
   comment that an agent writes. It checks the comment for secrets and
   private details, and keeps it short and direct. In repositories owned by
   `qoax-community`, it adds no agent note. In other repositories, it adds the
   upstream note that names the model and the person.
-- The Claude Code plugin `qoax-agent-skills@qoax` has the nine skills too. A
+- The Claude Code plugin `qoax-agent-skills@qoax` has the ten skills too. A
   person who installs the plugin gets all of them. `skillOverrides` does not
   reach plugin skills, so outside a repository that turns the plugin off,
-  only the "Invocation (local change)" section stops the eight.
+  only the text of each skill stops the nine. The table above names the
+  other harnesses where only the text stops them.
 - Nothing checks yet that a repository merged `templates/claude-settings.json`.
 
 ### Symbolic links
@@ -472,8 +668,30 @@ other sources. The CLI takes the skills from the main branch of this
 repository. The lock records no commit.
 
 The `update` command does not add a skill that is new in this repository. Use
-`add` for a new skill. Commit the changes in `.agents/skills`,
-`.claude/skills` and `skills-lock.json`.
+`add` for a new skill, or run `scripts/adopt-repo.sh` again. A new
+user-invoked-only skill, for example `catch-up`, needs two more steps in a
+repository that added the skills before:
+
+1. Merge `templates/claude-settings.json` into `.claude/settings.json`
+   again. Without the new `skillOverrides` entry, Claude Code shows the
+   skill to the model. `adopt-repo.sh` does this merge.
+2. Add the skill to the list of the user-invoked-only skills in `AGENTS.md`,
+   and correct the count. If that section does not have this sentence, add
+   it after the list:
+
+   ```text
+   The words "catch up", "full stop" or "council" in an ordinary
+   sentence do not name a skill and do not start one.
+   ```
+
+   `adopt-repo.sh` does not change an `AGENTS.md` that tells about the
+   skills already. It prints a `NOTE:` line.
+
+Commit the changes in `.agents/skills`, `.claude/skills`,
+`.claude/settings.json`, `AGENTS.md` and `skills-lock.json`.
+`adopt-repo.sh` also moves the pin of the action in the workflows, for
+example in `.github/workflows/agent-skills.yml`, to the latest release.
+Commit those files too.
 
 The "Skills are current" job of `agent-skills.yml` runs once a week. It fails
 when the main branch of this repository has a newer skill than the lock.
@@ -652,13 +870,16 @@ DISABLE_TELEMETRY=1 npx skills@1.7.3 update -p -y NAME
   4. Run `node scripts/sync-upstream.mjs verify`. It builds each skill again
      at its pinned commit and compares it with `plugins/`.
 - Before a pull request, run `node scripts/check-repo.mjs`,
-  `sh scripts/self-test.sh`, `bash scripts/test-update-pr.sh` and
-  `node --test scripts/test-mwg.mjs`, after the `npm ci` above. The
-  self-test installs every skill with the skills CLI and compares the
-  hashes. The update test runs the bot on a scratch repository with a fake
-  `gh`. It needs bash 4 or later and `jq`. `test-mwg.mjs` tests the
-  modern-web-guidance transform on changes of the reviewed upstream `SKILL.md`
-  in `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
+  `node --test scripts/test-check-repo.mjs`, `sh scripts/self-test.sh`,
+  `bash scripts/test-update-pr.sh` and `node --test scripts/test-mwg.mjs`,
+  after the `npm ci` above. `test-check-repo.mjs` changes a scratch copy of
+  the skills and makes sure that `check-repo.mjs` then fails. It holds the
+  rules for the user-invoked-only skills. The self-test installs every
+  skill with the skills CLI and compares the hashes. The update test runs
+  the bot on a scratch repository with a fake `gh`. It needs bash 4 or
+  later and `jq`. `test-mwg.mjs` tests the modern-web-guidance transform on
+  changes of the reviewed upstream `SKILL.md` in
+  `upstream/transforms/fixtures/`, `bump-mwg.mjs` with a fake npm, the
   workflow steps that have a pipe, and the tag step of "Release after a
   bump" with a local origin. With bash 4 or later, it also runs the start
   of `test-update-pr.sh`, which must not use the repository or the git

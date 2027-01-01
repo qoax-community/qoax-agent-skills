@@ -11,6 +11,7 @@
 - Before you open a pull request, run
   `npm ci --ignore-scripts --prefix upstream/transforms`, then
   `node scripts/check-repo.mjs`,
+  `node --test scripts/test-check-repo.mjs`,
   `node scripts/sync-upstream.mjs verify`, `sh scripts/self-test.sh`,
   `bash scripts/test-update-pr.sh` and `node --test scripts/test-mwg.mjs`.
 - Run `sh scripts/setup-hooks.sh` once after a clone.

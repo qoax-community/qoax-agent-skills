@@ -130,6 +130,21 @@
     ],
     "check": "report"
   },
+  "catch-up": {
+    "plugin": "qoax-agent-skills",
+    "repo": "t3dotgg/tstack",
+    "path": "skills/catch-up",
+    "commit": "1b7c50ecfdd85154180fa0282a75a7f635ea451e",
+    "tree": "eb913f41edd594e313908dfe787d76a0bc10082f",
+    "files": [
+      "SKILL.md"
+    ],
+    "licence": "/LICENSE",
+    "patches": [
+      "0001-invocation-and-safety.patch"
+    ],
+    "check": "report"
+  },
   "council": {
     "plugin": "qoax-agent-skills",
     "repo": "t3dotgg/tstack",

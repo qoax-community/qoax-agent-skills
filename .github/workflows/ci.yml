@@ -37,6 +37,8 @@ jobs:
           "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -color
       - name: Check the marketplace, plugins and skills
         run: node scripts/check-repo.mjs
+      - name: Test the rules of that check for the user-invoked-only skills
+        run: node --test scripts/test-check-repo.mjs
       # The modern-web-guidance transform reads SKILL.md with this pinned
       # CommonMark parser. npm ci installs the versions and integrity of the
       # lock file and runs no install scripts.

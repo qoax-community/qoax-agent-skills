@@ -2,7 +2,7 @@
 # Add the organisation's skills to a repository: the steps of the README
 # section "Add the skills to a repository", in one command.
 #
-# - The skills: the five base skills and the nine pull request skills. With
+# - The skills: the five base skills and the ten pull request skills. With
 #   --web, also modern-web-guidance. With --extension, also chrome-extensions.
 #   The skills CLI comes from scripts/skills-cli/package-lock.json and runs
 #   with a scratch home, as in update-skills.sh.
@@ -57,7 +57,7 @@ die() {
 note() { echo "NOTE: $*"; }
 
 base="asd-ste100 github-templates grill-me grilling writing-code-comments"
-pr="babysit-pr council file-pr full-send full-stop leaving-pr-comments modernize sol-loop takeover"
+pr="babysit-pr catch-up council file-pr full-send full-stop leaving-pr-comments modernize sol-loop takeover"
 all="$base $pr"
 [ "$web" = false ] || all="$all modern-web-guidance"
 [ "$extension" = false ] || all="$all chrome-extensions"
@@ -300,7 +300,7 @@ done
 if git check-ignore -q --no-index AGENTS.md; then
   note "AGENTS.md is ignored by .gitignore, so the script does not write it."
 elif grep -qiE 'skills-lock\.json|\.agents/skills|^#+ .*skills' AGENTS.md 2>/dev/null; then
-  note "AGENTS.md tells about the skills already. Add the pull request skills to it by hand."
+  note "AGENTS.md tells about the skills already. Add the pull request skills to it by hand, and the sentence about plain words. The README of qoax-agent-skills gives both steps in \"Update a repository\"."
   [ -z "$own" ] || note "AGENTS.md may not name the skills of the repository ($own). Check it by hand."
 else
   if [ -s AGENTS.md ]; then
@@ -329,9 +329,11 @@ EOF
   fi
   cat >>AGENTS.md <<'EOF'
 
-Eight pull request skills start only when a person names them: `babysit-pr`,
-`council`, `file-pr`, `full-send`, `full-stop`, `modernize`, `sol-loop` and
-`takeover`. In Claude Code, type `/file-pr`. In Codex, type `$file-pr`.
+Nine pull request skills start only when a person names them: `babysit-pr`,
+`catch-up`, `council`, `file-pr`, `full-send`, `full-stop`, `modernize`,
+`sol-loop` and `takeover`. In Claude Code, type `/file-pr`. In Codex, type
+`$file-pr`. The words "catch up", "full stop" or "council" in an ordinary
+sentence do not name a skill and do not start one.
 
 To update the skills, change them in qoax-agent-skills first. Then run this
 command in the root of this repository, on a computer that has a `~/.claude`

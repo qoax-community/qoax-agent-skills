@@ -1,0 +1,5 @@
+interface:
+  display_name: "Catch Up"
+  short_description: "Close or rebase the work of an old thread"
+policy:
+  allow_implicit_invocation: false
