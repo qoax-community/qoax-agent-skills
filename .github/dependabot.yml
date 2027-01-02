@@ -8,6 +8,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # The org rule: never adopt a release younger than 14 days.
+    cooldown:
+      default-days: 14
     commit-message:
       # Conventional Commits, because the hook checks Dependabot too.
       prefix: ci

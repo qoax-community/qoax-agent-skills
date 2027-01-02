@@ -35,6 +35,8 @@ jobs:
         with:
           # The action enumerates a commit range; a shallow clone has none.
           fetch-depth: 0
+          # The action only reads the clone: keep no token in .git/config.
+          persist-credentials: false
 
       - name: Validate commit messages, the PR title and the hook copy
         uses: qoax-community/qoax-githooks@381ffc2736fe9c3ed15e715715d58fc3b8862c86 # v1.1.1

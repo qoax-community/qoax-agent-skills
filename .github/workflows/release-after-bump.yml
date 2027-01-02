@@ -1,24 +1,19 @@
 # After a push to main that changes the modern-web-guidance release in
-# upstream/sources.json, name the next patch release and try to push its tag.
+# upstream/sources.json, name the next patch release, print the commands
+# that make it, and open an issue "Make the release vX.Y.Z" that names this
+# run, so that the tag is not forgotten. The job does not push the tag: the ruleset
+# "Only admins create release tags" lets only organisation admins make a v*
+# tag, and GitHub Actions cannot be a bypass actor of that ruleset. An App as
+# bypass actor would make the App key a key that can make release tags. So an
+# organisation admin makes the tag by hand. The tag starts "Release". The
+# skills bot in the private bot repository finds the new tag and
+# opens the update pull requests. scripts/release-commands.sh refuses a value
+# that is not vX.Y.Z, because a person runs the printed commands.
 #
-# Today GitHub refuses that push. The ruleset "Only admins create release
-# tags" lets only organisation admins make a v* tag, and the GITHUB_TOKEN of
-# the job is not an organisation admin. The job then fails with one error. The
-# error and the job summary give the tag, the commit and the commands. An
-# organisation admin runs them. That tag push starts "Release". Until then,
-# the bump has no release.
-#
-# The job gives the commands only when GitHub gives that cause. For each
-# other failure of the push, the error points to the git output. A run whose
-# commit does not have the latest release tag in its history is stale: it
-# fails before the tag, and gives no commands.
-#
-# The job keeps the push, so that it makes the release again when a token
-# of the job can make the tag. A tag that GITHUB_TOKEN pushes starts no
-# workflow, so the job then starts "Release" by hand.
-#
-# The release starts "Update consumers". That workflow needs the App of the
-# README section "Set up the bot", and fails until the App is there.
+# The job fails, gives no commands and opens no issue when the run is stale.
+# An example is a new run of an old run after a later release. Another is a
+# run of a bump after a later bump on main. The job also fails this way when
+# the latest release tag is not on main. The script header has each rule.
 name: Release after a bump
 
 on:
@@ -33,117 +28,25 @@ concurrency:
   group: release-after-bump
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   tag:
-    name: Tag the next patch release
+    name: Name the next patch release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      actions: write
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      # shell: bash sets pipefail. Without it, jq hides a failed git show.
-      - name: Tag when the modern-web-guidance release changed
-        shell: bash
+      - name: Print the tag commands and open an issue when the modern-web-guidance release changed
         env:
           BEFORE: ${{ github.event.before }}
+          OPEN_ISSUE: "true"
           GH_TOKEN: ${{ github.token }}
-        run: |
-          release() { git show "$1:upstream/sources.json" | jq -r '."modern-web-guidance".release // empty'; }
-          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            echo "No earlier commit to compare with."
-            exit 0
-          fi
-          old=$(release "$BEFORE")
-          new=$(release HEAD)
-          if [ "$old" = "$new" ]; then
-            echo "The modern-web-guidance release did not change."
-            exit 0
-          fi
-          # The commit that adds the field is not a bump.
-          if [ -z "$old" ]; then
-            echo "upstream/sources.json had no modern-web-guidance release before."
-            exit 0
-          fi
-          if [ -n "$(git tag --points-at HEAD 'v*.*.*')" ]; then
-            echo "HEAD already has a release tag."
-            exit 0
-          fi
-          latest=$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*.*.*')
-          if ! [[ $latest =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::No vX.Y.Z tag."
-            exit 1
-          fi
-          tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-          commit=$(git rev-parse HEAD)
-          # A person can start an old run of this job again, after a later
-          # commit got a release. The next version on the commit of that run
-          # would then be the latest release, with older content. git gives
-          # status 1 for "not an ancestor", and prints the cause of each
-          # other failure. The title of an error has no comma: the runner
-          # divides the part before the second "::" at each comma.
-          ancestor=0
-          git merge-base --is-ancestor "refs/tags/$latest^{commit}" HEAD || ancestor=$?
-          if [ "$ancestor" = 1 ]; then
-            echo "::error title=No release because this run is stale::This run is stale. The latest release tag $latest is not in the history of the commit $commit of this run. A tag $tag for this commit would give an older commit a higher version. The job made no tag and gives no commands. Do not make a tag for this commit, as the README section \"Releases\" tells."
-            exit 1
-          fi
-          [ "$ancestor" = 0 ] || exit "$ancestor"
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            tag -a "$tag" -m "$tag" -m "modern-web-guidance $old to $new."
-          b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          echo "::add-mask::$b64"
-          # --porcelain gives one line for the tag. It has "[remote rejected]"
-          # when the remote refuses the tag. --no-follow-tags: with the
-          # setting push.followTags, git also pushes each other annotated tag
-          # that the origin does not have.
-          status=0
-          pushed=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $b64" git push --porcelain --no-follow-tags origin "refs/tags/$tag" 2>&1) || status=$?
-          echo "$pushed"
-          if [ "$status" != 0 ]; then
-            # GitHub gives this cause, in a "remote:" line, when a ruleset
-            # does not let the token make the tag. Each other failure, such
-            # as no network or another rule: no commands, because they do not
-            # help then.
-            cause="Cannot create ref due to creations being restricted"
-            if ! grep -qF '[remote rejected]' <<<"$pushed" || ! grep -q "remote: .*$cause" <<<"$pushed"; then
-              echo "::error title=No release $tag::The push of the tag $tag for the commit $commit failed. The git output above gives the cause. No release was made."
-              exit "$status"
-            fi
-            # A person runs these commands in a shell. The tag has only
-            # digits and dots after the "v", and the commit is a hash. After
-            # a push that failed, the clone has the tag, and "git tag" stops
-            # the first command. Thus the push is also a command of its own.
-            push="git push --no-follow-tags origin refs/tags/$tag"
-            make="git fetch origin && git tag -a $tag -m $tag $commit && $push"
-            start="gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref main -f tag=$tag"
-            echo "::error title=No release $tag::GitHub refused the tag $tag for the commit $commit. The ruleset \"Only admins create release tags\" lets only organisation admins make a v* tag. No release was made. An organisation admin runs: $make"
-            {
-              echo "### Make the release $tag by hand"
-              echo
-              echo "GitHub refused the push of the tag $tag for the commit $commit. The ruleset \"Only admins create release tags\" lets only organisation admins make a v* tag. No release was made. An organisation admin runs this in a clone of $GITHUB_REPOSITORY:"
-              echo
-              echo '```sh'
-              echo "$make"
-              echo '```'
-              echo
-              echo "If the push of that command fails, the clone keeps the tag $tag. Do not run the command again then, because \"git tag\" stops it. Correct the cause and run only the push:"
-              echo
-              echo '```sh'
-              echo "$push"
-              echo '```'
-              echo
-              echo "The tag push starts \"Release\". If \"Release\" does not start, run:"
-              echo
-              echo '```sh'
-              echo "$start"
-              echo '```'
-            } >>"$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$tag"
-          echo "Tagged $tag (modern-web-guidance $old to $new) and started Release." | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/release-commands.sh "$BEFORE"

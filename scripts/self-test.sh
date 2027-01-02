@@ -6,14 +6,30 @@
 # an unknown source makes check-skills-lock.mjs fail.
 # Name more than one agent: with Claude Code alone, the CLI copies the skills
 # into .claude/skills and writes no .agents/skills.
+# The CLI comes from scripts/skills-cli/package-lock.json (npm ci
+# --ignore-scripts into a cache folder), as in build-skills.sh and
+# update-skills.sh, not from npx: npx would resolve the dependencies of the
+# CLI again, with no 14-day rule.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/home/.claude" "$work/repo"
+lock="$here/scripts/skills-cli/package-lock.json"
+key=$(cksum <"$lock" | cut -d' ' -f1)
+cli_dir=${SKILLS_CLI_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/qoax-agent-skills/skills-cli-$key}
+cli="$cli_dir/node_modules/skills/bin/cli.mjs"
+if [ ! -f "$cli" ] || ! cmp -s "$lock" "$cli_dir/package-lock.json"; then
+  mkdir -p "$cli_dir"
+  cp "$here/scripts/skills-cli/package.json" "$lock" "$cli_dir/"
+  (cd "$cli_dir" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error) >&2 || {
+    echo "self-test: cannot install the skills CLI from $lock" >&2
+    exit 1
+  }
+fi
 cd "$work/repo"
 git init -q
-HOME="$work/home" DISABLE_TELEMETRY=1 npx --yes skills@1.7.3 add "$here" --skill '*' -a claude-code codex gemini-cli -y >/dev/null
+HOME="$work/home" DISABLE_TELEMETRY=1 node "$cli" add "$here" --skill '*' -a claude-code codex gemini-cli -y >/dev/null
 expected=$(find "$here/plugins" -mindepth 4 -maxdepth 4 -name SKILL.md | wc -l | tr -d ' ')
 found=$(find .agents/skills -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ')
 if [ "$expected" != "$found" ]; then
